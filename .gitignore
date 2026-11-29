@@ -1,0 +1,19 @@
+# ビルドの出力
+dist/
+node_modules/
+.astro/
+bin/
+
+# 秘密情報（公開のリポジトリに入れない）
+.env
+.env.*
+*.pem
+*.key
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+
+# OS
+.DS_Store
+Thumbs.db
