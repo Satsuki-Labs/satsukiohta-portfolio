@@ -75,14 +75,14 @@ slack_host='hooks.slack'
 healthchecks_host='hc-ping'
 uuid_head='01234567'
 oracle_prefix='ocid1'
-blocked_ip=$(ip 10 0 0 5)
+blocked_ip=$(ip 11 0 0 5)
 allowed_ip=$(ip 127 0 0 1)
 
 for path in docs/x.md backend/docs/x.md honeypot/x ai-workspace/x .terraform/x; do
   label="forbidden directory: $path"
   text_case 1 "$path" 'ordinary text' '公開禁止のフォルダ'
 done
-for path in .env backend/.env.local a.pem a.key terraform.tfstate terraform.tfstate.backup infra/prod.tfvars; do
+for path in .env backend/.env.local a.pem a.key terraform.tfstate terraform.tfstate.backup infra/prod.tfvars backend.hcl infra/terraform/prod/backend.hcl; do
   label="forbidden filename: $path"
   text_case 1 "$path" 'ordinary text' '公開禁止のファイル名'
 done
@@ -103,6 +103,17 @@ label='Healthchecks URL'
 text_case 1 sample.txt "https://$healthchecks_host.com/$uuid_head-89ab-cdef-0123-456789abcdef" 'Healthchecks.io URL'
 label='Oracle Cloud ID'
 text_case 1 sample.txt "$oracle_prefix.instance.region.example" 'Oracle Cloud ID'
+r2_account='0123456789abcdef'
+r2_host='r2'
+r2_domain='cloudflarestorage'
+for region in '' 'eu.'; do
+  label="R2 state endpoint with region: ${region:-none}"
+  text_case 1 sample.txt "https://$r2_account$r2_account.$region$r2_host.$r2_domain.com" 'R2 state接続先'
+done
+label='R2 account placeholder'
+text_case 0 sample.txt "<account_id>.$r2_host.$r2_domain.com"
+label='backend configuration example'
+text_case 0 backend.hcl.example 'ordinary text'
 label='non-allowlisted IPv4'
 text_case 1 sample.txt "$blocked_ip" '許可されていないIPv4アドレス'
 label='non-allowlisted IPv4 at the end of a sentence'
@@ -113,6 +124,19 @@ label='allowed then forbidden IPv4 on the same line'
 text_case 1 sample.txt "$allowed_ip $blocked_ip" '許可されていないIPv4アドレス'
 label='forbidden then allowed IPv4 on the same line'
 text_case 1 sample.txt "$blocked_ip $allowed_ip" '許可されていないIPv4アドレス'
+private_ip=$(ip 10 0 0 5)
+label='private then forbidden IPv4 on the same line'
+text_case 1 sample.txt "$private_ip $blocked_ip" '許可されていないIPv4アドレス'
+label='forbidden then private IPv4 on the same line'
+text_case 1 sample.txt "$blocked_ip $private_ip" '許可されていないIPv4アドレス'
+for value in "$(ip 10 0 0 0)/16" "$(ip 10 255 255 255)" "$(ip 172 16 0 1)" "$(ip 172 31 255 255)" "$(ip 192 168 1 10)/24"; do
+  label="private IPv4: $value"
+  text_case 0 sample.txt "$value"
+done
+for value in "$(ip 172 15 0 1)" "$(ip 172 32 0 1)" "$(ip 192 169 0 1)" "$(ip 11 0 0 1)"; do
+  label="IPv4 outside private ranges: $value"
+  text_case 1 sample.txt "$value" '許可されていないIPv4アドレス'
+done
 label='line numbers in diagnostics'
 text_case 1 sample.txt $'ordinary text\n'"$legacy_token" 'GitHubトークン' 2
 
