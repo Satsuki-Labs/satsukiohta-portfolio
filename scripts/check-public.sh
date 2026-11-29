@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 公開禁止のパスとテキストの内容を検査する。IPv6 は誤検知を避けるため対象外。
+# プライベートIPv4（10.0.0.0/8、172.16.0.0/12、192.168.0.0/16）は許可する。
 # --staged はインデックス、--all は追跡中のファイルの作業ツリーを調べる。
 set -euo pipefail
 export LC_ALL=C
@@ -41,10 +42,11 @@ slack_pattern='hooks[.]slack[.]com/services/'
 github_pattern='(^|[^[:alnum:]_])(gh[p]_|github[_]pat_)[[:alnum:]_]{10,}'
 healthchecks_pattern='hc-ping[.]com/[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}'
 ocid_pattern='ocid[1][.]'
+r2_pattern='[[:xdigit:]]{32}[.]([[:alnum:]-]+[.])?r2[.]cloudflarestorage[.]com'
 
 check_ipv4() {
   local rest=$1 candidate octet normalized valid allowed entry
-  local -a octets
+  local -a octets numeric_octets
   # 数字とドットの連続全体を取るので、5区切りや範囲外の一部分を拾わない。
   while [[ $rest =~ [0-9.]+ ]]; do
     candidate=${BASH_REMATCH[0]}
@@ -54,6 +56,7 @@ check_ipv4() {
     [[ $candidate =~ ^[0-9]+([.][0-9]+){3}$ ]] || continue
     IFS=. read -r -a octets <<< "$candidate"
     valid=1
+    numeric_octets=()
     for octet in "${octets[@]}"; do
       # 先頭の0を除いてから比較し、8進数扱いや巨大な整数の桁あふれを避ける。
       normalized=${octet#"${octet%%[!0]*}"}
@@ -62,8 +65,15 @@ check_ipv4() {
         valid=0
         break
       fi
+      numeric_octets+=("$((10#$normalized))")
     done
     (( valid )) || continue
+    # 検証・正規化した数値でプライベートの範囲を比べる。
+    if (( numeric_octets[0] == 10 ||
+          (numeric_octets[0] == 172 && numeric_octets[1] >= 16 && numeric_octets[1] <= 31) ||
+          (numeric_octets[0] == 192 && numeric_octets[1] == 168) )); then
+      continue
+    fi
     allowed=0
     for entry in "${ALLOWED_IPV4[@]}"; do
       if [[ $candidate == "$entry" ]]; then
@@ -84,7 +94,7 @@ while IFS= read -r -d '' path; do
       ;;
   esac
   case "${path##*/}" in
-    .env|.env.*|*.pem|*.key|*.tfstate|*.tfstate.*|*.tfvars)
+    .env|.env.*|*.pem|*.key|*.tfstate|*.tfstate.*|*.tfvars|backend.hcl)
       report 1 '公開禁止のファイル名'
       ;;
   esac
@@ -114,6 +124,7 @@ while IFS= read -r -d '' path; do
     [[ ! $line =~ $github_pattern ]] || report "$line_number" 'GitHubトークン'
     [[ ! $line =~ $healthchecks_pattern ]] || report "$line_number" 'Healthchecks.io URL'
     [[ ! $line =~ $ocid_pattern ]] || report "$line_number" 'Oracle Cloud ID'
+    [[ ! $line =~ $r2_pattern ]] || report "$line_number" 'R2 state接続先'
     check_ipv4 "$line"
   done < "$scratch/content"
 done < "$scratch/paths"
