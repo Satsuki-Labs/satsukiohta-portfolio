@@ -19,3 +19,14 @@ variable "private_key_path" {
   description = "Oracle の API の秘密鍵のファイルのパス（手元の PC）"
   type        = string
 }
+
+variable "ssh_public_key_path" {
+  description = "VM に置く SSH の公開鍵のファイルのパス（手元の PC）"
+  type        = string
+}
+
+variable "home_ipv4" {
+  description = "最初の SSH を許す、家の IPv4 アドレス1つ（/32 は付けない）。空のときは 22 番を開けない"
+  type        = string
+  default     = ""
+}

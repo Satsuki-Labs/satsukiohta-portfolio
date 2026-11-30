@@ -1,0 +1,11 @@
+# terraform.tfvars の見本。同じフォルダに terraform.tfvars として写し、<...> を手元の値に替える。
+# terraform.tfvars は公開のリポジトリに入れない。
+
+tenancy_ocid        = "<tenancy_ocid>"
+user_ocid           = "<user_ocid>"
+fingerprint         = "<fingerprint>"
+private_key_path    = "<oci_api_private_key_path>"
+ssh_public_key_path = "<ssh_public_key_path>"
+
+# 最初の SSH が済んだら "" にして apply し、22 番を閉じる。
+home_ipv4 = "<home_ipv4>"
