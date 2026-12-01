@@ -3,16 +3,18 @@ data "oci_identity_availability_domains" "ads" {
   compartment_id = var.tenancy_ocid
 }
 
-# Oracle の公式の Ubuntu 24.04 の Arm 用（Minimal ではない通常版）を、新しい順に探す。
+# Oracle の公式の Ubuntu 24.04 の x86 用（Minimal ではない通常版）を、新しい順に探す。
+# 名前が「Canonical-Ubuntu-24.04-」のすぐ後に数字（日付）が来るものだけにし、
+# Arm 用（-aarch64-）と Minimal を外す。
 data "oci_core_images" "ubuntu" {
   compartment_id = var.tenancy_ocid
-  shape          = "VM.Standard.A1.Flex"
+  shape          = "VM.Standard.E2.1.Micro"
   sort_by        = "TIMECREATED"
   sort_order     = "DESC"
 
   filter {
     name   = "display_name"
-    values = ["^Canonical-Ubuntu-24\\.04-aarch64-"]
+    values = ["^Canonical-Ubuntu-24\\.04-[0-9]"]
     regex  = true
   }
 }
@@ -21,12 +23,9 @@ resource "oci_core_instance" "prod" {
   compartment_id      = oci_identity_compartment.portfolio.id
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[0].name
   display_name        = "portfolio-prod"
-  shape               = "VM.Standard.A1.Flex"
-
-  shape_config {
-    ocpus         = 1
-    memory_in_gbs = 6
-  }
+  # 試し：A1 が取れないので、Always Free の E2.1.Micro（x86、メモリ 1GB）で1回だけ試す。
+  # 大きさが決まった形なので、shape_config は書かない。
+  shape = "VM.Standard.E2.1.Micro"
 
   source_details {
     source_type             = "image"
