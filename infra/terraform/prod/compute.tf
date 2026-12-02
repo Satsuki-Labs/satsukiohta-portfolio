@@ -23,7 +23,7 @@ resource "oci_core_instance" "prod" {
   compartment_id      = oci_identity_compartment.portfolio.id
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[0].name
   display_name        = "portfolio-prod"
-  # 試し：A1 が取れないので、Always Free の E2.1.Micro（x86、メモリ 1GB）で1回だけ試す。
+  # 東京の A1（Arm）は空きがなく取れなかったため、Always Free の E2.1.Micro（x86、メモリ 1GB）を本番にした。
   # 大きさが決まった形なので、shape_config は書かない。
   shape = "VM.Standard.E2.1.Micro"
 
