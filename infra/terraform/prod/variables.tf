@@ -30,3 +30,8 @@ variable "home_ipv4" {
   type        = string
   default     = ""
 }
+
+variable "cloudflare_zone_id" {
+  description = "satsukiohta.dev の Cloudflare ゾーン ID"
+  type        = string
+}
