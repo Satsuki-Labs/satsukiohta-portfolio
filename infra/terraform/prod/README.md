@@ -53,7 +53,7 @@ terraform output -raw prod_public_ip
 
 ## 家の IP アドレスの 22 番を閉じる手順
 
-最初の SSH 確認が終わったら、セキュリティのため 22 番ポートを閉じます。
+Tailscale を入れて、Tailscale から SSH で入れることを確かめた後に、22 番を閉じます。先に閉じると、VM に入る道がなくなります。
 
 1. `terraform.tfvars` の `home_ipv4` を `""` に変更する。
 2. 再度 `plan` と `apply` を実行する。
