@@ -82,7 +82,7 @@ for path in docs/x.md backend/docs/x.md honeypot/x ai-workspace/x .terraform/x; 
   label="forbidden directory: $path"
   text_case 1 "$path" 'ordinary text' '公開禁止のフォルダ'
 done
-for path in .env backend/.env.local a.pem a.key terraform.tfstate terraform.tfstate.backup infra/prod.tfvars backend.hcl infra/terraform/prod/backend.hcl; do
+for path in .env backend/.env.local a.pem a.key terraform.tfstate terraform.tfstate.backup infra/prod.tfvars prod.tfplan infra/terraform/prod/e2.tfplan backend.hcl infra/terraform/prod/backend.hcl; do
   label="forbidden filename: $path"
   text_case 1 "$path" 'ordinary text' '公開禁止のファイル名'
 done
@@ -114,6 +114,8 @@ label='R2 account placeholder'
 text_case 0 sample.txt "<account_id>.$r2_host.$r2_domain.com"
 label='backend configuration example'
 text_case 0 backend.hcl.example 'ordinary text'
+label='tfplan example'
+text_case 0 prod.tfplan.example 'ordinary text'
 label='non-allowlisted IPv4'
 text_case 1 sample.txt "$blocked_ip" '許可されていないIPv4アドレス'
 label='non-allowlisted IPv4 at the end of a sentence'
@@ -186,6 +188,13 @@ printf '\0%s\n' "$legacy_token" > secret.key
 git add secret.key
 expect --staged 1 'secret.key:1: 公開禁止のファイル名'
 expect --all 1 'secret.key:1: 公開禁止のファイル名'
+
+label='binary tfplan still has a forbidden filename'
+new_repo
+printf '\0%s\n' "$legacy_token" > prod.tfplan
+git add prod.tfplan
+expect --staged 1 'prod.tfplan:1: 公開禁止のファイル名'
+expect --all 1 'prod.tfplan:1: 公開禁止のファイル名'
 
 label='deleting a forbidden file'
 new_repo
