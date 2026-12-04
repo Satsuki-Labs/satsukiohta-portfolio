@@ -94,7 +94,7 @@ while IFS= read -r -d '' path; do
       ;;
   esac
   case "${path##*/}" in
-    .env|.env.*|*.pem|*.key|*.tfstate|*.tfstate.*|*.tfvars|backend.hcl)
+    .env|.env.*|*.pem|*.key|*.tfstate|*.tfstate.*|*.tfvars|*.tfplan|backend.hcl)
       report 1 '公開禁止のファイル名'
       ;;
   esac
