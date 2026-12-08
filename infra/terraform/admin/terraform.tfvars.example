@@ -1,0 +1,14 @@
+# terraform.tfvars の見本。同じフォルダに terraform.tfvars として写し、<...> を手元の値に替える。
+# terraform.tfvars は公開のリポジトリに入れない。
+
+billing_account_id = "<billing_account_id>"
+admin_project_id   = "<admin_project_id>"
+prod_project_id    = "<prod_project_id>"
+taiyo_project_id   = "<taiyo_project_id>"
+budget_id          = "<existing_budget_id>"
+
+# 最初は true のまま apply して偽の通知で確かめ、本番運用に入るときに false へ替える。
+simulate = true
+
+# 本当に請求を外す試しをするときだけ使い捨てプロジェクトの ID を入れ、終わったら "" に戻す。
+test_project_id = ""

@@ -1,0 +1,31 @@
+# バケット名・トピック名・予算名にはプロジェクト ID や請求先アカウント ID が含まれるため sensitive にする。
+# 取り出すときは terraform output -raw <名前>。
+
+output "config_bucket_name" {
+  description = "notify.json を配置する設定バケットの名前"
+  value       = google_storage_bucket.config.name
+  sensitive   = true
+}
+
+output "state_bucket_name" {
+  description = "sent.json を保存する記録バケットの名前"
+  value       = google_storage_bucket.state.name
+  sensitive   = true
+}
+
+output "pubsub_topic_id" {
+  description = "予算通知を受ける Pub/Sub トピックの完全な名前"
+  value       = google_pubsub_topic.billing_guard.id
+  sensitive   = true
+}
+
+output "portfolio_budget_name" {
+  description = "取り込んだポートフォリオ予算の完全な名前"
+  value       = google_billing_budget.portfolio.name
+  sensitive   = true
+}
+
+output "function_name" {
+  description = "請求停止関数の名前"
+  value       = google_cloudfunctions2_function.billing_guard.name
+}
