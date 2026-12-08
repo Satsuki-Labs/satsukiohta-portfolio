@@ -73,7 +73,17 @@ restore_previous() {
 
 install -d -m 0755 /etc/ssh/sshd_config.d
 
-cat <<EOF > "${TARGET_CONF}"
+tmp_conf=""
+cleanup_tmp() {
+  if [[ -n "${tmp_conf}" && -e "${tmp_conf}" ]]; then
+    rm -f -- "${tmp_conf}"
+  fi
+}
+trap cleanup_tmp EXIT
+
+# sshd が途中で読み込まないよう、末尾が .conf にならない一時ファイルに書いてから配置する。
+tmp_conf="$(mktemp /etc/ssh/sshd_config.d/.10-portfolio.tmp.XXXXXX)"
+cat <<EOF > "${tmp_conf}"
 # 10- の先頭番号にするのは、sshd が最初に読んだ値を優先し、
 # 50-cloud-init.conf などの後続ファイルより先に効かせるため。
 # ListenAddress は書かず、Tailscale の中だけでの待ち受けはファイアウォールで守る。
@@ -88,7 +98,9 @@ AllowAgentForwarding no
 MaxAuthTries 3
 LoginGraceTime 30
 EOF
-chmod 0644 "${TARGET_CONF}"
+chmod 0644 "${tmp_conf}"
+mv -f -- "${tmp_conf}" "${TARGET_CONF}"
+tmp_conf=""
 
 if ! sshd -t; then
   echo "Error: sshd -t failed. Restoring previous configuration without restarting ssh." >&2

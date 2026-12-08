@@ -29,13 +29,23 @@ is_ip_literal() {
 check_endpoint() {
   local label="$1"
   local url="$2"
-  local host aaaa_out http_code curl_rc display_url
+  local host is_ip aaaa_out http_code curl_rc display_url
 
+  is_ip=0
   host="${url#*://}"
   host="${host%%/*}"
-  host="${host%%:*}"
+  if [[ "${host}" == \[* ]]; then
+    is_ip=1
+    host="${host#\[}"
+    host="${host%%\]*}"
+  else
+    host="${host%%:*}"
+    if is_ip_literal "${host}"; then
+      is_ip=1
+    fi
+  fi
 
-  if is_ip_literal "${host}"; then
+  if [[ "${is_ip}" -eq 1 ]]; then
     display_url="<IPアドレスのため省略>"
   else
     display_url="${url}"

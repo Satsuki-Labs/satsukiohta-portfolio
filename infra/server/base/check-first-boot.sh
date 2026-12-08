@@ -337,21 +337,23 @@ for pkg in iptables-persistent netfilter-persistent ufw; do
   svc_active="$(systemctl is-active "${pkg}.service" 2>/dev/null || true)"
   svc_enabled="$(systemctl is-enabled "${pkg}.service" 2>/dev/null || true)"
   extra=""
-  if [[ "${pkg}" == "ufw" ]] && command -v ufw >/dev/null 2>&1; then
-    ufw_status="$(ufw status 2>/dev/null | head -n 1 || true)"
-    extra=", ufw_status=${ufw_status:-不明}"
-    if [[ "${ufw_status}" == "Status: active" ]]; then
-      fw_service_active=1
+  if [[ "${pkg}" == "ufw" ]]; then
+    if command -v ufw >/dev/null 2>&1; then
+      ufw_status_out="$(LC_ALL=C ufw status 2>/dev/null || true)"
+      ufw_status="${ufw_status_out%%$'\n'*}"
+      extra=", ufw_status=${ufw_status:-不明}"
+      if [[ "${ufw_status}" != "Status: inactive" ]]; then
+        fw_service_active=1
+      fi
     fi
-  fi
-  if [[ "${svc_active}" == "active" ]]; then
+  elif [[ "${svc_active}" == "active" ]]; then
     fw_service_active=1
   fi
   report_info "${pkg}" "パッケージ=${installed}, service_active=${svc_active:-不明}, service_enabled=${svc_enabled:-不明}${extra}"
 done
 
 if [[ "${fw_service_active}" -eq 1 ]]; then
-  report_warn "ファイアウォール関連サービス" "稼働中のサービスがある"
+  report_warn "ファイアウォール関連サービス" "稼働中または状態不明のサービスがある"
 else
   report_ok "ファイアウォール関連サービス" "いずれも未稼働"
 fi

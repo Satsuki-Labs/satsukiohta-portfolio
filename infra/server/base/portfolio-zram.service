@@ -1,6 +1,9 @@
 [Unit]
 Description=Configure zram swap for portfolio-web
-After=local-fs.target
+# shutdown.target との暗黙の Conflicts= を外し、停止・再起動時の swapoff による
+# メモリ不足を避ける（手動停止時は ExecStop が動く）。
+DefaultDependencies=no
+After=basic.target
 
 [Service]
 Type=oneshot
