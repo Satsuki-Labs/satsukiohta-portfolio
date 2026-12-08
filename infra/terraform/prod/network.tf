@@ -1,4 +1,5 @@
 # 手で作った VPC とサブネットを取り込む。
+# 取り込みの apply が済んだら、この2つのブロックを消す（消すのは別のコミット）。
 import {
   to = google_compute_network.main
   id = "projects/${var.project_id}/global/networks/portfolio-vpc"

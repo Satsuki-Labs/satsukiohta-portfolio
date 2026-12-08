@@ -14,10 +14,11 @@
 
 ## 認証
 
-Google Cloud の認証は、手元の ADC を使います。
+Terraform の実行には手元の ADC を、`gcloud compute` の命令（シリアルコンソールへの接続やシリアル出力の読み取り）には `gcloud auth login` の認証を使います。
 
 ```powershell
 gcloud auth application-default login
+gcloud auth login
 ```
 
 R2 のアクセスキーと Cloudflare の API トークンは、ファイルに書かずに環境変数で渡します。
@@ -56,13 +57,22 @@ terraform plan "-out=prod.tfplan"
 terraform apply "prod.tfplan"
 ```
 
+VPC とサブネットの取り込みの `apply` が済んだら、`network.tf` の `import` ブロック2つを消します（消すのは別のコミットで行います）。
+
 ## シリアルコンソールを開ける・閉める
 
 普段はシリアルコンソールを閉じておき（既定の `serial_port_enable = false`）、Tailscale で入れない緊急時だけ開けます。
 
 1. `terraform.tfvars` に `serial_port_enable = true` を足して `plan` と `apply` を実行する。
-2. `gcloud compute connect-to-serial-port` で VM につなぎ、`admin_username` のユーザー名とシリアル用のパスワードでログインする。
-3. 使い終わったら `terraform.tfvars` の `serial_port_enable` を `false` に戻す（または行を消す）して、再び `plan` と `apply` を実行する。
+2. 次の命令で VM につなぎ、`admin_username` のユーザー名とシリアル用のパスワードでログインする。
+
+```powershell
+gcloud compute connect-to-serial-port <admin_username>@portfolio-web --zone=us-west1-b --project=<project_id> --ssh-key-file=<SSH の秘密鍵のパス>
+```
+
+ユーザー名と鍵を省くと、gcloud が手元の PC のユーザー名と既定の鍵（`~/.ssh/google_compute_engine`）を使います。
+
+3. 使い終わったら `terraform.tfvars` の `serial_port_enable` を `false` に戻して（または行を消して）、再び `plan` と `apply` を実行する。
 
 ## VM を作り直すとき
 
@@ -80,4 +90,4 @@ terraform apply "-replace=google_compute_instance.web"
 ## 補足
 
 - `satsukiohta.dev` の A レコードは、本番を公開するまで Oracle の VM を指しています。IP アドレスは `terraform.tfvars` の `oracle_vm_ipv4` から渡しています。
-- CPU の割り当て（`google_cloud_quotas_quota_preference.cpus_all_regions`）は、Cloud Quotas API が `QuotaPreference` の削除に対応していないため、`terraform destroy` しても state から外れるだけで割り当ては自動では元に戻りません（戻すときは値を書き換えて `apply` します）。
+- CPU の割り当て（`google_cloud_quotas_quota_preference.cpus_all_regions`）は、Cloud Quotas API が `QuotaPreference` の削除に対応していないため、`terraform destroy` しても state から外れるだけで割り当ては自動では元に戻りません。割り当てを上げるとき（元に戻すとき）は、Cloud Quotas API が連絡先のメールアドレス（`contactEmail`）を必須とするため、公開リポジトリにメールアドレスを書かないよう、Terraform ではなく Google Cloud の画面から申請します。

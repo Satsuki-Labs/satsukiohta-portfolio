@@ -19,9 +19,9 @@ write_files:
     content: ${jsonencode(tailscale_auth_key)}
 
 runcmd:
-  - [curl, -fsSL, "https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg", -o, "/usr/share/keyrings/tailscale-archive-keyring.gpg"]
-  - [curl, -fsSL, "https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list", -o, "/etc/apt/sources.list.d/tailscale.list"]
-  - [apt-get, update]
-  - [env, DEBIAN_FRONTEND=noninteractive, apt-get, install, -y, tailscale]
+  - [curl, "-6", -fsSL, --retry, "10", --retry-delay, "5", --retry-all-errors, "https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg", -o, "/usr/share/keyrings/tailscale-archive-keyring.gpg"]
+  - [curl, "-6", -fsSL, --retry, "10", --retry-delay, "5", --retry-all-errors, "https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list", -o, "/etc/apt/sources.list.d/tailscale.list"]
+  - [apt-get, -o, "Acquire::ForceIPv6=true", update]
+  - [env, DEBIAN_FRONTEND=noninteractive, apt-get, -o, "Acquire::ForceIPv6=true", install, -y, tailscale]
   - [tailscale, up, "--auth-key=file:/run/tailscale-authkey", "--hostname=portfolio-web", "--netfilter-mode=off"]
   - [rm, -f, "/run/tailscale-authkey"]
