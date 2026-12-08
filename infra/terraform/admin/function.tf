@@ -12,7 +12,7 @@ resource "google_storage_bucket" "source" {
   depends_on = [google_project_service.admin_apis["storage.googleapis.com"]]
 }
 
-# 通知先の設定ファイル（notify.json）置き場。billing-guard のみが読む。
+# 設定ファイル（notify.json・monthly-limit.json）置き場。billing-guard のみが読む。
 resource "google_storage_bucket" "config" {
   project                     = var.admin_project_id
   name                        = "${var.admin_project_id}-billing-guard-config"
@@ -24,7 +24,7 @@ resource "google_storage_bucket" "config" {
   depends_on = [google_project_service.admin_apis["storage.googleapis.com"]]
 }
 
-# 送ったしきい値の段の記録（sent.json）置き場。billing-guard のみが読み書きする。
+# その月の記録（month-state.json）置き場。billing-guard のみが読み書きする。
 resource "google_storage_bucket" "state" {
   project                     = var.admin_project_id
   name                        = "${var.admin_project_id}-billing-guard-state"
@@ -127,18 +127,21 @@ resource "google_cloudfunctions2_function" "billing_guard" {
   }
 
   service_config {
-    service_account_email = google_service_account.billing_guard.email
-    max_instance_count    = 1
-    min_instance_count    = 0
-    available_memory      = "256M"
-    ingress_settings      = "ALLOW_INTERNAL_ONLY"
+    service_account_email            = google_service_account.billing_guard.email
+    max_instance_count               = 1
+    max_instance_request_concurrency = 1
+    min_instance_count               = 0
+    available_memory                 = "256M"
+    ingress_settings                 = "ALLOW_INTERNAL_ONLY"
     # Cloud Storage や Slack が遅くても、請求を外すところまで届くように、既定の 60 秒より長くする。
     # 待ち時間は main.py と decide.py で短く絞っている。動いた時間だけが課金の対象。
     timeout_seconds = 300
 
     # Webhook と合図の URL は state に入れないため、環境変数では渡さず CONFIG_BUCKET から読む。
     environment_variables = {
-      TARGET_PROJECTS    = var.test_project_id != "" ? var.test_project_id : "${var.prod_project_id},${var.admin_project_id}"
+      TARGET_PROJECT_ID  = var.test_project_id != "" ? var.test_project_id : var.prod_project_id
+      ADMIN_PROJECT_ID   = var.admin_project_id
+      IS_TEST_TARGET     = var.test_project_id != "" ? "true" : "false"
       STOP_AMOUNT_JPY    = "1500"
       BUDGET_ID          = reverse(split("/", google_billing_budget.portfolio.name))[0]
       BILLING_ACCOUNT_ID = var.billing_account_id

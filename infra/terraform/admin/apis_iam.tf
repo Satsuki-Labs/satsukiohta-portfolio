@@ -58,7 +58,7 @@ resource "google_service_account" "billing_guard_build" {
   depends_on = [google_project_service.admin_apis["iam.googleapis.com"]]
 }
 
-# --- billing-guard の権限（足す形のみ。別用途プロジェクトには何も付けない） ---
+# --- billing-guard の権限（足す形のみ。本番と使い捨てのみに付け、管理用・別用途プロジェクトには請求停止権限を付けない） ---
 
 resource "google_project_iam_member" "billing_guard_prod_billing_manager" {
   project = var.prod_project_id
@@ -70,22 +70,6 @@ resource "google_project_iam_member" "billing_guard_prod_billing_manager" {
 
 resource "google_project_iam_member" "billing_guard_prod_browser" {
   project = var.prod_project_id
-  role    = "roles/browser"
-  member  = "serviceAccount:${google_service_account.billing_guard.email}"
-
-  depends_on = [google_project_service.admin_apis["cloudresourcemanager.googleapis.com"]]
-}
-
-resource "google_project_iam_member" "billing_guard_admin_billing_manager" {
-  project = var.admin_project_id
-  role    = "roles/billing.projectManager"
-  member  = "serviceAccount:${google_service_account.billing_guard.email}"
-
-  depends_on = [google_project_service.admin_apis["cloudresourcemanager.googleapis.com"]]
-}
-
-resource "google_project_iam_member" "billing_guard_admin_browser" {
-  project = var.admin_project_id
   role    = "roles/browser"
   member  = "serviceAccount:${google_service_account.billing_guard.email}"
 
