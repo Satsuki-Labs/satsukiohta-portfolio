@@ -906,6 +906,7 @@ class TestBillingGuardDecide(unittest.TestCase):
             now_utc=t0 + timedelta(hours=5, minutes=59, seconds=59),
         )
         self.assertEqual(fake.slack_messages, [])
+        self.assertEqual(len(fake.healthcheck_calls), 2)
 
         # 両方を満たすが Slack 送信失敗 -> 記録を書き換えず合図も送らない
         fake.fail_slack_on_calls = {1}
@@ -913,8 +914,9 @@ class TestBillingGuardDecide(unittest.TestCase):
         fake.run(make_env(), make_message(cost_amount=2100), now_utc=t1)
         self.assertEqual(fake.slack_messages, [])
         self.assertIsNone(fake.parsed_state()["lastGrowthNotification"])
+        self.assertEqual(len(fake.healthcheck_calls), 2)
 
-        # 両方を満たし Slack 成功 -> 送り、額と時刻を記録
+        # 両方を満たし Slack 成功 -> 送り、額と時刻を記録し合図も送る
         fake.fail_slack_on_calls = set()
         fake.run(make_env(), make_message(cost_amount=2100), now_utc=t1)
         self.assertEqual(len(fake.slack_messages), 1)
@@ -922,6 +924,7 @@ class TestBillingGuardDecide(unittest.TestCase):
             fake.parsed_state()["lastGrowthNotification"],
             {"at": t1.isoformat().replace("+00:00", "Z"), "amountJpy": 2100.0},
         )
+        self.assertEqual(len(fake.healthcheck_calls), 3)
 
         # 次の増え続けは前回知らせた額（¥2,100）から ¥100 以上かつ 6時間以上後
         t2 = t1 + timedelta(hours=6)
@@ -1473,6 +1476,92 @@ class TestBillingGuardDecide(unittest.TestCase):
         self.assertEqual(fake.state_json, newer_state)
         write_events = [e for e in fake.events if e[0] == "write_state"]
         self.assertEqual(len(write_events), 1)
+
+    def test_1回の知らせで2回書く道の1回目が新しい月とぶつかっても新しい月を上書きしない(
+        self,
+    ) -> None:
+        newer_state = make_state_json(
+            cost_interval_start="2027-01-01T08:00:00Z",
+            sent_thresholds=["0.8"],
+        )
+        fake = FakeEnvironment(
+            billing_state=BillingState.ENABLED,
+            state_json=make_state_json(
+                cost_interval_start="2026-12-01T08:00:00Z",
+                sent_thresholds=[],
+                stopped={"amountJpy": 1600.0, "at": "2026-12-07T00:00:00Z"},
+            ),
+            state_generation=3,
+            conflict_writes=[(newer_state, 4)],
+        )
+        res = fake.run(
+            make_env(),
+            make_message(
+                cost_amount=850,
+                cost_interval_start="2026-12-01T08:00:00Z",
+                alert_threshold_exceeded=0.8,
+            ),
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual(len(fake.slack_messages), 1)
+        self.assertIn("予算の 80% に達しました", fake.slack_messages[0])
+        self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
+        self.assertEqual(fake.state_json, newer_state)
+        write_events = [e for e in fake.events if e[0] == "write_state"]
+        self.assertEqual(len(write_events), 1)
+
+    def test_書き込み競合後の読み直しが空や破損や古い月なら変更がなくても書き直す(
+        self,
+    ) -> None:
+        cases: list[tuple[str, str | None, int]] = [
+            ("missing", None, 0),
+            ("broken", "not-json", 4),
+            (
+                "older_month",
+                make_state_json(
+                    cost_interval_start="2026-11-01T08:00:00Z",
+                    sent_thresholds=["0.8"],
+                ),
+                4,
+            ),
+        ]
+        for label, conflict_json, conflict_gen in cases:
+            with self.subTest(case=label):
+                fake = FakeEnvironment(
+                    billing_state=BillingState.ENABLED,
+                    state_json=make_state_json(
+                        cost_interval_start="2026-12-01T08:00:00Z",
+                        stopped={
+                            "amountJpy": 1600.0,
+                            "at": "2026-12-07T00:00:00Z",
+                        },
+                    ),
+                    state_generation=3,
+                    conflict_writes=[(conflict_json, conflict_gen)],
+                )
+                res = fake.run(
+                    make_env(),
+                    make_message(
+                        cost_amount=200,
+                        cost_interval_start="2026-12-01T08:00:00Z",
+                        alert_threshold_exceeded=None,
+                    ),
+                )
+                self.assertTrue(res.ok)
+                self.assertEqual(
+                    fake.parsed_state(),
+                    {
+                        "costIntervalStart": "2026-12-01T08:00:00Z",
+                        "sentThresholds": [],
+                        "stopped": None,
+                        "lastFailureNotification": None,
+                        "lastGrowthNotification": None,
+                    },
+                )
+                write_events = [
+                    e for e in fake.events if e[0] == "write_state"
+                ]
+                self.assertEqual(len(write_events), 2)
 
     def test_新しい月の空記録保存がぶつかり同じ月なら空で上書きしない(
         self,

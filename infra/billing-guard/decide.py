@@ -22,6 +22,9 @@ ALLOWED_THRESHOLDS: tuple[tuple[float, str], ...] = (
     (0.8, "0.8"),
     (1.0, "1.0"),
 )
+ALLOWED_THRESHOLD_LABELS: frozenset[str] = frozenset(
+    label for _, label in ALLOWED_THRESHOLDS
+)
 HTTP_TIMEOUT_SECONDS = 10
 CONFIG_OBJECT_NAME = "notify.json"
 MONTHLY_LIMIT_OBJECT_NAME = "monthly-limit.json"
@@ -473,7 +476,7 @@ def parse_month_state(raw_text: str) -> MonthState | None:
         return None
     sent_thresholds: set[str] = set()
     for item in raw_thresholds:
-        if not isinstance(item, str) or item not in {"0.8", "1.0"}:
+        if not isinstance(item, str) or item not in ALLOWED_THRESHOLD_LABELS:
             return None
         sent_thresholds.add(item)
 
@@ -936,14 +939,19 @@ def _commit_state_patch(
     read_state: Callable[[str, str], tuple[str | None, int]],
     write_state: Callable[[str, str, str, int], int | None],
     log: Callable[[str], None],
-) -> tuple[MonthState, int]:
-    """変更分だけを当てて month-state.json を書く。競合時は読み直して3回まで書き直す。"""
+) -> tuple[MonthState, int, bool]:
+    """変更分だけを当てて month-state.json を書く。競合時は読み直して3回まで書き直す。
+
+    戻り値は (state, generation, newer_month_detected)。
+    """
     current_state = state
     current_gen = generation
+    updated = current_state
+    force_write = False
     for attempt in range(MAX_STATE_WRITE_RETRIES + 1):
         updated = patch(current_state)
-        if updated == current_state:
-            return current_state, current_gen
+        if updated == current_state and not force_write:
+            return current_state, current_gen, False
         try:
             new_gen = write_state(
                 config.state_bucket,
@@ -951,18 +959,14 @@ def _commit_state_patch(
                 serialize_month_state(updated),
                 current_gen,
             )
-            return updated, (current_gen if new_gen is None else new_gen)
+            return updated, (current_gen if new_gen is None else new_gen), False
         except StateConflictError:
             log(
                 f"INFO: {STATE_OBJECT_NAME} generation conflict "
                 f"(attempt={attempt + 1})"
             )
             if attempt >= MAX_STATE_WRITE_RETRIES:
-                log(
-                    f"ERROR: failed to write {STATE_OBJECT_NAME} after "
-                    f"{MAX_STATE_WRITE_RETRIES} retries (StateConflictError)"
-                )
-                return updated, current_gen
+                break
             try:
                 raw_re, re_gen = read_state(config.state_bucket, STATE_OBJECT_NAME)
             except Exception as exc:
@@ -970,10 +974,11 @@ def _commit_state_patch(
                     f"ERROR: failed to re-read {STATE_OBJECT_NAME} "
                     f"({type(exc).__name__})"
                 )
-                return updated, current_gen
+                return updated, current_gen, False
             if raw_re is None:
                 current_state = empty_month_state(notif)
                 current_gen = re_gen
+                force_write = True
                 continue
             re_state = parse_month_state(raw_re)
             if re_state is None:
@@ -983,26 +988,33 @@ def _commit_state_patch(
                 )
                 current_state = empty_month_state(notif)
                 current_gen = re_gen
+                force_write = True
                 continue
             if re_state.cost_interval_start_dt > notif.cost_interval_start_dt:
                 log(
                     f"INFO: {STATE_OBJECT_NAME} moved to a newer month; "
                     "skipping write"
                 )
-                return current_state, re_gen
+                return current_state, current_gen, True
             if re_state.cost_interval_start_dt < notif.cost_interval_start_dt:
                 current_state = empty_month_state(notif)
                 current_gen = re_gen
+                force_write = True
                 continue
             current_state = re_state
             current_gen = re_gen
+            force_write = False
         except Exception as exc:
             log(
                 f"ERROR: failed to write {STATE_OBJECT_NAME} ({type(exc).__name__})"
             )
-            return updated, current_gen
+            return updated, current_gen, False
 
-    return state, generation
+    log(
+        f"ERROR: failed to write {STATE_OBJECT_NAME} after "
+        f"{MAX_STATE_WRITE_RETRIES} retries (StateConflictError)"
+    )
+    return updated, current_gen, False
 
 
 def _handle_test_mode(
@@ -1271,9 +1283,13 @@ def handle_event(
     slack_failed = False
     failed_projects: list[str] = []
 
+    state_write_disabled = False
+
     def commit(patch: Callable[[MonthState], MonthState]) -> None:
-        nonlocal state, generation
-        state, generation = _commit_state_patch(
+        nonlocal state, generation, state_write_disabled
+        if state_write_disabled:
+            return
+        state, generation, newer_month = _commit_state_patch(
             config=config,
             notif=notif,
             state=state,
@@ -1283,6 +1299,8 @@ def handle_event(
             write_state=write_state,
             log=log,
         )
+        if newer_month:
+            state_write_disabled = True
 
     def maybe_send_tier() -> None:
         nonlocal slack_failed
