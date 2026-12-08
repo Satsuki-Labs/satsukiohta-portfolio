@@ -107,21 +107,23 @@ Slack の Webhook URL と Healthchecks.io の合図 URL は state に残さな�
    - `infra/terraform/admin/` で次の PowerShell 命令を実行します（`$stopAmount` に既定の `1500` より大きい整数を入れるだけで動きます）。置いた後に `gcloud storage cat` で中身を必ず確かめてください。
 
    ```powershell
-   $ErrorActionPreference = "Stop"
-   $stopAmount = 3000 # 既定の 1500 より大きい整数を入れる
-   $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
-   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "state_bucket_name の取得に失敗しました" }
-   $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
-   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "config_bucket_name の取得に失敗しました" }
-   $rawState = gcloud storage cat "gs://$stateBucket/month-state.json" | Out-String
-   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawState)) { throw "month-state.json の取得に失敗しました" }
-   $state = $rawState | ConvertFrom-Json
-   if ([string]::IsNullOrWhiteSpace($state.costIntervalStart)) { throw "month-state.json に costIntervalStart がありません" }
-   $month = ([DateTimeOffset]$state.costIntervalStart).ToUniversalTime().ToString("yyyy-MM")
-   @{ month = $month; stop_amount_jpy = $stopAmount } | ConvertTo-Json -Compress | gcloud storage cp - "gs://$configBucket/monthly-limit.json"
-   if ($LASTEXITCODE -ne 0) { throw "monthly-limit.json のアップロードに失敗しました" }
-   gcloud storage cat "gs://$configBucket/monthly-limit.json"
-   if ($LASTEXITCODE -ne 0) { throw "monthly-limit.json の確認に失敗しました" }
+   & {
+     $ErrorActionPreference = "Stop"
+     $stopAmount = 3000 # 既定の 1500 より大きい整数を入れる
+     $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
+     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "state_bucket_name の取得に失敗しました" }
+     $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
+     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "config_bucket_name の取得に失敗しました" }
+     $rawState = gcloud storage cat "gs://$stateBucket/month-state.json" | Out-String
+     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawState)) { throw "month-state.json の取得に失敗しました" }
+     $state = $rawState | ConvertFrom-Json
+     if ([string]::IsNullOrWhiteSpace($state.costIntervalStart)) { throw "month-state.json に costIntervalStart がありません" }
+     $month = ([DateTimeOffset]$state.costIntervalStart).ToUniversalTime().ToString("yyyy-MM")
+     @{ month = $month; stop_amount_jpy = $stopAmount } | ConvertTo-Json -Compress | gcloud storage cp - "gs://$configBucket/monthly-limit.json"
+     if ($LASTEXITCODE -ne 0) { throw "monthly-limit.json のアップロードに失敗しました" }
+     gcloud storage cat "gs://$configBucket/monthly-limit.json"
+     if ($LASTEXITCODE -ne 0) { throw "monthly-limit.json の確認に失敗しました" }
+   }
    ```
 
 3. **本番プロジェクトを請求先アカウントにつなぎ直し、停止している本番の VM を手動で起動する**（管理用プロジェクトは自動で止まっていないため、つなぎ直すのは本番だけです。実際の値は手元で確認して差し替えてください）。
