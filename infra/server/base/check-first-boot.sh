@@ -43,13 +43,13 @@ if command -v cloud-init >/dev/null 2>&1; then
   ci_status="$(printf '%s\n' "${ci_out}" | awk -F':[[:space:]]*' '$1 == "status" { print $2; exit }')"
   ci_has_errors_key=0
   ci_errors=""
-  if printf '%s\n' "${ci_out}" | grep -q '^errors:'; then
+  if grep -q '^errors:' <<< "${ci_out}"; then
     ci_has_errors_key=1
     ci_errors="$(printf '%s\n' "${ci_out}" | awk -F':[[:space:]]*' '$1 == "errors" { print $2; exit }')"
   fi
   ci_has_rec_key=0
   ci_rec_errors=""
-  if printf '%s\n' "${ci_out}" | grep -q '^recoverable_errors:'; then
+  if grep -q '^recoverable_errors:' <<< "${ci_out}"; then
     ci_has_rec_key=1
     ci_rec_errors="$(printf '%s\n' "${ci_out}" | awk -F':[[:space:]]*' '$1 == "recoverable_errors" { print $2; exit }')"
   fi
@@ -79,7 +79,7 @@ sudo_user_valid=0
 if [[ -z "${sudo_user}" || "${sudo_user}" == "root" || "${sudo_user}" == "ubuntu" ]]; then
   report_ng "SUDO_USER" "SUDO_USER が未設定か root または ubuntu である"
 else
-  if id -nG "${sudo_user}" 2>/dev/null | tr ' ' '\n' | grep -qx 'sudo'; then
+  if grep -qx 'sudo' < <(id -nG "${sudo_user}" 2>/dev/null | tr ' ' '\n'); then
     sudo_user_valid=1
     report_ok "SUDO_USER" "root でも ubuntu でもなく sudo グループに所属している"
   else
@@ -331,7 +331,7 @@ fi
 fw_service_active=0
 for pkg in iptables-persistent netfilter-persistent ufw; do
   installed="なし"
-  if dpkg-query -W -f='${Status}\n' "${pkg}" 2>/dev/null | grep -q '^install ok installed$'; then
+  if grep -q '^install ok installed$' < <(dpkg-query -W -f='${Status}\n' "${pkg}" 2>/dev/null); then
     installed="あり"
   fi
   svc_active="$(systemctl is-active "${pkg}.service" 2>/dev/null || true)"

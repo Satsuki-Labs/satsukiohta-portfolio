@@ -19,7 +19,7 @@ fi
 
 case "$1" in
   start)
-    if swapon --noheadings --raw --output=NAME 2>/dev/null | grep -q '^/dev/zram'; then
+    if grep -q '^/dev/zram' < <(swapon --noheadings --raw --output=NAME 2>/dev/null); then
       echo "zram swap is already active; nothing to do."
       exit 0
     fi

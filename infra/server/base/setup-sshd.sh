@@ -25,8 +25,10 @@ if [[ ! "${allow_user}" =~ ^[a-z_][a-z0-9_-]*$ ]] || ! id -u "${allow_user}" >/d
 fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$(cd -- "${SCRIPT_DIR}/../lib" && pwd)"
+CONFIRM_SCRIPT="${LIB_DIR}/confirm-change.sh"
 # shellcheck source=/dev/null
-source "${SCRIPT_DIR}/../lib/rollback.sh"
+source "${LIB_DIR}/rollback.sh"
 
 ROLLBACK_NAME="sshd"
 ROLLBACK_SECONDS=600
@@ -104,7 +106,7 @@ systemctl restart ssh.service
 
 echo
 echo "今のセッションを閉じずに、別の端末から Tailscale で入れることを確かめ、"
-echo "sudo <配置先>/lib/confirm-change.sh sshd を打ってください。打たなければ 10 分後に戻ります。"
+echo "sudo ${CONFIRM_SCRIPT} sshd を打ってください。打たなければ 10 分後に戻ります。"
 echo
 
 echo "=== 反映後の sshd -T ==="
