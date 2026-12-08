@@ -11,6 +11,11 @@
 
 - state を置く Cloudflare R2 のバケット `tfstate` は、Terraform の外で先に手動で作成してあること。
 - 本番の Google Cloud プロジェクトは、画面から手動で作成し、請求先アカウントにつないであること。
+- 本番のプロジェクトで、Cloud Resource Manager の API（`cloudresourcemanager.googleapis.com`）を先に有効にしてあること（プロジェクトを作り直したときも要る）。`google_project_service` は Cloud Resource Manager の API を通して動き、`user_project_override = true` なので本番のプロジェクトでその API が有効であることを求めるため、この API を `google_project_service` 自身で有効にすることはできない。
+
+```powershell
+gcloud services enable cloudresourcemanager.googleapis.com --project=<project_id>
+```
 
 ## 認証
 
@@ -56,8 +61,6 @@ terraform init "-backend-config=backend.hcl"
 terraform plan "-out=prod.tfplan"
 terraform apply "prod.tfplan"
 ```
-
-VPC とサブネットの取り込みの `apply` が済んだら、`network.tf` の `import` ブロック2つを消します（消すのは別のコミットで行います）。
 
 ## シリアルコンソールを開ける・閉める
 

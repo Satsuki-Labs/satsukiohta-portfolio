@@ -1,15 +1,3 @@
-# 手で作った VPC とサブネットを取り込む。
-# 取り込みの apply が済んだら、この2つのブロックを消す（消すのは別のコミット）。
-import {
-  to = google_compute_network.main
-  id = "projects/${var.project_id}/global/networks/portfolio-vpc"
-}
-
-import {
-  to = google_compute_subnetwork.main
-  id = "projects/${var.project_id}/regions/us-west1/subnetworks/portfolio-subnet"
-}
-
 # 本番の VPC。既存の資源に合わせ、network_firewall_policy_enforcement_order は既定（AFTER_CLASSIC_FIREWALL）のままにする。
 resource "google_compute_network" "main" {
   name                    = "portfolio-vpc"
