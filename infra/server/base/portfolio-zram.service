@@ -1,0 +1,12 @@
+[Unit]
+Description=Configure zram swap for portfolio-web
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/portfolio-zram.sh start
+ExecStop=/usr/local/sbin/portfolio-zram.sh stop
+
+[Install]
+WantedBy=multi-user.target
