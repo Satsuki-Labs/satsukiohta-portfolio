@@ -11,7 +11,7 @@ variable "admin_project_id" {
 
   validation {
     condition     = var.admin_project_id != var.taiyo_project_id
-    error_message = "admin_project_id に taiyo_project_id と同じ値は入れられない（止める対象になるため）。"
+    error_message = "admin_project_id に taiyo_project_id と同じ値は入れられない。"
   }
 }
 
@@ -22,6 +22,11 @@ variable "prod_project_id" {
   validation {
     condition     = var.prod_project_id != var.taiyo_project_id
     error_message = "prod_project_id に taiyo_project_id と同じ値は入れられない（止める対象になるため）。"
+  }
+
+  validation {
+    condition     = var.prod_project_id != var.admin_project_id
+    error_message = "prod_project_id に admin_project_id と同じ値は入れられない（管理用は自動停止しないため）。"
   }
 }
 
@@ -47,7 +52,17 @@ variable "test_project_id" {
   default     = ""
 
   validation {
-    condition     = var.test_project_id != var.taiyo_project_id
+    condition     = var.test_project_id == "" || var.test_project_id != var.taiyo_project_id
     error_message = "test_project_id に taiyo_project_id と同じ値は入れられない（止める対象になるため）。"
+  }
+
+  validation {
+    condition     = var.test_project_id == "" || var.test_project_id != var.admin_project_id
+    error_message = "test_project_id に admin_project_id と同じ値は入れられない（管理用は自動停止しないため）。"
+  }
+
+  validation {
+    condition     = var.test_project_id == "" || var.test_project_id != var.prod_project_id
+    error_message = "test_project_id に prod_project_id と同じ値は入れられない（本番を試しで止めないため）。"
   }
 }

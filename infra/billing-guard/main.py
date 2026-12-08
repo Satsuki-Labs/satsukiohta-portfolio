@@ -14,7 +14,7 @@ from google.cloud import billing_v1
 from google.cloud import storage
 from google.cloud.storage.retry import DEFAULT_RETRY as GCS_DEFAULT_RETRY
 
-from decide import StateConflictError, handle_event
+from decide import BillingState, StateConflictError, handle_event
 
 # 関数の時間切れ（300 秒）の前に、失敗しても請求を外すところまで進めるよう、待ち時間を短く絞る。
 _GCS_TIMEOUT_SECONDS = 10
@@ -71,7 +71,7 @@ def _write_state(
     object_name: str,
     content: str,
     if_generation_match: int,
-) -> None:
+) -> int:
     blob = _get_storage_client().bucket(bucket_name).blob(object_name)
     try:
         blob.upload_from_string(
@@ -82,16 +82,26 @@ def _write_state(
             retry=_GCS_RETRY,
         )
     except exceptions.PreconditionFailed as exc:
-        raise StateConflictError("sent.json generation mismatch") from exc
+        raise StateConflictError("month-state.json generation mismatch") from exc
+    return int(blob.generation or 0)
 
 
-def _is_billing_enabled(project_id: str) -> bool:
-    info = _get_billing_client().get_project_billing_info(
-        name=f"projects/{project_id}",
-        timeout=_BILLING_TIMEOUT_SECONDS,
-        retry=_BILLING_RETRY,
+def _check_billing_state(project_id: str) -> BillingState:
+    try:
+        info = _get_billing_client().get_project_billing_info(
+            name=f"projects/{project_id}",
+            timeout=_BILLING_TIMEOUT_SECONDS,
+            retry=_BILLING_RETRY,
+        )
+    except Exception as exc:
+        print(
+            f"ERROR: project={project_id} check_billing_failed="
+            f"{type(exc).__name__}"
+        )
+        return BillingState.UNKNOWN
+    return (
+        BillingState.ENABLED if info.billing_enabled else BillingState.DISABLED
     )
-    return bool(info.billing_enabled)
 
 
 def _disable_billing(project_id: str) -> None:
@@ -117,7 +127,7 @@ def stop_billing(cloud_event: CloudEvent) -> None:
         read_config=_read_config,
         read_state=_read_state,
         write_state=_write_state,
-        is_billing_enabled=_is_billing_enabled,
+        check_billing_state=_check_billing_state,
         disable_billing=_disable_billing,
     )
     if result.failed_projects:

@@ -1,6 +1,6 @@
 # 管理用環境（admin）の Terraform 手順
 
-Google Cloud の管理用プロジェクトに、ポートフォリオ（本番と管理用）と別用途プロジェクトの予算 2 つ、およびポートフォリオの月の費用が ¥1,500 に達したときに請求先アカウントを外して自動停止する Cloud Run functions（第2世代）を構築するための Terraform 一式です。
+Google Cloud の管理用プロジェクトに、ポートフォリオ（本番と管理用）と別用途プロジェクトの予算 2 つ、およびポートフォリオの月の費用が ¥1,500 に達したときに本番プロジェクトから請求先アカウントを外して自動停止する Cloud Run functions（第2世代）を構築するための Terraform 一式です。管理用プロジェクトは自動で止めません（見張り番として動かし続けるため）。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の合図 URL などの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定バケットから渡します。
 
@@ -89,30 +89,65 @@ Slack の Webhook URL と Healthchecks.io の合図 URL は state に残さな�
 1. 最初は `terraform.tfvars` の `simulate = true`（既定）のまま `apply` し、`notify.json` を配置します。
 2. 偽の予算通知を Pub/Sub トピックに送り、次の動作を確かめます。
    - 対象外の通知や ¥1,500 未満の通知で請求を外さないこと
-   - ¥1,500 以上の通知で「外すはずだった」とログに出て Slack と Healthchecks.io に届くこと
-   - 確かめが終わったら、記録バケット（`terraform output -raw state_bucket_name`）の `sent.json` を消すこと（偽の通知の段が残ると、その月の本物の通知が Slack に届かなくなるため）
-3. 続けて、何も入れていない使い捨てプロジェクトを請求先アカウントに接続し、`terraform.tfvars` に `test_project_id = "<disposable_project_id>"` と `simulate = false` を設定して `plan` / `apply` し、偽の通知（¥1,500 以上）で実際に請求先が外れることを確かめます。終わったら、2 と同じく記録バケットの `sent.json` を消します。
-4. 確かめが終わったら、`test_project_id = ""` に戻し、`simulate = false` のまま `plan` / `apply` して本番運用へ切り替え、使い捨てプロジェクトを削除します。
+   - ¥1,500 以上の通知で「停止テスト」の文面が Slack に届き、Healthchecks.io に合図が届くこと
+   - `simulate = true` の間は、記録バケットの `month-state.json` を読み書きしません（本番の記録を汚しません）
+3. 続けて、何も入れていない使い捨てプロジェクトを請求先アカウントに接続し、`terraform.tfvars` に `test_project_id = "<disposable_project_id>"` と `simulate = false` を設定して `plan` / `apply` します。`test_project_id` が空でないときは止める先が使い捨てプロジェクトだけになり、本番プロジェクトには触れません。偽の通知（¥1,500 以上）で実際に請求先が外れ、「テスト用プロジェクトを止めました」が Slack に届くことを確かめます（この間も `month-state.json` は読み書きしません）。
+4. 確かめが終わったら、`test_project_id = ""` に戻し、`simulate = false` のまま `plan` / `apply` して本番プロジェクトだけを止める本番運用へ切り替え、使い捨てプロジェクトを削除します。
 
 ## 請求が止まった後に復旧する手順
 
 > [!WARNING]
 > 公式の注意：請求先アカウントを外すと、対象プロジェクト内のすべてのサービスが停止し、一部の資源は戻せない形で削除されることがあります。また、請求をつなぎ直してもサービスが元どおり動くまで最大 24 時間かかることや、手動で再起動が必要な資源があります。
 
-1. **必ず原因を確かめて対処する**（不正利用であれば先に防御手順を行い、消し忘れた資源があれば削除する）。
-2. **月が替わるまで待ってから請求をつなぎ直す**。月の途中でつなぎ直すと、その月の累計費用が ¥1,500 以上のままなので、次の予算通知で関数が再び請求を外します。
-3. 請求をつなぎ直す順番は、**管理用プロジェクト → 本番プロジェクト**の順で行います（実際の値は手元で確認して差し替えて実行してください）。
+1. **必ず原因を調べて直す**（乗っ取り・不正利用であれば先に防御手順を行い、消し忘れた資源があれば削除する）。
+2. **同じ月のうちに戻すなら、「その月だけの止める額」（`monthly-limit.json`）を設定バケットに置く**。月の途中でそのままつなぎ直すと、累計が既定の ¥1,500 以上のままのため、次の予算通知で関数が再び本番プロジェクトの請求を外します。
+   - 月が替わってから戻すなら、この段は要りません（月が替わると `monthly-limit.json` は使われず、既定の ¥1,500 に戻ります）。
+   - 月は手元の時計から作らず、記録バケットの `month-state.json` にある `costIntervalStart` の年と月（UTC）から取ります（請求の月の区切りは日本時間とずれるため）。
+   - その月に試しでない知らせが1つも届いておらず `month-state.json` がまだないときは、この命令では置けません。
+   - `infra/terraform/admin/` で次の PowerShell 命令を実行します（`$stopAmount` に既定の `1500` より大きい整数を入れるだけで動きます）。置いた後に `gcloud storage cat` で中身を必ず確かめてください。
 
    ```powershell
-   gcloud billing projects link "<admin_project_id>" --billing-account="<billing_account_id>"
-   gcloud billing projects link "<prod_project_id>" --billing-account="<billing_account_id>"
+   & {
+     $ErrorActionPreference = "Stop"
+     $stopAmount = 3000 # 既定の 1500 より大きい整数を入れる
+     $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
+     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "state_bucket_name の取得に失敗しました" }
+     $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
+     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "config_bucket_name の取得に失敗しました" }
+     $rawState = gcloud storage cat "gs://$stateBucket/month-state.json" | Out-String
+     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawState)) { throw "month-state.json の取得に失敗しました" }
+     $state = $rawState | ConvertFrom-Json
+     if ([string]::IsNullOrWhiteSpace($state.costIntervalStart)) { throw "month-state.json に costIntervalStart がありません" }
+     $month = ([DateTimeOffset]$state.costIntervalStart).ToUniversalTime().ToString("yyyy-MM")
+     @{ month = $month; stop_amount_jpy = $stopAmount } | ConvertTo-Json -Compress | gcloud storage cp - "gs://$configBucket/monthly-limit.json"
+     if ($LASTEXITCODE -ne 0) { throw "monthly-limit.json のアップロードに失敗しました" }
+     gcloud storage cat "gs://$configBucket/monthly-limit.json"
+     if ($LASTEXITCODE -ne 0) { throw "monthly-limit.json の確認に失敗しました" }
+   }
    ```
 
-4. 請求をつなぎ直した後、停止している本番の VM を手動で起動します。
+3. **本番プロジェクトを請求先アカウントにつなぎ直し、停止している本番の VM を手動で起動する**（管理用プロジェクトは自動で止まっていないため、つなぎ直すのは本番だけです。実際の値は手元で確認して差し替えてください）。
 
    ```powershell
+   gcloud billing projects link "<prod_project_id>" --billing-account="<billing_account_id>"
    gcloud compute instances start "<vm_instance_name>" --project="<prod_project_id>" --zone="<zone>"
    ```
 
-5. 資源が失われていた場合は、Terraform とバックアップから作り直します。
-6. 請求を止める仕組みそのものが戻ったかを確かめます。`infra/terraform/admin/` で `terraform plan` を打って差分がないこと、設定バケットに `notify.json` が残っていることを見ます。
+   資源が失われていた場合は、Terraform とバックアップから作り直します。
+
+4. **請求を止める仕組みが戻ったかを確かめる**。`infra/terraform/admin/` で `terraform plan` を打って差分がないこと、設定バケットに `notify.json` があることを確かめます。
+
+   ```powershell
+   terraform plan
+   gcloud storage ls "gs://$(terraform output -raw config_bucket_name)/notify.json"
+   ```
+
+### 管理用プロジェクト（通知システム）の費用が増え続けたとき
+
+- 管理用プロジェクトは自動では止まりません。
+- Slack に「prod 停止後も費用が増え続けています」の知らせが来たら、Google Cloud の費用の内訳で管理用プロジェクト側の費用を確認し、必要であれば支払いアカウントの管理画面から管理用プロジェクトを手動で切り離してください。
+- 手動で切り離した管理用プロジェクトを後からつなぎ直すときは、次の命令でつなぎ直したうえで、`infra/terraform/admin/` で `terraform plan` に差分がないことと、設定バケットに `notify.json` が残っていることを必ず確かめてください。
+
+  ```powershell
+  gcloud billing projects link "<admin_project_id>" --billing-account="<billing_account_id>"
+  ```
