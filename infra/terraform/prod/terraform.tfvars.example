@@ -7,7 +7,5 @@ fingerprint         = "<fingerprint>"
 private_key_path    = "<oci_api_private_key_path>"
 ssh_public_key_path = "<ssh_public_key_path>"
 
-# Tailscale から SSH で入れることを確かめた後に "" にして apply し、22 番を閉じる。
-home_ipv4 = "<home_ipv4>"
-
 cloudflare_zone_id = "<cloudflare_zone_id>"
+oracle_vm_ipv4     = "<oracle_vm_ipv4>"

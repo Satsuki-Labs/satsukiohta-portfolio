@@ -25,13 +25,13 @@ variable "ssh_public_key_path" {
   type        = string
 }
 
-variable "home_ipv4" {
-  description = "最初の SSH を許す、家の IPv4 アドレス1つ（/32 は付けない）。空のときは 22 番を開けない"
-  type        = string
-  default     = ""
-}
-
 variable "cloudflare_zone_id" {
   description = "satsukiohta.dev の Cloudflare ゾーン ID"
   type        = string
+}
+
+variable "oracle_vm_ipv4" {
+  description = "公開（工程 2-13）まで satsukiohta.dev が指す、Oracle の VM（ハニーポットになる）の公開の IPv4 アドレス"
+  type        = string
+  sensitive   = true
 }
