@@ -1,50 +1,17 @@
-# 本番の資源をまとめる入れ物。destroy のときに一緒に消えるよう、enable_delete を付ける。
-resource "oci_identity_compartment" "portfolio" {
-  compartment_id = var.tenancy_ocid
-  name           = "portfolio"
-  description    = "portfolio production"
-  enable_delete  = true
+# 本番の VPC。既存の資源に合わせ、network_firewall_policy_enforcement_order は既定（AFTER_CLASSIC_FIREWALL）のままにする。
+resource "google_compute_network" "main" {
+  name                    = "portfolio-vpc"
+  auto_create_subnetworks = false
+  routing_mode            = "REGIONAL"
 }
 
-resource "oci_core_vcn" "main" {
-  compartment_id = oci_identity_compartment.portfolio.id
-  display_name   = "portfolio-vcn"
-  cidr_blocks    = ["10.0.0.0/16"]
-}
-
-resource "oci_core_internet_gateway" "main" {
-  compartment_id = oci_identity_compartment.portfolio.id
-  vcn_id         = oci_core_vcn.main.id
-  display_name   = "portfolio-igw"
-  enabled        = true
-}
-
-resource "oci_core_route_table" "main" {
-  compartment_id = oci_identity_compartment.portfolio.id
-  vcn_id         = oci_core_vcn.main.id
-  display_name   = "portfolio-rt"
-
-  route_rules {
-    destination       = "0.0.0.0/0"
-    destination_type  = "CIDR_BLOCK"
-    network_entity_id = oci_core_internet_gateway.main.id
-  }
-}
-
-resource "oci_core_subnet" "public" {
-  compartment_id             = oci_identity_compartment.portfolio.id
-  vcn_id                     = oci_core_vcn.main.id
-  display_name               = "portfolio-public"
-  cidr_block                 = "10.0.0.0/24"
-  route_table_id             = oci_core_route_table.main.id
-  security_list_ids          = [oci_core_security_list.main.id]
-  prohibit_public_ip_on_vnic = false
-}
-
-# VCN に付いてくる既定のセキュリティリストは、どこからでも 22 番を許している。
-# ルールを1つも書かないことで、中身を空にする。
-resource "oci_core_default_security_list" "default" {
-  compartment_id             = oci_identity_compartment.portfolio.id
-  manage_default_resource_id = oci_core_vcn.main.default_security_list_id
-  display_name               = "portfolio-default-empty"
+# 本番のサブネット。取り込んだうえで外部の IPv6（dual-stack）を足す。
+resource "google_compute_subnetwork" "main" {
+  name                     = "portfolio-subnet"
+  region                   = "us-west1"
+  ip_cidr_range            = "10.10.0.0/24"
+  network                  = google_compute_network.main.id
+  private_ip_google_access = false
+  stack_type               = "IPV4_IPV6"
+  ipv6_access_type         = "EXTERNAL"
 }
