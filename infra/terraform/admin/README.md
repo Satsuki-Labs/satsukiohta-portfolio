@@ -36,6 +36,14 @@ PowerShell での設定例（値を命令に直接書くと履歴に残るため
 foreach ($n in 'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY') { $s = Read-Host "$n を貼り付け" -AsSecureString; Set-Item "env:$n" ([Net.NetworkCredential]::new('', $s).Password.Trim()) }
 ```
 
+## 最初の `plan` の前に API を有効にする
+
+既存の予算の取り込み（`import`）とプロジェクト番号の読み取りは、`plan` の時点で行われます。provider は `user_project_override` で管理用プロジェクトの API を使うため、次の2つを先に有効にしておきます（作ったばかりのプロジェクトでは有効になっていません）。
+
+```powershell
+gcloud services enable cloudresourcemanager.googleapis.com billingbudgets.googleapis.com --project="<admin_project_id>"
+```
+
 ## 実行手順（`init` → `plan` → `apply`）
 
 `infra/terraform/admin/` に移動して、次の順番で実行します。
@@ -49,6 +57,7 @@ terraform apply "admin.tfplan"
 ```
 
 - 既存の予算を取り込む最初の `plan` では、取り込み対象の予算が作り直し（`must be replaced`）にならないことを必ず確認してから `apply` してください。
+- API を有効にした直後は、Google 側のサービスエージェントの準備が間に合わず、最初の `apply` だけ関数の作成が権限のエラーで失敗することがあります。そのときは数分おいて、`plan` からやり直してください。
 
 ## apply の後に設定ファイル `notify.json` を配置する
 
@@ -82,7 +91,7 @@ Slack の Webhook URL と Healthchecks.io の合図 URL は state に残さな�
    - 対象外の通知や ¥1,500 未満の通知で請求を外さないこと
    - ¥1,500 以上の通知で「外すはずだった」とログに出て Slack と Healthchecks.io に届くこと
    - 確かめが終わったら、記録バケット（`terraform output -raw state_bucket_name`）の `sent.json` を消すこと（偽の通知の段が残ると、その月の本物の通知が Slack に届かなくなるため）
-3. 続けて、何も入れていない使い捨てプロジェクトを請求先アカウントに接続し、`terraform.tfvars` に `test_project_id = "<disposable_project_id>"` と `simulate = false` を設定して `plan` / `apply` し、偽の通知（¥1,500 以上）で実際に請求先が外れることを確かめます。
+3. 続けて、何も入れていない使い捨てプロジェクトを請求先アカウントに接続し、`terraform.tfvars` に `test_project_id = "<disposable_project_id>"` と `simulate = false` を設定して `plan` / `apply` し、偽の通知（¥1,500 以上）で実際に請求先が外れることを確かめます。終わったら、2 と同じく記録バケットの `sent.json` を消します。
 4. 確かめが終わったら、`test_project_id = ""` に戻し、`simulate = false` のまま `plan` / `apply` して本番運用へ切り替え、使い捨てプロジェクトを削除します。
 
 ## 請求が止まった後に復旧する手順
@@ -106,3 +115,4 @@ Slack の Webhook URL と Healthchecks.io の合図 URL は state に残さな�
    ```
 
 5. 資源が失われていた場合は、Terraform とバックアップから作り直します。
+6. 請求を止める仕組みそのものが戻ったかを確かめます。`infra/terraform/admin/` で `terraform plan` を打って差分がないこと、設定バケットに `notify.json` が残っていることを見ます。

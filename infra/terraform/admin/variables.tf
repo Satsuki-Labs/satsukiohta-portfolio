@@ -8,11 +8,21 @@ variable "billing_account_id" {
 variable "admin_project_id" {
   description = "請求停止の仕組みと予算を管理する、管理用プロジェクトの ID"
   type        = string
+
+  validation {
+    condition     = var.admin_project_id != var.taiyo_project_id
+    error_message = "admin_project_id に taiyo_project_id と同じ値は入れられない（止める対象になるため）。"
+  }
 }
 
 variable "prod_project_id" {
   description = "ポートフォリオ本番プロジェクトの ID"
   type        = string
+
+  validation {
+    condition     = var.prod_project_id != var.taiyo_project_id
+    error_message = "prod_project_id に taiyo_project_id と同じ値は入れられない（止める対象になるため）。"
+  }
 }
 
 variable "taiyo_project_id" {
@@ -35,4 +45,9 @@ variable "test_project_id" {
   description = "請求を外す動作を実際に試すための使い捨てプロジェクトの ID。空でないときは停止先をこのプロジェクトだけにする"
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.test_project_id != var.taiyo_project_id
+    error_message = "test_project_id に taiyo_project_id と同じ値は入れられない（止める対象になるため）。"
+  }
 }

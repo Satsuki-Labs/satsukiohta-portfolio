@@ -243,13 +243,9 @@ def parse_notify_config(raw_text: str) -> NotifyConfig | None:
         return None
     slack_url = data.get("slack_webhook_url")
     hc_url = data.get("healthcheck_url")
-    if not isinstance(slack_url, str) or not slack_url.startswith(
-        ("https://", "http://")
-    ):
+    if not isinstance(slack_url, str) or not slack_url.startswith("https://"):
         return None
-    if not isinstance(hc_url, str) or not hc_url.startswith(
-        ("https://", "http://")
-    ):
+    if not isinstance(hc_url, str) or not hc_url.startswith("https://"):
         return None
     return NotifyConfig(slack_webhook_url=slack_url, healthcheck_url=hc_url)
 

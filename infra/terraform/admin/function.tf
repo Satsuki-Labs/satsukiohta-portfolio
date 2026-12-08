@@ -132,6 +132,9 @@ resource "google_cloudfunctions2_function" "billing_guard" {
     min_instance_count    = 0
     available_memory      = "256M"
     ingress_settings      = "ALLOW_INTERNAL_ONLY"
+    # Cloud Storage や Slack が遅くても、請求を外すところまで届くように、既定の 60 秒より長くする。
+    # 待ち時間は main.py と decide.py で短く絞っている。動いた時間だけが課金の対象。
+    timeout_seconds = 300
 
     # Webhook と合図の URL は state に入れないため、環境変数では渡さず CONFIG_BUCKET から読む。
     environment_variables = {
