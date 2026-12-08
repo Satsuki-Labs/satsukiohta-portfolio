@@ -1,11 +1,13 @@
 # terraform.tfvars の見本。同じフォルダに terraform.tfvars として写し、<...> を手元の値に替える。
 # terraform.tfvars は公開のリポジトリに入れない。
 
-tenancy_ocid        = "<tenancy_ocid>"
-user_ocid           = "<user_ocid>"
-fingerprint         = "<fingerprint>"
-private_key_path    = "<oci_api_private_key_path>"
-ssh_public_key_path = "<ssh_public_key_path>"
+project_id           = "<project_id>"
+admin_username       = "<admin_username>"
+ssh_public_key_path  = "<ssh_public_key_path>"
+serial_password_hash = "<serial_password_hash>"
+
+# VM を作った後は、使い終わった鍵のままでよい（作り直すときだけ新しくする）。
+tailscale_auth_key = "<tailscale_auth_key>"
 
 cloudflare_zone_id = "<cloudflare_zone_id>"
 oracle_vm_ipv4     = "<oracle_vm_ipv4>"

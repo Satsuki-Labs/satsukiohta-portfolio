@@ -1,0 +1,27 @@
+#cloud-config
+users:
+  - name: ${jsonencode(admin_username)}
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: false
+    hashed_passwd: ${jsonencode(serial_password_hash)}
+    ssh_authorized_keys:
+      - ${jsonencode(ssh_public_key)}
+
+ssh_pwauth: false
+disable_root: true
+
+write_files:
+  - path: /run/tailscale-authkey
+    owner: root:root
+    permissions: "0600"
+    content: ${jsonencode(tailscale_auth_key)}
+
+runcmd:
+  - [curl, -fsSL, "https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg", -o, "/usr/share/keyrings/tailscale-archive-keyring.gpg"]
+  - [curl, -fsSL, "https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list", -o, "/etc/apt/sources.list.d/tailscale.list"]
+  - [apt-get, update]
+  - [env, DEBIAN_FRONTEND=noninteractive, apt-get, install, -y, tailscale]
+  - [tailscale, up, "--auth-key=file:/run/tailscale-authkey", "--hostname=portfolio-web", "--netfilter-mode=off"]
+  - [rm, -f, "/run/tailscale-authkey"]

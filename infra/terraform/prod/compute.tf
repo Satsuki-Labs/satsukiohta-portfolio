@@ -1,0 +1,69 @@
+# 本番の VM に使う Ubuntu 24.04 LTS（AMD64）の最新イメージを取得する。
+data "google_compute_image" "ubuntu_2404" {
+  project = "ubuntu-os-cloud"
+  family  = "ubuntu-2404-lts-amd64"
+}
+
+# 本番の VM。外部 IPv4 は付けず、固定の外部 IPv6 と Tailscale で運用する。
+# 既定のサービスアカウントを付けないため、service_account のブロックは書かない。
+resource "google_compute_instance" "web" {
+  name         = "portfolio-web"
+  machine_type = "e2-micro"
+  zone         = "us-west1-b"
+  tags         = ["portfolio-web"]
+
+  # 誤って消さないよう削除の保護を付ける。作り直すときは先に false にして apply する。
+  deletion_protection = true
+
+  boot_disk {
+    initialize_params {
+      image = data.google_compute_image.ubuntu_2404.self_link
+      size  = 20
+      type  = "pd-standard"
+    }
+  }
+
+  network_interface {
+    subnetwork = google_compute_subnetwork.main.id
+    stack_type = "IPV4_IPV6"
+
+    ipv6_access_config {
+      network_tier                = "PREMIUM"
+      external_ipv6               = google_compute_address.web_ipv6.address
+      external_ipv6_prefix_length = 96
+    }
+  }
+
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+
+  # OS Login とプロジェクトの SSH 鍵は無効にする。
+  # シリアルコンソールを開けるときだけ、接続確認用の ssh-keys をメタデータに置く。
+  metadata = merge(
+    {
+      user-data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
+        admin_username       = var.admin_username
+        serial_password_hash = var.serial_password_hash
+        ssh_public_key       = trimspace(file(var.ssh_public_key_path))
+        tailscale_auth_key   = var.tailscale_auth_key
+      })
+      enable-oslogin         = "FALSE"
+      block-project-ssh-keys = "TRUE"
+      serial-port-enable     = var.serial_port_enable ? "TRUE" : "FALSE"
+    },
+    var.serial_port_enable ? {
+      ssh-keys = "${var.admin_username}:${trimspace(file(var.ssh_public_key_path))}"
+    } : {}
+  )
+
+  # 新しいイメージが出ても、Tailscale の鍵を替えても、VM を作り直さない。
+  lifecycle {
+    ignore_changes = [
+      boot_disk[0].initialize_params[0].image,
+      metadata["user-data"],
+    ]
+  }
+}

@@ -2,22 +2,23 @@
 
 手元で本番環境の Terraform を動かすための手順です。値そのもの、ID、IP アドレスなどの秘密情報はこのファイルに書かず、手元のファイルや環境変数から渡します。
 
+## 必要なもの
+
+- Terraform 1.17.2（版を上げないこと。理由は `terraform.tf` のコメントを参照）
+- gcloud（Google Cloud CLI）
+
 ## 前提
 
 - state を置く Cloudflare R2 のバケット `tfstate` は、Terraform の外で先に手動で作成してあること。
+- 本番の Google Cloud プロジェクトは、画面から手動で作成し、請求先アカウントにつないであること。
 
-## 必要なもの
+## 認証
 
-- Terraform 1.10 以上
+Google Cloud の認証は、手元の ADC を使います。
 
-## 手元の設定ファイル
-
-同じフォルダにある `.example` ファイルをコピーして、手元用の設定ファイルを作ります。どちらも git には入れないでください。
-
-1. `backend.hcl.example` をコピーして `backend.hcl` を作り、`<account_id>` を Cloudflare のアカウント ID に書き換える。
-2. `terraform.tfvars.example` をコピーして `terraform.tfvars` を作り、`<...>` を手元の値に書き換える。
-
-## 環境変数
+```powershell
+gcloud auth application-default login
+```
 
 R2 のアクセスキーと Cloudflare の API トークンは、ファイルに書かずに環境変数で渡します。
 
@@ -31,6 +32,18 @@ PowerShell での設定例（値を命令に直接書くと履歴に残るため
 foreach ($n in 'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','CLOUDFLARE_API_TOKEN') { $s = Read-Host "$n を貼り付け" -AsSecureString; Set-Item "env:$n" ([Net.NetworkCredential]::new('', $s).Password.Trim()) }
 ```
 
+## 手元の設定ファイル（`backend.hcl` と `terraform.tfvars`）
+
+同じフォルダにある `.example` ファイルをコピーして、手元用の設定ファイルを作ります。どちらも git には入れないでください。
+
+1. `backend.hcl.example` をコピーして `backend.hcl` を作り、`<account_id>` を Cloudflare のアカウント ID に書き換える。
+2. `terraform.tfvars.example` をコピーして `terraform.tfvars` を作り、`<...>` を手元の値に書き換える。
+
+`terraform.tfvars` に入れる主な値の作り方：
+
+- **シリアル用のパスワードのハッシュ（`serial_password_hash`）**：長い乱数のパスワードを作ってパスワード管理に保存し、Git Bash で `openssl passwd -6` を実行してハッシュを作ります（パスワードを命令の引数に書かず、聞かれたところに貼り付ける）。
+- **Tailscale の鍵（`tailscale_auth_key`）**：先に非公開のリポジトリにある Tailscale の ACL を管理画面に貼っておきます。そのうえで、管理画面で「1回だけ使える・承認済み・タグ `tag:prod`・期限1日」の auth key を作ります。VM を作った後は、使い終わった鍵のまま残して構いません。
+
 ## 実行手順
 
 `infra/terraform/prod/` に移動して、次の順番で実行します。
@@ -43,22 +56,28 @@ terraform plan "-out=prod.tfplan"
 terraform apply "prod.tfplan"
 ```
 
-## 最初の SSH
+## シリアルコンソールを開ける・閉める
 
-VM の公開 IP アドレスは sensitive 設定になっているため、次のコマンドで取り出して SSH 接続します。
+普段はシリアルコンソールを閉じておき（既定の `serial_port_enable = false`）、Tailscale で入れない緊急時だけ開けます。
+
+1. `terraform.tfvars` に `serial_port_enable = true` を足して `plan` と `apply` を実行する。
+2. `gcloud compute connect-to-serial-port` で VM につなぎ、`admin_username` のユーザー名とシリアル用のパスワードでログインする。
+3. 使い終わったら `terraform.tfvars` の `serial_port_enable` を `false` に戻す（または行を消す）して、再び `plan` と `apply` を実行する。
+
+## VM を作り直すとき
+
+1. 新しい Tailscale の auth key を発行し、`terraform.tfvars` の `tailscale_auth_key` を書き換える。
+2. `compute.tf` の `deletion_protection` を `false` にして `plan` と `apply` を実行する。
+3. VM を作り直す：
 
 ```powershell
-terraform output -raw prod_public_ip
+terraform apply "-replace=google_compute_instance.web"
 ```
 
-## 家の IP アドレスの 22 番を閉じる手順
+4. `compute.tf` の `deletion_protection` を `true` に戻して `plan` と `apply` を実行する。
+5. Tailscale の管理画面で、古い端末を外す。
 
-Tailscale を入れて、Tailscale から SSH で入れることを確かめた後に、22 番を閉じます。先に閉じると、VM に入る道がなくなります。
+## 補足
 
-1. `terraform.tfvars` の `home_ipv4` を `""` に変更する。
-2. 再度 `plan` と `apply` を実行する。
-
-```powershell
-terraform plan "-out=prod.tfplan"
-terraform apply "prod.tfplan"
-```
+- `satsukiohta.dev` の A レコードは、本番を公開するまで Oracle の VM を指しています。IP アドレスは `terraform.tfvars` の `oracle_vm_ipv4` から渡しています。
+- CPU の割り当て（`google_cloud_quotas_quota_preference.cpus_all_regions`）は、Cloud Quotas API が `QuotaPreference` の削除に対応していないため、`terraform destroy` しても state から外れるだけで割り当ては自動では元に戻りません（戻すときは値を書き換えて `apply` します）。

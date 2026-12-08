@@ -1,11 +1,11 @@
-# Oracle には API の鍵で名乗る。値は variables.tf の変数で、手元の terraform.tfvars から渡す。
-# 秘密鍵は file() で読まず、パスを渡す（鍵の中身を Terraform の値にしないため）。
-provider "oci" {
-  tenancy_ocid     = var.tenancy_ocid
-  user_ocid        = var.user_ocid
-  fingerprint      = var.fingerprint
-  private_key_path = var.private_key_path
-  region           = "ap-tokyo-1"
+# Google Cloud には手元の ADC（gcloud auth application-default login）で名乗る。資格情報は書かない。
+# Cloud Quotas の API はユーザーの ADC だと課金先のプロジェクトを求めるため、user_project_override と billing_project を付ける。
+provider "google" {
+  project               = var.project_id
+  region                = "us-west1"
+  zone                  = "us-west1-b"
+  user_project_override = true
+  billing_project       = var.project_id
 }
 
 # Cloudflare のトークンは、環境変数 CLOUDFLARE_API_TOKEN から読む。ここには書かない。
