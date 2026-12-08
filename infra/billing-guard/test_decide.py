@@ -619,6 +619,25 @@ class TestBillingGuardDecide(unittest.TestCase):
             self.assertEqual(fake.slack_messages, [])
             self.assertEqual(fake.healthcheck_calls, [])
 
+    def test_設定ファイルの_URL_が_https_でなければ_Slack_にも合図にも送らない(self) -> None:
+        for bad_config in [
+            '{"slack_webhook_url": "http://example.invalid/slack", '
+            '"healthcheck_url": "https://example.invalid/healthcheck"}',
+            '{"slack_webhook_url": "https://example.invalid/slack", '
+            '"healthcheck_url": "http://example.invalid/healthcheck"}',
+        ]:
+            fake = FakeEnvironment(notify_json=bad_config)
+            res = fake.run(
+                make_env(),
+                make_message(cost_amount=1500, alert_threshold_exceeded=1.5),
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(
+                fake.disabled_projects, ["proj-prod", "proj-admin"]
+            )
+            self.assertEqual(fake.slack_messages, [])
+            self.assertEqual(fake.healthcheck_calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

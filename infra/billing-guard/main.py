@@ -19,8 +19,8 @@ from decide import StateConflictError, handle_event
 # 関数の時間切れ（300 秒）の前に、失敗しても請求を外すところまで進めるよう、待ち時間を短く絞る。
 _GCS_TIMEOUT_SECONDS = 10
 _GCS_RETRY = GCS_DEFAULT_RETRY.with_timeout(20.0)
-_BILLING_TIMEOUT_SECONDS = 30.0
-_BILLING_RETRY = api_retry.Retry(timeout=40.0)
+_BILLING_TIMEOUT_SECONDS = 15.0
+_BILLING_RETRY = api_retry.Retry(timeout=30.0)
 
 _billing_client: billing_v1.CloudBillingClient | None = None
 _storage_client: storage.Client | None = None
