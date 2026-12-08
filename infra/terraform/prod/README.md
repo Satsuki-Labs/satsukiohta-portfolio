@@ -11,15 +11,16 @@
 
 - state を置く Cloudflare R2 のバケット `tfstate` は、Terraform の外で先に手動で作成してあること。
 - 本番の Google Cloud プロジェクトは、画面から手動で作成し、請求先アカウントにつないであること。
-- 本番のプロジェクトで、Cloud Resource Manager の API（`cloudresourcemanager.googleapis.com`）を先に有効にしてあること（プロジェクトを作り直したときも要る）。`google_project_service` は Cloud Resource Manager の API を通して動き、`user_project_override = true` なので本番のプロジェクトでその API が有効であることを求めるため、この API を `google_project_service` 自身で有効にすることはできない。
+- 本番のプロジェクトで、Cloud Resource Manager の API（`cloudresourcemanager.googleapis.com`）と Compute Engine の API（`compute.googleapis.com`）を先に有効にしてあること（プロジェクトを作り直したときも要る）。`google_project_service` を動かすときに、Cloud Resource Manager の API も使われ、`user_project_override = true` なので本番のプロジェクトでその API が有効であることを求めるため、この API を `google_project_service` 自身で有効にすることはできない。Compute Engine の API は、`plan` の時点でイメージを読むので、Terraform で有効にする前に要る。
+  下の命令は、下の「認証」にある `gcloud auth login` の後に実行する。
 
 ```powershell
-gcloud services enable cloudresourcemanager.googleapis.com --project=<project_id>
+gcloud services enable cloudresourcemanager.googleapis.com compute.googleapis.com --project=<project_id>
 ```
 
 ## 認証
 
-Terraform の実行には手元の ADC を、`gcloud compute` の命令（シリアルコンソールへの接続やシリアル出力の読み取り）には `gcloud auth login` の認証を使います。
+Terraform の実行には手元の ADC を、`gcloud services enable`（API の有効化）や `gcloud compute`（シリアルコンソールへの接続やシリアル出力の読み取り）の命令には `gcloud auth login` の認証を使います。
 
 ```powershell
 gcloud auth application-default login
