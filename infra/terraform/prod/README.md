@@ -20,7 +20,7 @@ gcloud services enable cloudresourcemanager.googleapis.com compute.googleapis.co
 
 ## 認証
 
-Terraform の実行には手元の ADC を、`gcloud services enable`（API の有効化）や `gcloud compute`（シリアルコンソールへの接続やシリアル出力の読み取り）の命令には `gcloud auth login` の認証を使います。
+Terraform の実行には手元の ADC を、`gcloud services enable`（API の有効化）や `gcloud compute`（シリアル出力の読み取り）の命令には `gcloud auth login` の認証を使います。
 
 ```powershell
 gcloud auth application-default login
@@ -67,16 +67,32 @@ terraform apply "prod.tfplan"
 
 普段はシリアルコンソールを閉じておき（既定の `serial_port_enable = false`）、Tailscale で入れない緊急時だけ開けます。
 
+前提：
+
+- 手元から TCP 9600 に出られること。
+- 接続に `gcloud auth login` は要らない。
+- つなぐ鍵は、`serial_port_enable = true` を apply したときにメタデータの `ssh-keys` に入る鍵（`ssh_public_key_path` で指した公開鍵の相手の秘密鍵）であること。
+
 1. `terraform.tfvars` に `serial_port_enable = true` を足して `plan` と `apply` を実行する。
-2. 次の命令で VM につなぎ、`admin_username` のユーザー名とシリアル用のパスワードでログインする。
+2. （初めの 1 回と、ホストの鍵が替わって断られたとき）Google が公開している接続先のホストの鍵を取り、各行の頭に `[us-west1-ssh-serialport.googleapis.com]:9600 ` を付けて、専用の `known_hosts` に書く。
 
-```powershell
-gcloud compute connect-to-serial-port <admin_username>@portfolio-web --zone=us-west1-b --project=<project_id> --ssh-key-file=<SSH の秘密鍵のパス>
-```
+   ```powershell
+   (Invoke-WebRequest -UseBasicParsing "https://www.gstatic.com/vm_serial_port_public_keys/us-west1/us-west1.pub").Content -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { "[us-west1-ssh-serialport.googleapis.com]:9600 $($_.Trim())" } | Set-Content -Encoding ascii "$env:USERPROFILE\.ssh\known_hosts_gcp_serial"
+   ```
 
-ユーザー名と鍵を省くと、gcloud が手元の PC のユーザー名と既定の鍵（`~/.ssh/google_compute_engine`）を使います。
+3. 次の命令で VM につなぎ、ログインする。
 
-3. 使い終わったら `terraform.tfvars` の `serial_port_enable` を `false` に戻して（または行を消して）、再び `plan` と `apply` を実行する。
+   ```powershell
+   ssh -p 9600 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$env:USERPROFILE\.ssh\known_hosts_gcp_serial" -o GlobalKnownHostsFile=NUL <project_id>.us-west1-b.portfolio-web.<admin_username>@us-west1-ssh-serialport.googleapis.com
+   ```
+
+   - 鍵は `ssh-agent` に入れておく。`ssh-agent` を使わないときは `-i <秘密鍵のパス>` を足す（この形は試していない）。
+   - 「Host key verification failed.」で断られたら、手順 2 の命令をもう一度実行してホストの鍵を取り直す。確かめを切る（`StrictHostKeyChecking=no`）ことはしない。
+   - つないだ後に Enter を 1 回押すと `portfolio-web login:` が出る。`admin_username` のユーザー名と、シリアル用のパスワードでログインする。
+   - 抜け方：`exit` でログアウトし、Enter の後に `~.` を打つ（`exit` だけでは接続は切れない）。
+   - Windows では `gcloud compute connect-to-serial-port` は使わない（Windows の gcloud は PuTTY と、パスフレーズなしの `.ppk` の鍵が要るため）。
+
+4. 使い終わったら `terraform.tfvars` の `serial_port_enable` を `false` に戻して（または行を消して）、再び `plan` と `apply` を実行する。
 
 ## VM を作り直すとき
 
