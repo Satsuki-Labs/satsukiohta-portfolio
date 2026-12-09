@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # portfolio-zram.service から呼ばれ、zram スワップの作成・解除を行う。
+# 起動直後はホスト名が確定前の場合があり、配置時に setup-zram.sh がホスト名を確認済みのため、
+# ここではホスト名の確認を行わない。
 set -euo pipefail
-
-if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
-  echo "Error: hostname -s does not match portfolio-web. Aborting." >&2
-  exit 1
-fi
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Error: Must be run as root." >&2
@@ -25,6 +22,7 @@ case "$1" in
     fi
 
     modprobe zram
+    udevadm settle --timeout=10 || true
 
     mem_total_kb="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo)"
     if [[ -z "${mem_total_kb}" || ! "${mem_total_kb}" =~ ^[0-9]+$ || "${mem_total_kb}" -le 0 ]]; then
@@ -40,9 +38,29 @@ case "$1" in
       exit 1
     fi
 
-    dev="$(zramctl --find --size "${zram_size_bytes}" --algorithm zstd)"
-    if [[ -z "${dev}" || "${dev}" != /dev/zram* ]]; then
-      echo "Error: zramctl did not return a zram device path." >&2
+    dev=""
+    for attempt in 1 2 3 4 5; do
+      if zram_out="$(zramctl --find --size "${zram_size_bytes}" --algorithm zstd 2>&1)" \
+        && [[ "${zram_out}" =~ ^/dev/zram[0-9]+$ ]]; then
+        dev="${zram_out}"
+        break
+      fi
+
+      if [[ -n "${zram_out}" ]]; then
+        printf '%s\n' "${zram_out}" >&2
+      fi
+
+      if [[ "${zram_out}" =~ (/dev/zram[0-9]+) ]]; then
+        zramctl --reset "${BASH_REMATCH[1]}" 2>/dev/null || true
+      fi
+
+      if [[ "${attempt}" -lt 5 ]]; then
+        sleep 1
+      fi
+    done
+
+    if [[ -z "${dev}" ]]; then
+      echo "Error: Failed to allocate a zram device after 5 attempts." >&2
       exit 1
     fi
 
