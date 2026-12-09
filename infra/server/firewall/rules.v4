@@ -1,0 +1,14 @@
+# spec-server の4節（本番の VM の中のファイアウォール・IPv4）に基づく filter テーブルのルール
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A INPUT -m conntrack --ctstate INVALID -j DROP
+-A INPUT -p icmp -m icmp --icmp-type destination-unreachable -j ACCEPT
+-A INPUT -p icmp -m icmp --icmp-type time-exceeded -j ACCEPT
+-A INPUT -p udp -m udp --sport 67 --dport 68 -j ACCEPT
+-A INPUT -i tailscale0 -p tcp -m tcp --dport 22 -j ACCEPT
+-A INPUT -m limit --limit 30/min --limit-burst 60 -j LOG --log-prefix "portfolio-drop4 "
+COMMIT

@@ -1,0 +1,15 @@
+[Unit]
+Description=Restore iptables and ipset firewall rules for portfolio-web
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target local-fs.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/portfolio-firewall.sh start
+# 止めたときにファイアウォールが開かないよう、ExecStop は書かない。
+
+[Install]
+WantedBy=multi-user.target
