@@ -33,6 +33,19 @@ report_ng() {
   printf 'portfolio-health: [NG] %s: %s\n' "$1" "$2"
 }
 
+# 配列の要素を ", " 区切りで連結する（IFS は先頭1文字しか使わないため専用関数で行う）。
+join_comma_space() {
+  local first=1 item
+  for item in "$@"; do
+    if (( first )); then
+      printf '%s' "${item}"
+      first=0
+    else
+      printf ', %s' "${item}"
+    fi
+  done
+}
+
 # 1. 更新が動いているか（/var/lib/apt/periodic/upgrade-stamp が 36 時間より新しいか）
 check_upgrade_stamp() {
   local stamp="/var/lib/apt/periodic/upgrade-stamp"
@@ -79,7 +92,7 @@ check_unattended_log() {
   fi
 
   awk_out="$(awk -v cutoff="${cutoff_utc}" '
-    /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}/ {
+    /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ {
       ts = substr($0, 1, 19)
       if (ts > cutoff && index($0, " ERROR ") > 0) {
         c++
@@ -252,7 +265,7 @@ check_firewall() {
     report_ok "ファイアウォール" "portfolio-firewall.service=active, IPv4/IPv6 INPUT=-P INPUT DROP"
   else
     local joined
-    joined="$(IFS=', '; printf '%s' "${reasons[*]}")"
+    joined="$(join_comma_space "${reasons[@]}")"
     report_ng "ファイアウォール" "${joined}"
   fi
 }
@@ -280,7 +293,7 @@ check_failed_units() {
     report_ok "失敗しているユニット" "なし"
   else
     local joined
-    joined="$(IFS=', '; printf '%s' "${failed_units[*]}")"
+    joined="$(join_comma_space "${failed_units[@]}")"
     report_ng "失敗しているユニット" "${joined}"
   fi
 }
@@ -308,7 +321,7 @@ check_upgradable_packages() {
   else
     shown=("${pkgs[@]:0:10}")
     local joined
-    joined="$(IFS=', '; printf '%s' "${shown[*]}")"
+    joined="$(join_comma_space "${shown[@]}")"
     if (( count > 10 )); then
       joined="${joined} ほか"
     fi
