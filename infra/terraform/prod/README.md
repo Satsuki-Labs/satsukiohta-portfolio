@@ -36,8 +36,12 @@ R2 のアクセスキーと Cloudflare の API トークンは、ファイルに
 PowerShell での設定例（値を命令に直接書くと履歴に残るため、貼り付けて入れる形にする）：
 
 ```powershell
-foreach ($n in 'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','CLOUDFLARE_API_TOKEN') { $s = Read-Host "$n を貼り付け" -AsSecureString; Set-Item "env:$n" ([Net.NetworkCredential]::new('', $s).Password.Trim()) }
+foreach ($n in 'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','CLOUDFLARE_API_TOKEN') { if (-not [Environment]::GetEnvironmentVariable($n)) { $s = Read-Host "$n を貼り付け" -AsSecureString; Set-Item "env:$n" ([Net.NetworkCredential]::new('', $s).Password.Trim()) }; "$n の長さ: $(([string][Environment]::GetEnvironmentVariable($n)).Length)" }
 ```
+
+- すでに入っている変数は聞かれません。同じターミナルで続けて打つなら、値を貼るのは最初の1回だけです。新しい窓では、もう一度聞かれます。
+- 実行すると、それぞれの値の長さが出ます。値そのものは出ません。貼り間違いに気づくために見ます（何も入っていなければ `0` と出ます）。
+- 入れ直したいとき（貼り間違い、鍵を替えた）は、`Remove-Item env:<変数の名前>` で消してから、同じ行をもう一度打ちます。
 
 ## 手元の設定ファイル（`backend.hcl` と `terraform.tfvars`）
 
