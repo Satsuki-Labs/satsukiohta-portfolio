@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily conditional reboot at 00:10 JST for portfolio-web
+
+[Timer]
+OnCalendar=*-*-* 00:10:00 Asia/Tokyo
+AccuracySec=1s
+# 停止中に逃した分を起動後に動かして昼に再起動しないよう、Persistent= と RandomizedDelaySec= は書かない。
+
+[Install]
+WantedBy=timers.target

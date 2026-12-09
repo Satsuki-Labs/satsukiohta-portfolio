@@ -1,0 +1,6 @@
+[Unit]
+Description=Daily health check for portfolio-web
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/portfolio-health.sh
