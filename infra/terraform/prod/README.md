@@ -71,7 +71,7 @@ terraform apply "prod.tfplan"
 
 - 手元から TCP 9600 に出られること。
 - 接続に `gcloud auth login` は要らない。
-- つなぐ鍵は、`serial_port_enable = true` を apply したときにメタデータの `ssh-keys` に入る鍵（`ssh_public_key` の相手の秘密鍵）であること。
+- つなぐ鍵は、`serial_port_enable = true` を apply したときにメタデータの `ssh-keys` に入る鍵（`ssh_public_key_path` で指した公開鍵の相手の秘密鍵）であること。
 
 1. `terraform.tfvars` に `serial_port_enable = true` を足して `plan` と `apply` を実行する。
 2. （初めの 1 回と、ホストの鍵が替わって断られたとき）Google が公開している接続先のホストの鍵を取り、各行の頭に `[us-west1-ssh-serialport.googleapis.com]:9600 ` を付けて、専用の `known_hosts` に書く。
@@ -87,7 +87,7 @@ terraform apply "prod.tfplan"
    ```
 
    - 鍵は `ssh-agent` に入れておく。`ssh-agent` を使わないときは `-i <秘密鍵のパス>` を足す（この形は試していない）。
-   - 「Host key verification failed.」で断られたら、上の命令をもう一度実行してホストの鍵を取り直す。確かめを切る（`StrictHostKeyChecking=no`）ことはしない。
+   - 「Host key verification failed.」で断られたら、手順 2 の命令をもう一度実行してホストの鍵を取り直す。確かめを切る（`StrictHostKeyChecking=no`）ことはしない。
    - つないだ後に Enter を 1 回押すと `portfolio-web login:` が出る。`admin_username` のユーザー名と、シリアル用のパスワードでログインする。
    - 抜け方：`exit` でログアウトし、Enter の後に `~.` を打つ（`exit` だけでは接続は切れない）。
    - Windows では `gcloud compute connect-to-serial-port` は使わない（Windows の gcloud は PuTTY と、パスフレーズなしの `.ppk` の鍵が要るため）。
