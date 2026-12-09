@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cloudflare の公開 API から IPv6 の範囲を取得し、ipset（cloudflare-v6）と比較・反映する。
-# 引数なしは確認のみ（何も変更しない）。--apply を付けたときだけ ipset を入れ替えて保存する。sudo で実行する。
+# 引数なしは確認のみ（何も変更しない）。--apply SHA256 を付けたときだけ、一致する一覧で ipset を入れ替えて保存する。sudo で実行する。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
@@ -13,19 +13,22 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-apply_mode=0
-if [[ $# -eq 0 ]]; then
-  apply_mode=0
-elif [[ $# -eq 1 && "$1" == "--apply" ]]; then
-  apply_mode=1
-else
-  printf 'Usage: %s [--apply]\n' "$0" >&2
-  exit 2
-fi
-
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename -- "${BASH_SOURCE[0]}")"
 APPLY_SCRIPT="${SCRIPT_DIR}/apply-firewall.sh"
+
+apply_mode=0
+expected_sha256=""
+if [[ $# -eq 0 ]]; then
+  apply_mode=0
+elif [[ $# -eq 2 && "$1" == "--apply" && -n "$2" ]]; then
+  apply_mode=1
+  expected_sha256="$2"
+else
+  printf 'Usage: %s [--apply SHA256]\n' "${SCRIPT_PATH}" >&2
+  printf '先に引数なしで実行し、表示された SHA-256 を --apply に渡してください。\n' >&2
+  exit 2
+fi
 
 API_URL="https://api.cloudflare.com/client/v4/ips"
 SET_NAME="cloudflare-v6"
@@ -73,18 +76,26 @@ if not isinstance(cidrs, list) or len(cidrs) == 0:
     print("Error: Cloudflare API の ipv6_cidrs が空または不正です。", file=sys.stderr)
     sys.exit(1)
 
+if len(cidrs) > 50:
+    print(f"Error: Cloudflare API の ipv6_cidrs の件数が上限（50 件）を超えています: {len(cidrs)} 件", file=sys.stderr)
+    sys.exit(1)
+
+global_unicast = ipaddress.IPv6Network("2000::/3")
 networks = {}
 for item in cidrs:
-    if not isinstance(item, str) or not item.strip():
-        print("Error: ipv6_cidrs に文字列以外の要素または空文字があります。", file=sys.stderr)
+    if not isinstance(item, str) or not item.strip() or "/" not in item:
+        print(f"Error: 不正な IPv6 CIDR（/ を含まない、または文字列以外）が含まれています: {item!r}", file=sys.stderr)
         sys.exit(1)
     try:
         net = ipaddress.IPv6Network(item, strict=True)
     except ValueError:
         print(f"Error: 不正な IPv6 CIDR が含まれています: {item}", file=sys.stderr)
         sys.exit(1)
-    if net.prefixlen == 0:
-        print(f"Error: 全範囲を示す IPv6 CIDR (::/0) は許可しません: {item}", file=sys.stderr)
+    if not net.subnet_of(global_unicast):
+        print(f"Error: 2000::/3 の範囲外にある IPv6 CIDR は許可しません: {item}", file=sys.stderr)
+        sys.exit(1)
+    if net.prefixlen < 24:
+        print(f"Error: プレフィックス長が 24 より短い広すぎる IPv6 CIDR は許可しません: {item}", file=sys.stderr)
         sys.exit(1)
     networks[str(net)] = net
 
@@ -99,6 +110,11 @@ if [[ -z "${fetched_text}" ]]; then
   echo "Error: 取得した IPv6 一覧が空です。何も変更せずに終了します。" >&2
   exit 1
 fi
+
+fetched_sha256="$(python3 -I -c '
+import hashlib, sys
+print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())
+' <<< "${fetched_text}")"
 
 current_raw="$(ipset list "${SET_NAME}")"
 current_text="$(python3 -I -c '
@@ -179,12 +195,21 @@ echo
 
 echo "--- 取得した Cloudflare IPv6 の範囲 (${#fetched_cidrs[@]} 件) ---"
 printf '  %s\n' "${fetched_cidrs[@]}"
+echo "一覧の SHA-256: ${fetched_sha256}"
 echo
 
 if [[ "${apply_mode}" -eq 0 ]]; then
   echo "Google Cloud のファイアウォールの規則 allow-cloudflare-https の範囲（Terraform の plan で見たもの）と同じかを見比べ、"
-  echo "同じなら sudo ${SCRIPT_PATH} --apply を実行してください。"
+  echo "同じなら sudo ${SCRIPT_PATH} --apply ${fetched_sha256} を実行してください。"
   exit 0
+fi
+
+if [[ "${fetched_sha256}" != "${expected_sha256}" ]]; then
+  echo "Error: 一覧が変わった。引数なしで見直す。" >&2
+  echo "  指定された SHA-256: ${expected_sha256}" >&2
+  echo "  取得した SHA-256:   ${fetched_sha256}" >&2
+  echo "確認用: sudo ${SCRIPT_PATH}" >&2
+  exit 1
 fi
 
 tmp_set="${SET_NAME}-tmp-$$"

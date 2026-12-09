@@ -55,8 +55,8 @@ sudo ~/server/firewall/apply-firewall.sh
 ```
 
 - 適用後、この時点では `cloudflare-v6` が空のため、TCP 443 番は閉じた状態です。
-- 出力に `NG` がある場合は確定せず、10 分後に自動で戻るのを待ちます。
-- `NG` がなければ、**今の SSH セッションを閉じずに**別の端末（または別ウィンドウ）から Tailscale 経由で新しく SSH ログインできることを確かめ、10 分以内に確定します。
+- 出力に `NG` があるとき、または `要確認` があるときは確定しません。中身を見て、わからなければ 10 分後に自動で戻るのを待ちます。
+- `NG` も `要確認` もなければ、**今の SSH セッションを閉じずに**別の端末（または別ウィンドウ）から Tailscale 経由で新しく SSH ログインできることを確かめ、10 分以内に確定します。
 
 ```bash
 sudo ~/server/lib/confirm-change.sh firewall
@@ -71,17 +71,13 @@ sudo journalctl -k --no-pager | grep 'portfolio-drop6 ' | grep 'DPT=546' || true
 
 ### 5. `update-cloudflare-ipset.sh` を動かす
 
-まず引数なし（確認のみ）で動かし、表示された IPv6 の範囲が Google Cloud のファイアウォール規則 `allow-cloudflare-https` の範囲（Terraform の `plan` で見たもの）と一致することを見比べます。
+まず引数なし（確認のみ）で動かし、表示された IPv6 の範囲が Google Cloud のファイアウォール規則 `allow-cloudflare-https` の範囲（Terraform の `plan` で見たもの）と一致することを見比べます。このとき、取得した一覧の SHA-256 と、その値を付けた反映用のコマンドが画面に出ます。
 
 ```bash
 sudo ~/server/firewall/update-cloudflare-ipset.sh
 ```
 
-一致していることを確かめてから、`--apply` を付けて ipset を入れ替え、再起動用に `/etc/portfolio/firewall/ipsets` へ保存します。
-
-```bash
-sudo ~/server/firewall/update-cloudflare-ipset.sh --apply
-```
+一致していることを確かめてから、画面に出た `--apply` 付きのコマンド（SHA-256 が入ったもの）をそのまま実行し、ipset を入れ替えて再起動用に `/etc/portfolio/firewall/ipsets` へ保存します。反映時に取り直した一覧の SHA-256 が変わっていれば、何も変更せずに止まるので、引数なしで見直します。
 
 ### 6. VM を再起動して確かめる
 

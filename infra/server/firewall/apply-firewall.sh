@@ -207,6 +207,7 @@ else
       run_step systemctl disable "${SERVICE_NAME}"
     fi
   fi
+  systemctl reset-failed "${SERVICE_NAME}" 2>/dev/null || true
 
   # 使われている ipset は削除できないため、先にルールを空にしてから復元する。
   flush_filter_tables
@@ -352,7 +353,7 @@ else
   drop6_546="$(awk '/portfolio-drop6 / && /(^|[[:space:]])DPT=546([[:space:]]|$)/ { c++ } END { print c + 0 }' <<< "${klog_out}")"
   drop4_68="$(awk '/portfolio-drop4 / && /(^|[[:space:]])DPT=68([[:space:]]|$)/ { c++ } END { print c + 0 }' <<< "${klog_out}")"
   if (( drop6_546 > 0 || drop4_68 > 0 )); then
-    report_warn "アドレス受け取りの破棄ログ" "破棄ログあり (portfolio-drop6 DPT=546: ${drop6_546} 件, portfolio-drop4 DPT=68: ${drop4_68} 件)"
+    report_ng "アドレス受け取りの破棄ログ" "破棄ログあり (portfolio-drop6 DPT=546: ${drop6_546} 件, portfolio-drop4 DPT=68: ${drop4_68} 件)"
   else
     report_ok "アドレス受け取りの破棄ログ" "該当なし (portfolio-drop6 DPT=546: 0 件, portfolio-drop4 DPT=68: 0 件)"
   fi
