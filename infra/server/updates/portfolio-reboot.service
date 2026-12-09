@@ -1,0 +1,6 @@
+[Unit]
+Description=Conditional reboot for portfolio-web
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/portfolio-reboot.sh

@@ -1,0 +1,4 @@
+// 再起動は portfolio-reboot.timer が行うため、unattended-upgrades には再起動させない（既定と同じ値を明示する）。
+Unattended-Upgrade::Automatic-Reboot "false";
+// 更新結果を syslog（journal）にも出力する（後続工程で journal を外部へ送るため）。
+Unattended-Upgrade::SyslogEnable "true";
