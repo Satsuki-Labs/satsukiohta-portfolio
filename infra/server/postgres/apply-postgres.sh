@@ -33,6 +33,7 @@ DST_PG_HBA="${PG_ETC_DIR}/pg_hba.conf"
 DST_PG_IDENT="${PG_ETC_DIR}/pg_ident.conf"
 
 PG_SERVICE="postgresql@16-main.service"
+PG_PARENT_SERVICE="postgresql.service"
 PG_SOCKET="/var/run/postgresql/.s.PGSQL.5432"
 STATE_DIR="/var/lib/portfolio"
 INITIAL_BACKUP_DIR="${STATE_DIR}/postgres-backup"
@@ -249,13 +250,14 @@ report_ng() {
 
 echo "=== 反映結果の確認 ==="
 
-# 5-1. postgresql@16-main.service が active かつ enabled
+# 5-1. postgresql@16-main.service が active かつ postgresql.service が enabled かつ postgresql@16-main.service が enabled または enabled-runtime
 svc_active="$(systemctl is-active "${PG_SERVICE}" 2>/dev/null || true)"
+parent_enabled="$(systemctl is-enabled "${PG_PARENT_SERVICE}" 2>/dev/null || true)"
 svc_enabled="$(systemctl is-enabled "${PG_SERVICE}" 2>/dev/null || true)"
-if [[ "${svc_active}" == "active" && "${svc_enabled}" == "enabled" ]]; then
-  report_ok "${PG_SERVICE}" "active かつ enabled"
+if [[ "${svc_active}" == "active" && "${parent_enabled}" == "enabled" && ( "${svc_enabled}" == "enabled" || "${svc_enabled}" == "enabled-runtime" ) ]]; then
+  report_ok "${PG_SERVICE}" "active (${PG_PARENT_SERVICE}=${parent_enabled}, ${PG_SERVICE}=${svc_enabled})"
 else
-  report_ng "${PG_SERVICE}" "active=${svc_active:-不明}, enabled=${svc_enabled:-不明}"
+  report_ng "${PG_SERVICE}" "active=${svc_active:-不明}, ${PG_PARENT_SERVICE}=${parent_enabled:-不明}, ${PG_SERVICE}=${svc_enabled:-不明}"
 fi
 
 # 5-2. ss -ltnH に 5432 番の待ち受けがない
