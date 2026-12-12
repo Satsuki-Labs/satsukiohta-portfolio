@@ -37,7 +37,7 @@ bash infra/server/nginx/make-aop-cert.sh "$HOME/portfolio-aop"
 ```
 
 3. 画面の案内に従って、次の順に作業します。
-   - Cloudflare の管理画面（SSL/TLS → Origin Server → Authenticated Origin Pulls）で、`aop-client.crt`（証明書）と `aop-client.key`（秘密鍵）を上げます。
+   - Cloudflare の管理画面（SSL/TLS → Origin Server → Authenticated Origin Pulls）で、ゾーン単位（Zone-level）の欄に `aop-client.crt`（証明書）と `aop-client.key`（秘密鍵）を上げます（有効にするのは手順 6 の Terraform で行います）。
    - `aop-ca.key` と `aop-ca.crt` を Bitwarden に保管します。
    - 保管と登録が済んだら、手元の PC から秘密鍵（`aop-ca.key` と `aop-client.key`）を削除します。
 
@@ -104,7 +104,7 @@ sudo ~/server/nginx/apply-nginx.sh --verify-client optional
 sudo tail -n 20 /var/log/nginx/access.log
 ```
 
-- `client_verify=SUCCESS` であること（`$ssl_client_verify`）
+- `client_verify="SUCCESS"` であること（`$ssl_client_verify`）
 - `peer=` のアドレス（`$realip_remote_addr`）が ipset `cloudflare-v6` の範囲に含まれる IPv6 であること
 - 行頭のアドレス（`$remote_addr` を丸めた値）が訪問者側の丸めたアドレスに替わっていること
 
@@ -116,7 +116,7 @@ sudo tail -n 20 /var/log/nginx/access.log
 sudo ~/server/nginx/apply-nginx.sh --verify-client on
 ```
 
-Cloudflare が仮のページを 300 秒キャッシュするため、5 分待ってからもう一度手元の PC から `https://check.satsukiohta.dev/` を開き、200 が返ることと、VM の `/var/log/nginx/access.log` に新しい行（200、`client_verify=SUCCESS`）が出たことを確かめます。
+Cloudflare が仮のページを 300 秒キャッシュするため、5 分待ってからもう一度手元の PC から `https://check.satsukiohta.dev/` を開き、200 が返ることと、VM の `/var/log/nginx/access.log` に新しい行（200、`client_verify="SUCCESS"`）が出たことを確かめます。
 
 ### 9. systemd の守りを適用して確かめる（VM・手元の PC）
 

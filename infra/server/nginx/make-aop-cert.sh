@@ -195,7 +195,8 @@ echo "mTLS（Authenticated Origin Pulls）用の証明書と鍵を作成しま�
 echo "出力先: ${out_dir}"
 echo
 echo "=== 次の順番で作業を進めてください ==="
-echo "1. Cloudflare の管理画面（SSL/TLS → Origin Server → Authenticated Origin Pulls）に上げるファイル："
+echo "1. Cloudflare の管理画面（SSL/TLS → Origin Server → Authenticated Origin Pulls）の"
+echo "   ゾーン単位（Zone-level）の欄に上げるファイル（有効にするのは手順 6 の Terraform で行います）："
 echo "   - 証明書（Certificate）: ${CLIENT_CRT}"
 echo "   - 秘密鍵（Private Key）: ${CLIENT_KEY}"
 echo

@@ -95,3 +95,4 @@ echo "   Ctrl+D で保存を終えてから、次の命令を実行して権限�
 echo "   sudo chmod 0644 ${CRT_FILE}"
 echo "2. 証明書を置いたあと、次を実行して Nginx の設定を適用します："
 echo "   sudo ~/server/nginx/apply-nginx.sh --verify-client optional"
+echo "   ※ optional は最初の 1 回だけです。すでに on で動いているとき（証明書の作り直し）は --verify-client on で動かします。"
