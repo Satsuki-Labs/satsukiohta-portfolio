@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily TLS certificate expiration check at 07:25 JST for portfolio-web
+
+[Timer]
+OnCalendar=*-*-* 07:25:00 Asia/Tokyo
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
