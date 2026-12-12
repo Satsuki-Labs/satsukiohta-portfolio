@@ -49,7 +49,7 @@ variable "cloudflare_zone_id" {
 }
 
 variable "oracle_vm_ipv4" {
-  description = "公開（工程 2-13）まで satsukiohta.dev が指す、Oracle の VM（ハニーポットになる）の公開の IPv4 アドレス"
+  description = "サイト公開まで satsukiohta.dev が指す、Oracle の VM の公開 IPv4 アドレス"
   type        = string
   sensitive   = true
 }

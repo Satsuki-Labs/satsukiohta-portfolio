@@ -1,5 +1,5 @@
 # satsukiohta.dev（ゾーンの頂点）を Cloudflare のプロキシ経由で Oracle の VM に向ける A レコード。
-# 公開（工程 2-13）のときにこのレコードを消し、本番の固定 IPv6 を指す AAAA レコードに替える。
+# サイト公開時にこのレコードを消し、本番の固定 IPv6 を指す AAAA レコードに替える。
 # Cloudflare provider v5 では name = "@" だと state が揺れて毎回差分が出る報告があるため、ドメイン名で書く。
 resource "cloudflare_dns_record" "root_a" {
   zone_id = var.cloudflare_zone_id
@@ -18,7 +18,7 @@ resource "cloudflare_zone_setting" "ssl" {
 }
 
 # 公開前の疎通確認用サブドメイン（check.satsukiohta.dev）を本番の固定 IPv6 に向ける AAAA レコード。
-# 公開（工程 2-13）で satsukiohta.dev に AAAA レコードを置いたら、このレコードは消す。
+# サイト公開時に satsukiohta.dev に AAAA レコードを置いたら、このレコードは消す。
 resource "cloudflare_dns_record" "check_aaaa" {
   zone_id = var.cloudflare_zone_id
   name    = "check.satsukiohta.dev"
@@ -29,7 +29,7 @@ resource "cloudflare_dns_record" "check_aaaa" {
 }
 
 # Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする。
-# 証明書と秘密鍵は state に入れないため Terraform では持たず、ユーザーが管理画面から上げる。
+# 証明書と秘密鍵は state に入れないため Terraform では持たず、管理画面から手動でアップロードする。
 resource "cloudflare_authenticated_origin_pulls_settings" "zone" {
   zone_id = var.cloudflare_zone_id
   enabled = true

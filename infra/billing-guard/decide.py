@@ -1450,7 +1450,7 @@ def handle_event(
                     )
                 )
 
-    # 6. 表の6つのます
+    # 6. 請求の状態と、止める額に届いたかの組み合わせ（6通り）
     if billing_state == BillingState.ENABLED and at_or_above:
         attempt_disable(clear_stopped_on_failure=True)
     elif billing_state == BillingState.ENABLED and not at_or_above:

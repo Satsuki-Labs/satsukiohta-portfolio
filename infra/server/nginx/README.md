@@ -145,12 +145,12 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 
 以下の項目は後の工程で追加するため、この段階では入れていません。
 
-- `/api/` へのプロキシ設定と回数制限（工程 1-7 から）
-- リリース版フォルダと `/_astro/` の共通置き場からの配信設定（工程 1-10、2-7）
-- Astro の出力に合わせた CSP の詳細調整（工程 2-7）
-- 証明書期限見張りからの Slack 通知と Healthchecks.io への合図（工程 1-9a）
+- `/api/` へのプロキシ設定と回数制限（API の導入時）
+- リリース版フォルダと `/_astro/` の共通置き場からの配信設定（デプロイとフロントエンドの導入時）
+- Astro の出力に合わせた CSP の詳細調整（フロントエンドの導入時）
+- 証明書期限見張りからの Slack 通知と Healthchecks.io への合図（通知の導入時）
 - `nginx.service` のメモリ上限（`MemoryHigh`・`MemoryMax`）（2 回目のメモリ測定後）
-- `satsukiohta.dev` 本番ドメインの DNS 切り替えと `check.satsukiohta.dev` の削除（工程 2-13）
+- `satsukiohta.dev` 本番ドメインの DNS 切り替えと `check.satsukiohta.dev` の削除（サイト公開時）
 
 ## 戻し方
 
