@@ -4,7 +4,6 @@
 billing_account_id = "<billing_account_id>"
 admin_project_id   = "<admin_project_id>"
 prod_project_id    = "<prod_project_id>"
-taiyo_project_id   = "<taiyo_project_id>"
 budget_id          = "<existing_budget_id>"
 
 # 最初は true のまま apply して偽の通知で確かめ、本番運用に入るときに false へ替える。
