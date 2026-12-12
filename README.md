@@ -10,13 +10,14 @@
 
 - クラウド：Google Cloud（Compute Engine、Cloud Run functions）、Cloudflare（DNS、プロキシ、R2）
 - サーバー：Linux（Ubuntu 24.04 LTS）、Nginx
-- データベース：PostgreSQL 16（予定）
+- データベース：PostgreSQL 16
 - アプリ：Go（予定）、Astro（予定）
 - 運用・IaC：Terraform、Tailscale、GitHub Actions
 
 ## ディレクトリ構成
 
 ```
+db/                  # PostgreSQL のロール・マイグレーション・権限と制約のテスト
 infra/
 ├── terraform/
 │   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、Cloudflare の DNS・mTLS・キャッシュ）
@@ -26,6 +27,7 @@ infra/
     ├── base/        # VM の初期設定（sshd、zram）
     ├── firewall/    # iptables / ip6tables / ipset
     ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の期限チェック）
+    ├── postgres/    # PostgreSQL 16（Unix ソケット・peer 認証・メモリ設定）
     ├── updates/     # セキュリティ更新、再起動、ヘルスチェック
     ├── measure/     # メモリ計測用のスクリプト
     └── lib/         # 設定変更の自動ロールバック
