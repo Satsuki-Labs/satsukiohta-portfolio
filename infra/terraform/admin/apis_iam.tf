@@ -36,10 +36,6 @@ data "google_project" "prod" {
   project_id = var.prod_project_id
 }
 
-data "google_project" "taiyo" {
-  project_id = var.taiyo_project_id
-}
-
 # 関数が実行時に使うサービスアカウント
 resource "google_service_account" "billing_guard" {
   project      = var.admin_project_id
@@ -58,7 +54,7 @@ resource "google_service_account" "billing_guard_build" {
   depends_on = [google_project_service.admin_apis["iam.googleapis.com"]]
 }
 
-# --- billing-guard の権限（足す形のみ。本番と使い捨てのみに付け、管理用・別用途プロジェクトには請求停止権限を付けない） ---
+# --- billing-guard の権限（足す形のみ。本番と使い捨てのみに付け、管理用プロジェクトには請求停止権限を付けない） ---
 
 resource "google_project_iam_member" "billing_guard_prod_billing_manager" {
   project = var.prod_project_id

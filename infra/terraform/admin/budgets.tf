@@ -58,43 +58,11 @@ resource "google_billing_budget" "portfolio" {
   depends_on = [google_project_service.admin_apis["billingbudgets.googleapis.com"]]
 }
 
-# 別用途プロジェクトの予算（メール通知のみ。Pub/Sub や自動停止にはつながない）。
-resource "google_billing_budget" "taiyo" {
-  billing_account = var.billing_account_id
-  display_name    = var.taiyo_project_id
+# この予算を Terraform の管理から外す（予算そのものは消さない）。apply の後に、このブロックを消す。
+removed {
+  from = google_billing_budget.taiyo
 
-  budget_filter {
-    projects = [
-      "projects/${data.google_project.taiyo.number}",
-    ]
-    credit_types_treatment = "INCLUDE_SPECIFIED_CREDITS"
-    credit_types           = ["FREE_TIER"]
+  lifecycle {
+    destroy = false
   }
-
-  amount {
-    specified_amount {
-      currency_code = "JPY"
-      units         = "500"
-    }
-  }
-
-  threshold_rules {
-    threshold_percent = 0.8
-    spend_basis       = "CURRENT_SPEND"
-  }
-
-  threshold_rules {
-    threshold_percent = 1.0
-    spend_basis       = "CURRENT_SPEND"
-  }
-
-  threshold_rules {
-    threshold_percent = 1.5
-    spend_basis       = "CURRENT_SPEND"
-  }
-
-  # all_updates_rule は書かない。プロバイダーは pubsub_topic か通知チャネルを求めるため。
-  # 書かなければ disable_default_iam_recipients は false のままで、請求先アカウントの管理者にメールが届く。
-
-  depends_on = [google_project_service.admin_apis["billingbudgets.googleapis.com"]]
 }
