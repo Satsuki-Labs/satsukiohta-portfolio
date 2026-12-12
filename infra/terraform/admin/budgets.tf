@@ -57,12 +57,3 @@ resource "google_billing_budget" "portfolio" {
 
   depends_on = [google_project_service.admin_apis["billingbudgets.googleapis.com"]]
 }
-
-# この予算を Terraform の管理から外す（予算そのものは消さない）。apply の後に、このブロックを消す。
-removed {
-  from = google_billing_budget.taiyo
-
-  lifecycle {
-    destroy = false
-  }
-}
