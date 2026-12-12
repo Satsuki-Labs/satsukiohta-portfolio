@@ -16,3 +16,70 @@ resource "cloudflare_zone_setting" "ssl" {
   setting_id = "ssl"
   value      = "strict"
 }
+
+# 公開前の疎通確認用サブドメイン（check.satsukiohta.dev）を本番の固定 IPv6 に向ける AAAA レコード。
+# 公開（工程 2-13）で satsukiohta.dev に AAAA レコードを置いたら、このレコードは消す。
+resource "cloudflare_dns_record" "check_aaaa" {
+  zone_id = var.cloudflare_zone_id
+  name    = "check.satsukiohta.dev"
+  type    = "AAAA"
+  content = google_compute_address.web_ipv6.address
+  proxied = true
+  ttl     = 1 # 1 は「自動」
+}
+
+# Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする。
+# 証明書と秘密鍵は state に入れないため Terraform では持たず、ユーザーが管理画面から上げる。
+resource "cloudflare_authenticated_origin_pulls_settings" "zone" {
+  zone_id = var.cloudflare_zone_id
+  enabled = true
+}
+
+# Cloudflare のキャッシュの決まり（Cache Rules）。
+# 合った決まりは全部が順に当たり、同じ設定は最後に合った決まりの値が効くため、
+# 全体のキャッシュ設定を先に書き、キャッシュしない API の例外を後に書く（順番を入れ替えない）。
+resource "cloudflare_ruleset" "cache" {
+  zone_id = var.cloudflare_zone_id
+  name    = "portfolio-cache"
+  kind    = "zone"
+  phase   = "http_request_cache_settings"
+
+  rules = [
+    {
+      ref         = "cache_respect_origin"
+      description = "すべての通信をキャッシュ対象にし、本番の Cache-Control に従わせ、クエリ文字列を無視する"
+      expression  = "true"
+      action      = "set_cache_settings"
+      enabled     = true
+
+      action_parameters = {
+        cache = true
+
+        edge_ttl = {
+          mode = "respect_origin"
+        }
+
+        cache_key = {
+          custom_key = {
+            query_string = {
+              exclude = {
+                all = true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      ref         = "bypass_dynamic_api"
+      description = "動的な確認・計測用 API はキャッシュしない"
+      expression  = "(http.request.uri.path eq \"/api/health\") or (http.request.uri.path eq \"/api/visit\") or starts_with(http.request.uri.path, \"/api/rollups/\")"
+      action      = "set_cache_settings"
+      enabled     = true
+
+      action_parameters = {
+        cache = false
+      }
+    },
+  ]
+}

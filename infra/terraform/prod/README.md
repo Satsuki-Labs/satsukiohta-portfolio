@@ -31,7 +31,7 @@ R2 のアクセスキーと Cloudflare の API トークンは、ファイルに
 
 - `AWS_ACCESS_KEY_ID`（R2 のアクセスキー ID）
 - `AWS_SECRET_ACCESS_KEY`（R2 のシークレットアクセスキー）
-- `CLOUDFLARE_API_TOKEN`（Cloudflare の API トークン）
+- `CLOUDFLARE_API_TOKEN`（Cloudflare の API トークン。対象の Zone に対して「DNS」の Edit、「Zone Settings」の Edit、「SSL and Certificates」の Edit、「Cache Rules」の Edit 権限が必要）
 
 PowerShell での設定例（値を命令に直接書くと履歴に残るため、貼り付けて入れる形にする）：
 
@@ -114,4 +114,8 @@ terraform apply "-replace=google_compute_instance.web"
 ## 補足
 
 - `satsukiohta.dev` の A レコードは、本番を公開するまで Oracle の VM を指しています。IP アドレスは `terraform.tfvars` の `oracle_vm_ipv4` から渡しています。
+- `cloudflare.tf` には、上の A レコードと SSL モード（`cloudflare_zone_setting.ssl`）に加えて、次の 3 つの資源があります。
+  - `cloudflare_dns_record.check_aaaa`：公開前の疎通確認用サブドメイン `check.satsukiohta.dev` の AAAA レコード（本番の固定 IPv6 を指す。公開の工程 2-13 で削除する）。
+  - `cloudflare_authenticated_origin_pulls_settings.zone`：Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする設定（証明書と秘密鍵は state に入れないため、ユーザーが管理画面から上げる）。
+  - `cloudflare_ruleset.cache`：Cloudflare のキャッシュの決まり（全体で本番の `Cache-Control` に従わせてクエリ文字列を無視し、`/api/health`・`/api/visit`・`/api/rollups/` はキャッシュしない）。
 - CPU の割り当て（`google_cloud_quotas_quota_preference.cpus_all_regions`）は、Cloud Quotas API が `QuotaPreference` の削除に対応していないため、`terraform destroy` しても state から外れるだけで割り当ては自動では元に戻りません。割り当てを上げるとき（元に戻すとき）は、Cloud Quotas API が連絡先のメールアドレス（`contactEmail`）を必須とするため、公開リポジトリにメールアドレスを書かないよう、Terraform ではなく Google Cloud の画面から申請します。

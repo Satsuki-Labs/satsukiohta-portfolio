@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# 本番 VM（portfolio-web）の nginx.service に systemd の守り（drop-in）を適用する。
+# restart または reload に失敗したときは drop-in を消して元に戻し、終了コード 1 で終わる。
+# sudo で実行する。
+set -euo pipefail
+
+if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
+  echo "Error: hostname -s does not match portfolio-web. Aborting." >&2
+  exit 1
+fi
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "Error: Run this script with sudo." >&2
+  exit 1
+fi
+
+if [[ $# -ne 0 ]]; then
+  printf 'Usage: %s\n' "$0" >&2
+  exit 2
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DROPIN="${SCRIPT_DIR}/portfolio-hardening.conf"
+DROPIN_DIR="/etc/systemd/system/nginx.service.d"
+DROPIN_FILE="${DROPIN_DIR}/portfolio-hardening.conf"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "Error: Required command not found: systemctl" >&2
+  exit 1
+fi
+
+if [[ ! -f "${SRC_DROPIN}" ]]; then
+  echo "Error: 配置元の drop-in が見つかりません: ${SRC_DROPIN}" >&2
+  exit 1
+fi
+
+revert_dropin() {
+  rm -f -- "${DROPIN_FILE}"
+  rmdir --ignore-fail-on-non-empty "${DROPIN_DIR}" 2>/dev/null || true
+  systemctl daemon-reload || true
+  systemctl restart nginx || true
+}
+
+wait_nginx_active() {
+  local state=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    state="$(systemctl is-active nginx.service 2>/dev/null || true)"
+    if [[ "${state}" == "active" ]]; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+install -d -m 0755 -o root -g root "${DROPIN_DIR}"
+install -m 0644 -o root -g root "${SRC_DROPIN}" "${DROPIN_FILE}"
+
+reload_daemon_rc=0
+systemctl daemon-reload || reload_daemon_rc=$?
+if [[ "${reload_daemon_rc}" -ne 0 ]]; then
+  printf '[NG] systemd daemon-reload: 失敗したため drop-in を外して元に戻します (exit=%d)\n' "${reload_daemon_rc}"
+  revert_dropin
+  exit 1
+fi
+
+restart_rc=0
+systemctl restart nginx || restart_rc=$?
+if [[ "${restart_rc}" -ne 0 ]] || ! wait_nginx_active; then
+  state="$(systemctl is-active nginx.service 2>/dev/null || true)"
+  printf '[NG] nginx restart: 起動に失敗したため drop-in を外して元に戻します (exit=%d, state=%s)\n' "${restart_rc}" "${state:-不明}"
+  revert_dropin
+  exit 1
+fi
+printf '[OK] nginx restart: 守りを適用して active であることを確認した\n'
+
+reload_rc=0
+systemctl reload nginx || reload_rc=$?
+if [[ "${reload_rc}" -ne 0 ]] || ! wait_nginx_active; then
+  state="$(systemctl is-active nginx.service 2>/dev/null || true)"
+  printf '[NG] nginx reload: 読み直しに失敗したため drop-in を外して元に戻します (exit=%d, state=%s)\n' "${reload_rc}" "${state:-不明}"
+  revert_dropin
+  exit 1
+fi
+printf '[OK] nginx reload: 守りを適用した状態で設定の読み直しに成功した\n'

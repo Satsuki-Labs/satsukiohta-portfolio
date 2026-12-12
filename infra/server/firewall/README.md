@@ -100,7 +100,7 @@ sudo ipset list cloudflare-v6
 
 ### 7. Cloudflare の範囲が変わったとき
 
-Terraform の `plan` に Cloudflare の範囲の差分が出たら、Terraform の `apply` とあわせて手順 5 をやり直し、Nginx の `set_real_ip_from` も合わせて直します（Nginx の設定は工程 1-5 から）。
+Terraform の `plan` に Cloudflare の範囲の差分が出たら、Terraform の `apply` とあわせて手順 5 をやり直し、ipset を入れ替えた後、`sudo ~/server/nginx/make-realip-conf.sh` を動かします。
 
 ### 8. 締め出されたとき
 
