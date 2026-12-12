@@ -1226,7 +1226,7 @@ class TestBillingGuardDecide(unittest.TestCase):
 
     # --- 10. Slack 文面の完全一致・切り捨て・日本時間・エスケープ ---
 
-    def test_全8種類のSlack文面が決めた文面と1字も違わない(self) -> None:
+    def test_全8種類のSlack文面が期待値と1字も違わない(self) -> None:
         # 1) 80%
         fake_80 = FakeEnvironment()
         fake_80.run(

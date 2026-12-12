@@ -120,7 +120,7 @@ sudo /var/lib/portfolio/rollback/firewall/rollback.sh
 ## 起動時のユニットが失敗したとき
 
 - 起動時に `portfolio-firewall.service` の読み込みが失敗した場合、VM の中のルールは空（すべて受ける状態）になりますが、Google Cloud のファイアウォールは閉じたままです。
-- ユニットが失敗していないかは、毎朝の状態確認（[`../updates/README.md`](../updates/README.md)）で見張ります。
+- ユニットが失敗していないかは、毎朝の状態確認（[`../updates/README.md`](../updates/README.md)）で確認します。
 
 ## 戻し方
 
