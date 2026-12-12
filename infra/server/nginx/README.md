@@ -27,7 +27,7 @@
 
 ## 実行手順
 
-### 1. Cloudflare トークンの権限追加と mTLS 証明書の作成（ユーザー・手元の PC）
+### 1. Cloudflare トークンの権限追加と mTLS 証明書の作成（手元の PC）
 
 1. Cloudflare の管理画面で、Terraform 用の API トークンに対象 Zone の「SSL and Certificates」Edit と「Cache Rules」Edit の権限を足します（詳細は [`../../terraform/prod/README.md`](../../terraform/prod/README.md) を参照してください）。
 2. 手元の PC（Windows の Git for Windows の bash）でリポジトリのルートから次を実行し、リポジトリ外のフォルダに mTLS 用の CA（RSA 4096・3650 日）とクライアント証明書（RSA 4096・730 日）を作成します。
@@ -62,7 +62,7 @@ sudo install -d -m 0755 /etc/nginx/portfolio
 sudo install -m 0644 ~/aop-ca.crt ~/aop-client.crt /etc/nginx/portfolio/
 ```
 
-### 4. Origin CA の鍵と CSR を作り、証明書を置く（VM・ユーザー）
+### 4. Origin CA の鍵と CSR を作り、証明書を置く（VM）
 
 VM で次を実行し、`/etc/ssl/portfolio/origin.key`（ECDSA P-256、root のみ読める 0600）と CSR を作ります。
 
@@ -92,7 +92,7 @@ sudo chmod 0644 /etc/ssl/portfolio/origin.crt
 sudo ~/server/nginx/apply-nginx.sh --verify-client optional
 ```
 
-### 6. Terraform を適用する（ユーザー・手元の PC）
+### 6. Terraform を適用する（手元の PC）
 
 [`../../terraform/prod/README.md`](../../terraform/prod/README.md) の手順に従って `terraform plan` と `terraform apply` を実行し、確認用サブドメイン（`check.satsukiohta.dev`）、mTLS の有効化、キャッシュの決まりを反映します。
 
@@ -139,18 +139,18 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 
 ### 11. つながらなかったとき
 
-手順 7〜9 でつながらない場合は、その場で決めずに止まり、工程担当が原因を調べます（Cloudflare から IPv6 のみの本番へ到達できない場合に外部 IPv4 を追加するかは、ユーザーと相談して決めます）。
+手順 7〜9 でつながらない場合は、先に進まず原因を調べます（Cloudflare から IPv6 のみの本番へ到達できない場合は、外部 IPv4 の追加を検討します）。
 
 ## まだ入っていないもの
 
 以下の項目は後の工程で追加するため、この段階では入れていません。
 
-- `/api/` へのプロキシ設定と回数制限（工程 1-7 から）
-- リリース版フォルダと `/_astro/` の共通置き場からの配信設定（工程 1-10、2-7）
-- Astro の出力に合わせた CSP の詳細調整（工程 2-7）
-- 証明書期限見張りからの Slack 通知と Healthchecks.io への合図（工程 1-9a）
-- `nginx.service` のメモリ上限（`MemoryHigh`・`MemoryMax`）（2 回目のメモリ測定後）
-- `satsukiohta.dev` 本番ドメインの DNS 切り替えと `check.satsukiohta.dev` の削除（工程 2-13）
+- `/api/` へのプロキシ設定と回数制限（API の導入時）
+- リリース版フォルダと `/_astro/` の共通置き場からの配信設定（デプロイとフロントエンドの導入時）
+- Astro の出力に合わせた CSP の詳細調整（フロントエンドの導入時）
+- 証明書期限見張りからの Slack 通知と Healthchecks.io への合図（追加予定）
+- `nginx.service` のメモリ上限（`MemoryHigh`・`MemoryMax`）（アプリ導入後のメモリ測定後）
+- `satsukiohta.dev` 本番ドメインの DNS 切り替えと `check.satsukiohta.dev` の削除（サイト公開時）
 
 ## 戻し方
 

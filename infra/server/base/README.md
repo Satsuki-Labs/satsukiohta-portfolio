@@ -48,7 +48,7 @@ sudo ~/server/base/check-first-boot.sh
 ~/server/base/check-ipv6-reach.sh
 ```
 
-- `NG` が 1 つでもあれば先に進まず、結果をオーケストレーションに渡して、外部 IPv4 を足すか apt の置き場を替えるかを決めます。
+- `NG` が 1 つでもあれば先に進まず、外部 IPv4 を足すか apt の置き場を替えるかを検討します。
 
 ### 4. sshd の設定（`setup-sshd.sh`）
 
@@ -95,7 +95,7 @@ sudo ~/server/base/check-first-boot.sh
 - `sshd -T` に設定した値が残っていること
 - `check-first-boot.sh` で `NG` がなく、tailscaled の `netfilter-mode` が `off` のままであること
 
-### 7. シリアルコンソールでのログイン確認（ユーザーが行う）
+### 7. シリアルコンソールでのログイン確認
 
 手順とコマンドは [`infra/terraform/prod/README.md`](../../terraform/prod/README.md) の「シリアルコンソールを開ける・閉める」に従います。
 
@@ -104,13 +104,13 @@ sudo ~/server/base/check-first-boot.sh
 3. `serial_port_enable` を `false` に戻して Terraform を `plan`・`apply` する。
 4. 閉じたあとに、Tailscale 経由で新しく SSH ログインできることをもう一度確かめる（メタデータの `ssh-keys` を外した際に、Google のエージェントが `authorized_keys` から初期設定の鍵まで消していないことを確認するため）。
 
-### 8. IAP の規則 `allow-iap-ssh` を消す（ユーザーが行う）
+### 8. IAP の規則 `allow-iap-ssh` を消す
 
 手順 7 まで完了し、Tailscale とシリアルコンソールの両方で入れることを確かめてから、手で作った VM 用の IAP 規則 `allow-iap-ssh` を手動で削除します（Google Cloud の画面、または `gcloud compute firewall-rules delete`）。
 
 - 一度消すと作り直さない運用方針のため、手順 7 の確認が終わるまでは消さないでください。
 
-### 9. 手で作った VM `portfolio-prod` を消す（ユーザーが行う）
+### 9. 手で作った VM `portfolio-prod` を消す
 
 まだ残っていれば、手で作った古い VM `portfolio-prod` を削除します。
 

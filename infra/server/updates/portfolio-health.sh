@@ -343,7 +343,7 @@ check_upgradable_packages
 
 printf 'portfolio-health: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 
-# TODO(1-9): NG・要確認があれば Slack へ通知し、送信後に Healthchecks.io へ合図を送る。
+# TODO: NG・要確認があれば Slack へ通知し、送信後に Healthchecks.io へ合図を送る。
 
 if (( ng_count > 0 )); then
   exit 1

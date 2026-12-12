@@ -28,7 +28,7 @@ systemctl enable --now tailscaled
 
 install -d -m 0755 /etc/postgresql/16/main/conf.d
 cat <<'EOF' > /etc/postgresql/16/main/conf.d/99-measure.conf
-# Temporary settings for memory measurement (1-5 / 1-6 pre-check)
+# Temporary settings for memory measurement (Nginx / PostgreSQL pre-check)
 shared_buffers = 64MB
 max_connections = 20
 EOF

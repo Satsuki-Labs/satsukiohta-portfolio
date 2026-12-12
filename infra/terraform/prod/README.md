@@ -53,7 +53,7 @@ foreach ($n in 'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','CLOUDFLARE_API_TOKEN
 `terraform.tfvars` に入れる主な値の作り方：
 
 - **シリアル用のパスワードのハッシュ（`serial_password_hash`）**：長い乱数のパスワードを作ってパスワード管理に保存し、Git Bash で `openssl passwd -6` を実行してハッシュを作ります（パスワードを命令の引数に書かず、聞かれたところに貼り付ける）。
-- **Tailscale の鍵（`tailscale_auth_key`）**：先に非公開のリポジトリにある Tailscale の ACL を管理画面に貼っておきます。そのうえで、管理画面で「1回だけ使える・承認済み・タグ `tag:prod`・期限1日」の auth key を作ります。VM を作った後は、使い終わった鍵のまま残して構いません。
+- **Tailscale の鍵（`tailscale_auth_key`）**：先に Tailscale の管理画面で、`tag:prod` を含む ACL を設定しておきます。そのうえで、管理画面で「1回だけ使える・承認済み・タグ `tag:prod`・期限1日」の auth key を作ります。VM を作った後は、使い終わった鍵のまま残して構いません。
 
 ## 実行手順
 
@@ -115,7 +115,7 @@ terraform apply "-replace=google_compute_instance.web"
 
 - `satsukiohta.dev` の A レコードは、本番を公開するまで Oracle の VM を指しています。IP アドレスは `terraform.tfvars` の `oracle_vm_ipv4` から渡しています。
 - `cloudflare.tf` には、上の A レコードと SSL モード（`cloudflare_zone_setting.ssl`）に加えて、次の 3 つの資源があります。
-  - `cloudflare_dns_record.check_aaaa`：公開前の疎通確認用サブドメイン `check.satsukiohta.dev` の AAAA レコード（本番の固定 IPv6 を指す。公開の工程 2-13 で削除する）。
-  - `cloudflare_authenticated_origin_pulls_settings.zone`：Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする設定（証明書と秘密鍵は state に入れないため、ユーザーが管理画面から上げる）。
+  - `cloudflare_dns_record.check_aaaa`：公開前の疎通確認用サブドメイン `check.satsukiohta.dev` の AAAA レコード（本番の固定 IPv6 を指す。サイト公開時に削除する）。
+  - `cloudflare_authenticated_origin_pulls_settings.zone`：Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする設定（証明書と秘密鍵は state に入れないため、管理画面から手動でアップロードする）。
   - `cloudflare_ruleset.cache`：Cloudflare のキャッシュの決まり（全体で本番の `Cache-Control` に従わせてクエリ文字列を無視し、`/api/health`・`/api/visit`・`/api/rollups/` はキャッシュしない）。
 - CPU の割り当て（`google_cloud_quotas_quota_preference.cpus_all_regions`）は、Cloud Quotas API が `QuotaPreference` の削除に対応していないため、`terraform destroy` しても state から外れるだけで割り当ては自動では元に戻りません。割り当てを上げるとき（元に戻すとき）は、Cloud Quotas API が連絡先のメールアドレス（`contactEmail`）を必須とするため、公開リポジトリにメールアドレスを書かないよう、Terraform ではなく Google Cloud の画面から申請します。

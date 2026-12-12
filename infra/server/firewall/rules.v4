@@ -1,4 +1,4 @@
-# spec-server の4節（本番の VM の中のファイアウォール・IPv4）に基づく filter テーブルのルール
+# 本番 VM のファイアウォール（IPv4）の filter テーブルのルール
 *filter
 :INPUT DROP [0:0]
 :FORWARD DROP [0:0]

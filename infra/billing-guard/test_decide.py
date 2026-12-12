@@ -375,9 +375,9 @@ class TestBillingGuardDecide(unittest.TestCase):
             self.assertEqual(fake.disabled_projects, [])
             self.assertEqual(fake.events, [])
 
-    # --- 2. 仕様6節の表の6つのます ---
+    # --- 2. 請求の状態と、止める額に届いたかの組み合わせ（6通り） ---
 
-    def test_表1_つながっていて止める額以上で止められたら記録を書き止めたを送り段は送らない(
+    def test_つながっていて止める額以上で止められたら記録を書き止めたを送り段は送らない(
         self,
     ) -> None:
         fake = FakeEnvironment(
@@ -423,7 +423,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         )
         self.assertEqual(fake.events[-1], ("send_healthcheck", FAKE_HC_URL))
 
-    def test_表1_つながっていて止める額以上で止められなかったら前の停止と増え続けを消し失敗を送る(
+    def test_つながっていて止める額以上で止められなかったら前の停止と増え続けを消し失敗を送る(
         self,
     ) -> None:
         fake = FakeEnvironment(
@@ -453,7 +453,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         )
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
 
-    def test_表2_つながっていて止める額より小さければ停止と失敗と増え続けを消し段を送る(
+    def test_つながっていて止める額より小さければ停止と失敗と増え続けを消し段を送る(
         self,
     ) -> None:
         fake = FakeEnvironment(
@@ -484,7 +484,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         self.assertEqual(state["sentThresholds"], ["0.8"])
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
 
-    def test_表2_150パーセントの段は止める額より小さくてもSlackに送らない(
+    def test_150パーセントの段は止める額より小さくてもSlackに送らない(
         self,
     ) -> None:
         fake = FakeEnvironment(
@@ -502,7 +502,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         self.assertEqual(fake.slack_messages, [])
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
 
-    def test_表3_外れていて止める額以上なら失敗を消し止めた記録がなければ作って送らない(
+    def test_外れていて止める額以上なら失敗を消し止めた記録がなければ作って送らない(
         self,
     ) -> None:
         fake = FakeEnvironment(
@@ -531,7 +531,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         self.assertIsNone(state["lastGrowthNotification"])
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
 
-    def test_表4_外れていて止める額より小さくても増え続けと段の知らせの両方を見る(
+    def test_外れていて止める額より小さくても増え続けと段の知らせの両方を見る(
         self,
     ) -> None:
         stopped_at = DEFAULT_NOW - timedelta(hours=7)
@@ -571,7 +571,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         )
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
 
-    def test_表5_わからないで止める額以上は止めにいき失敗しても前の記録を消さない(
+    def test_わからないで止める額以上は止めにいき失敗しても前の記録を消さない(
         self,
     ) -> None:
         # 失敗時：前の stopped と lastGrowthNotification を残したまま失敗通知を送る
@@ -638,7 +638,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         self.assertIsNone(state_ok["lastFailureNotification"])
         self.assertIsNone(state_ok["lastGrowthNotification"])
 
-    def test_表6_わからないで止める額より小さければ記録を変えず増え続けを見ず段だけ送る(
+    def test_わからないで止める額より小さければ記録を変えず増え続けを見ず段だけ送る(
         self,
     ) -> None:
         stopped_at = DEFAULT_NOW - timedelta(hours=10)
@@ -1226,7 +1226,7 @@ class TestBillingGuardDecide(unittest.TestCase):
 
     # --- 10. Slack 文面の完全一致・切り捨て・日本時間・エスケープ ---
 
-    def test_全8種類のSlack文面がspec_billing_notifyと1字も違わない(self) -> None:
+    def test_全8種類のSlack文面が期待値と1字も違わない(self) -> None:
         # 1) 80%
         fake_80 = FakeEnvironment()
         fake_80.run(
