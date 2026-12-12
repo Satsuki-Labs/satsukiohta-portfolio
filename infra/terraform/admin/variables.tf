@@ -8,13 +8,11 @@ variable "billing_account_id" {
 variable "admin_project_id" {
   description = "請求停止の仕組みと予算を管理する、管理用プロジェクトの ID"
   type        = string
-
 }
 
 variable "prod_project_id" {
   description = "ポートフォリオ本番プロジェクトの ID"
   type        = string
-
 
   validation {
     condition     = var.prod_project_id != var.admin_project_id
@@ -37,7 +35,6 @@ variable "test_project_id" {
   description = "請求を外す動作を実際に試すための使い捨てプロジェクトの ID。空でないときは停止先をこのプロジェクトだけにする"
   type        = string
   default     = ""
-
 
   validation {
     condition     = var.test_project_id == "" || var.test_project_id != var.admin_project_id
