@@ -19,7 +19,7 @@
 ```
 infra/
 ├── terraform/
-│   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、Cloudflare の DNS）
+│   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、Cloudflare の DNS・mTLS・キャッシュ）
 │   └── admin/       # 予算と、請求の自動停止（Cloud Run functions）
 ├── billing-guard/   # 請求を自動停止する関数（Python）とテスト
 └── server/
