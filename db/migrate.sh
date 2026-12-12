@@ -123,17 +123,10 @@ show_current_state() {
   run_psql -d portfolio -c '\dp'
 
   echo "--- schema_migrations ---"
-  run_psql -d portfolio -c 'SELECT * FROM schema_migrations ORDER BY migration_number;'
+  run_psql -d portfolio -c 'SELECT * FROM public.schema_migrations ORDER BY migration_number;'
 }
 
-# 1. --status 以外のときは roles.sql を DB postgres で流す（何度流しても同じ）。
-if [[ "${mode}" != "status" ]]; then
-  echo "=== roles.sql の適用 ==="
-  run_psql -d postgres -f - < "${ROLES_SQL}"
-  echo
-fi
-
-# 2. DB portfolio と schema_migrations の状態を読み取る。
+# 1. DB portfolio と public.schema_migrations の状態を読み取る。
 declare -A applied_name=()
 applied_nums=()
 
@@ -141,21 +134,32 @@ db_exists="$(run_psql -At -d postgres -c "SELECT count(*) FROM pg_database WHERE
 if [[ "${db_exists}" == "1" ]]; then
   has_sm="$(run_psql -At -d portfolio -c "SELECT CASE WHEN to_regclass('public.schema_migrations') IS NOT NULL THEN 1 ELSE 0 END;")"
   if [[ "${has_sm}" == "1" ]]; then
-    sm_rows="$(run_psql -At -F $'\t' -d portfolio -c "SELECT migration_number, file_name FROM schema_migrations ORDER BY migration_number;")"
+    sm_rows="$(run_psql -At -F $'\t' -d portfolio -c "SELECT migration_number, file_name FROM public.schema_migrations ORDER BY migration_number;")"
     while IFS=$'\t' read -r m_num m_file; do
       [[ -n "${m_num}" ]] || continue
       if [[ ! "${m_num}" =~ ^[0-9]+$ ]]; then
-        echo "Error: schema_migrations に不正な番号があります: ${m_num}" >&2
+        echo "Error: public.schema_migrations に不正な番号があります: ${m_num}" >&2
         exit 1
       fi
       m_num_int=$((10#${m_num}))
+      if (( m_num_int <= 0 )); then
+        echo "Error: public.schema_migrations に不正な番号があります: ${m_num}" >&2
+        exit 1
+      fi
       applied_nums+=("${m_num_int}")
       applied_name["${m_num_int}"]="${m_file}"
     done <<< "${sm_rows}"
   fi
 fi
 
-# 3. 適用済みの番号と、手元のファイルの整合を確かめる。
+# 2. 適用済みの番号と、手元のファイルの整合を確かめる（roles.sql を流す前に検証する）。
+for ((i = 1; i <= ${#applied_nums[@]}; i++)); do
+  if [[ -z "${applied_name[${i}]+x}" ]]; then
+    printf 'Error: 適用済みの番号が 0001 から抜けなく続いていません（欠番: %04d）。何も流さずに終了します。\n' "${i}" >&2
+    exit 1
+  fi
+done
+
 for m_num in "${applied_nums[@]}"; do
   if [[ -z "${file_by_num[${m_num}]+x}" ]]; then
     printf 'Error: 適用済みの番号 %04d（%s）に対応するファイルが見つかりません。何も流さずに終了します。\n' "${m_num}" "${applied_name[${m_num}]}" >&2
@@ -196,6 +200,11 @@ if [[ "${mode}" == "status" ]]; then
   exit 0
 fi
 
+# 3. roles.sql を DB postgres で流す（何度流しても同じ）。
+echo "=== roles.sql の適用 ==="
+run_psql -d postgres -f - < "${ROLES_SQL}"
+echo
+
 # 4. 未適用の番号を小さい順に 1 つずつ適用する。
 if (( ${#pending_nums[@]} == 0 )); then
   echo "適用済みの番号: ${#applied_nums[@]} 件（最新: $(printf '%04d' "${total_files}")）"
@@ -222,7 +231,7 @@ for p_num in "${pending_nums[@]}"; do
   if ! run_psql --single-transaction -d portfolio \
     -c "SET ROLE portfolio_owner" \
     -f - \
-    -c "INSERT INTO schema_migrations (migration_number, file_name) VALUES (${p_num}, '${base}');" \
+    -c "INSERT INTO public.schema_migrations (migration_number, file_name) VALUES (${p_num}, '${base}');" \
     < "${sql_path}"; then
     echo "Error: ${base} の適用に失敗しました（この番号は巻き戻されました）。以降の番号は流しません。" >&2
     exit 1

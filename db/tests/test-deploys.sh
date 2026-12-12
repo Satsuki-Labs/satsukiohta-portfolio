@@ -43,6 +43,13 @@ DECLARE
   v_state_d text;
   v_state_e text;
   v_state_f text;
+  v_constraint text;
+  v_constraint_a text;
+  v_constraint_b text;
+  v_constraint_c text;
+  v_constraint_d text;
+  v_constraint_e text;
+  v_constraint_f text;
   v_status text[] := ARRAY[]::text[];
   v_name text[] := ARRAY[]::text[];
   v_detail text[] := ARRAY[]::text[];
@@ -202,194 +209,250 @@ BEGIN
   END IF;
   v_name := array_append(v_name, 'デプロイの処理は、行を消せない');
 
-  -- 7. 1 つの始まりの行に、終わりの行は 1 つしか足せない（23505）
-  v_state := 'OK';
-  SET LOCAL ROLE portfolio_deploy;
-  BEGIN
-    EXECUTE 'INSERT INTO deploys (event, started_deploy_id) VALUES (''failed'', $1)'
-      USING v_started_id_1;
-  EXCEPTION WHEN OTHERS THEN
-    v_state := SQLSTATE;
-  END;
-  RESET ROLE;
-  IF v_state = '23505' THEN
-    v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'SQLSTATE=23505 で拒否された');
-  ELSE
+  -- 7. 1 つの始まりの行に、終わりの行は 1 つしか足せない（23505 / deploys_started_deploy_id_key）
+  IF v_started_id_1 IS NULL THEN
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '期待=23505 実際=' || v_state);
+    v_detail := array_append(v_detail, '前提の始まりの行の作成に失敗');
+  ELSE
+    v_state := 'OK';
+    v_constraint := '';
+    SET LOCAL ROLE portfolio_deploy;
+    BEGIN
+      EXECUTE 'INSERT INTO deploys (event, started_deploy_id) VALUES (''failed'', $1)'
+        USING v_started_id_1;
+    EXCEPTION WHEN OTHERS THEN
+      v_state := SQLSTATE;
+      GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+    END;
+    RESET ROLE;
+    IF v_state = '23505' AND v_constraint = 'deploys_started_deploy_id_key' THEN
+      v_status := array_append(v_status, 'OK');
+      v_detail := array_append(v_detail, 'SQLSTATE=23505 (deploys_started_deploy_id_key) で拒否された');
+    ELSE
+      v_status := array_append(v_status, 'NG');
+      v_detail := array_append(v_detail, '期待=23505/deploys_started_deploy_id_key 実際=' || v_state || '/' || COALESCE(v_constraint, ''));
+    END IF;
   END IF;
   v_name := array_append(v_name, '1 つの始まりの行に、終わりの行は 1 つしか足せない');
 
-  -- 8. 版のない始まりの行は足せない（23514）
+  -- 8. 版のない始まりの行は足せない（23514 / deploys_new_version_presence_check）
   v_state := 'OK';
+  v_constraint := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, new_version) VALUES (''started'', NULL)';
   EXCEPTION WHEN OTHERS THEN
     v_state := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
   END;
   RESET ROLE;
-  IF v_state = '23514' THEN
+  IF v_state = '23514' AND v_constraint = 'deploys_new_version_presence_check' THEN
     v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'SQLSTATE=23514 で拒否された');
+    v_detail := array_append(v_detail, 'SQLSTATE=23514 (deploys_new_version_presence_check) で拒否された');
   ELSE
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '期待=23514 実際=' || v_state);
+    v_detail := array_append(v_detail, '期待=23514/deploys_new_version_presence_check 実際=' || v_state || '/' || COALESCE(v_constraint, ''));
   END IF;
   v_name := array_append(v_name, '版のない始まりの行は足せない');
 
-  -- 9. 始まりの行は、ほかの行を指せない（23514）
-  v_state := 'OK';
-  SET LOCAL ROLE portfolio_deploy;
-  BEGIN
-    EXECUTE 'INSERT INTO deploys (event, started_deploy_id, new_version) VALUES (''started'', $1, $2)'
-      USING v_started_id_1, v_sha1;
-  EXCEPTION WHEN OTHERS THEN
-    v_state := SQLSTATE;
-  END;
-  RESET ROLE;
-  IF v_state = '23514' THEN
-    v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'SQLSTATE=23514 で拒否された');
-  ELSE
+  -- 9. 始まりの行は、ほかの行を指せない（23514 / deploys_started_link_check。まだ終わりの行のない始まりの行を使う）
+  IF v_started_id_4 IS NULL THEN
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '期待=23514 実際=' || v_state);
+    v_detail := array_append(v_detail, '前提の始まりの行の作成に失敗');
+  ELSE
+    v_state := 'OK';
+    v_constraint := '';
+    SET LOCAL ROLE portfolio_deploy;
+    BEGIN
+      EXECUTE 'INSERT INTO deploys (event, started_deploy_id, new_version) VALUES (''started'', $1, $2)'
+        USING v_started_id_4, v_sha1;
+    EXCEPTION WHEN OTHERS THEN
+      v_state := SQLSTATE;
+      GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+    END;
+    RESET ROLE;
+    IF v_state = '23514' AND v_constraint = 'deploys_started_link_check' THEN
+      v_status := array_append(v_status, 'OK');
+      v_detail := array_append(v_detail, 'SQLSTATE=23514 (deploys_started_link_check) で拒否された');
+    ELSE
+      v_status := array_append(v_status, 'NG');
+      v_detail := array_append(v_detail, '期待=23514/deploys_started_link_check 実際=' || v_state || '/' || COALESCE(v_constraint, ''));
+    END IF;
   END IF;
   v_name := array_append(v_name, '始まりの行は、ほかの行を指せない');
 
-  -- 10. 終わりの行は、版を持てない（new_version・previous_version ともに 23514）
-  v_state_a := 'OK';
-  SET LOCAL ROLE portfolio_deploy;
-  BEGIN
-    EXECUTE 'INSERT INTO deploys (event, started_deploy_id, new_version) VALUES (''succeeded'', $1, $2)'
-      USING v_started_id_4, v_sha1;
-  EXCEPTION WHEN OTHERS THEN
-    v_state_a := SQLSTATE;
-  END;
-  RESET ROLE;
-
-  v_state_b := 'OK';
-  SET LOCAL ROLE portfolio_deploy;
-  BEGIN
-    EXECUTE 'INSERT INTO deploys (event, started_deploy_id, previous_version) VALUES (''succeeded'', $1, $2)'
-      USING v_started_id_4, v_sha1;
-  EXCEPTION WHEN OTHERS THEN
-    v_state_b := SQLSTATE;
-  END;
-  RESET ROLE;
-
-  IF v_state_a = '23514' AND v_state_b = '23514' THEN
-    v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'new_version=23514、previous_version=23514 で拒否された');
-  ELSE
+  -- 10. 終わりの行は、版を持てない（new_version・previous_version ともに 23514 と対応する CHECK 制約名）
+  IF v_started_id_4 IS NULL THEN
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '期待=23514/23514 実際=' || v_state_a || '/' || v_state_b);
+    v_detail := array_append(v_detail, '前提の始まりの行の作成に失敗');
+  ELSE
+    v_state_a := 'OK';
+    v_constraint_a := '';
+    SET LOCAL ROLE portfolio_deploy;
+    BEGIN
+      EXECUTE 'INSERT INTO deploys (event, started_deploy_id, new_version) VALUES (''succeeded'', $1, $2)'
+        USING v_started_id_4, v_sha1;
+    EXCEPTION WHEN OTHERS THEN
+      v_state_a := SQLSTATE;
+      GET STACKED DIAGNOSTICS v_constraint_a = CONSTRAINT_NAME;
+    END;
+    RESET ROLE;
+
+    v_state_b := 'OK';
+    v_constraint_b := '';
+    SET LOCAL ROLE portfolio_deploy;
+    BEGIN
+      EXECUTE 'INSERT INTO deploys (event, started_deploy_id, previous_version) VALUES (''succeeded'', $1, $2)'
+        USING v_started_id_4, v_sha1;
+    EXCEPTION WHEN OTHERS THEN
+      v_state_b := SQLSTATE;
+      GET STACKED DIAGNOSTICS v_constraint_b = CONSTRAINT_NAME;
+    END;
+    RESET ROLE;
+
+    IF v_state_a = '23514' AND v_constraint_a = 'deploys_new_version_presence_check'
+       AND v_state_b = '23514' AND v_constraint_b = 'deploys_previous_version_presence_check' THEN
+      v_status := array_append(v_status, 'OK');
+      v_detail := array_append(v_detail, 'new_version=23514 (deploys_new_version_presence_check)、previous_version=23514 (deploys_previous_version_presence_check) で拒否された');
+    ELSE
+      v_status := array_append(v_status, 'NG');
+      v_detail := array_append(v_detail, '実際=' || v_state_a || '/' || COALESCE(v_constraint_a, '') || ', ' || v_state_b || '/' || COALESCE(v_constraint_b, ''));
+    END IF;
   END IF;
   v_name := array_append(v_name, '終わりの行は、版を持てない');
 
-  -- 11. 40 桁の 16 進でない版は足せない（new_version・previous_version それぞれ桁不足・大文字・非 16 進で 23514）
+  -- 11. 40 桁の 16 進でない版は足せない（new_version・previous_version それぞれ桁不足・大文字・非 16 進で 23514 と対応する CHECK 制約名）
   v_state_a := 'OK';
+  v_constraint_a := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, new_version) VALUES (''started'', ''0123456789abcdef'')';
   EXCEPTION WHEN OTHERS THEN
     v_state_a := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint_a = CONSTRAINT_NAME;
   END;
   RESET ROLE;
 
   v_state_b := 'OK';
+  v_constraint_b := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, new_version) VALUES (''started'', ''0123456789ABCDEF0123456789abcdef01234567'')';
   EXCEPTION WHEN OTHERS THEN
     v_state_b := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint_b = CONSTRAINT_NAME;
   END;
   RESET ROLE;
 
   v_state_c := 'OK';
+  v_constraint_c := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, new_version) VALUES (''started'', ''gggggggggggggggggggggggggggggggggggggggg'')';
   EXCEPTION WHEN OTHERS THEN
     v_state_c := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint_c = CONSTRAINT_NAME;
   END;
   RESET ROLE;
 
   v_state_d := 'OK';
+  v_constraint_d := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, previous_version, new_version) VALUES (''started'', ''0123456789abcdef'', $1)'
       USING v_sha1;
   EXCEPTION WHEN OTHERS THEN
     v_state_d := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint_d = CONSTRAINT_NAME;
   END;
   RESET ROLE;
 
   v_state_e := 'OK';
+  v_constraint_e := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, previous_version, new_version) VALUES (''started'', ''0123456789ABCDEF0123456789abcdef01234567'', $1)'
       USING v_sha1;
   EXCEPTION WHEN OTHERS THEN
     v_state_e := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint_e = CONSTRAINT_NAME;
   END;
   RESET ROLE;
 
   v_state_f := 'OK';
+  v_constraint_f := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, previous_version, new_version) VALUES (''started'', ''gggggggggggggggggggggggggggggggggggggggg'', $1)'
       USING v_sha1;
   EXCEPTION WHEN OTHERS THEN
     v_state_f := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint_f = CONSTRAINT_NAME;
   END;
   RESET ROLE;
 
-  IF v_state_a = '23514' AND v_state_b = '23514' AND v_state_c = '23514'
-     AND v_state_d = '23514' AND v_state_e = '23514' AND v_state_f = '23514' THEN
+  IF v_state_a = '23514' AND v_constraint_a = 'deploys_new_version_format_check'
+     AND v_state_b = '23514' AND v_constraint_b = 'deploys_new_version_format_check'
+     AND v_state_c = '23514' AND v_constraint_c = 'deploys_new_version_format_check'
+     AND v_state_d = '23514' AND v_constraint_d = 'deploys_previous_version_format_check'
+     AND v_state_e = '23514' AND v_constraint_e = 'deploys_previous_version_format_check'
+     AND v_state_f = '23514' AND v_constraint_f = 'deploys_previous_version_format_check' THEN
     v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'new_version・previous_version とも不正形式で SQLSTATE=23514 で拒否された');
+    v_detail := array_append(v_detail, 'new_version・previous_version とも不正形式で SQLSTATE=23514 と対応する形式制約で拒否された');
   ELSE
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '実際=' || v_state_a || '/' || v_state_b || '/' || v_state_c || '/' || v_state_d || '/' || v_state_e || '/' || v_state_f);
+    v_detail := array_append(v_detail, '実際=' || v_state_a || '/' || COALESCE(v_constraint_a, '')
+      || ', ' || v_state_b || '/' || COALESCE(v_constraint_b, '')
+      || ', ' || v_state_c || '/' || COALESCE(v_constraint_c, '')
+      || ', ' || v_state_d || '/' || COALESCE(v_constraint_d, '')
+      || ', ' || v_state_e || '/' || COALESCE(v_constraint_e, '')
+      || ', ' || v_state_f || '/' || COALESCE(v_constraint_f, ''));
   END IF;
   v_name := array_append(v_name, '40 桁の 16 進でない版は足せない');
 
-  -- 12. 決めていない出来事の名前は足せない（23514）
-  v_state := 'OK';
-  SET LOCAL ROLE portfolio_deploy;
-  BEGIN
-    EXECUTE 'INSERT INTO deploys (event, started_deploy_id) VALUES (''unknown_event'', $1)'
-      USING v_started_id_4;
-  EXCEPTION WHEN OTHERS THEN
-    v_state := SQLSTATE;
-  END;
-  RESET ROLE;
-  IF v_state = '23514' THEN
-    v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'SQLSTATE=23514 で拒否された');
-  ELSE
+  -- 12. 決めていない出来事の名前は足せない（23514 / deploys_event_check）
+  IF v_started_id_4 IS NULL THEN
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '期待=23514 実際=' || v_state);
+    v_detail := array_append(v_detail, '前提の始まりの行の作成に失敗');
+  ELSE
+    v_state := 'OK';
+    v_constraint := '';
+    SET LOCAL ROLE portfolio_deploy;
+    BEGIN
+      EXECUTE 'INSERT INTO deploys (event, started_deploy_id) VALUES (''unknown_event'', $1)'
+        USING v_started_id_4;
+    EXCEPTION WHEN OTHERS THEN
+      v_state := SQLSTATE;
+      GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+    END;
+    RESET ROLE;
+    IF v_state = '23514' AND v_constraint = 'deploys_event_check' THEN
+      v_status := array_append(v_status, 'OK');
+      v_detail := array_append(v_detail, 'SQLSTATE=23514 (deploys_event_check) で拒否された');
+    ELSE
+      v_status := array_append(v_status, 'NG');
+      v_detail := array_append(v_detail, '期待=23514/deploys_event_check 実際=' || v_state || '/' || COALESCE(v_constraint, ''));
+    END IF;
   END IF;
   v_name := array_append(v_name, '決めていない出来事の名前は足せない');
 
-  -- 13. ない行を指す終わりの行は足せない（23503）
+  -- 13. ない行を指す終わりの行は足せない（23503 / deploys_started_deploy_id_fkey）
   v_state := 'OK';
+  v_constraint := '';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'INSERT INTO deploys (event, started_deploy_id) VALUES (''succeeded'', -1)';
   EXCEPTION WHEN OTHERS THEN
     v_state := SQLSTATE;
+    GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
   END;
   RESET ROLE;
-  IF v_state = '23503' THEN
+  IF v_state = '23503' AND v_constraint = 'deploys_started_deploy_id_fkey' THEN
     v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'SQLSTATE=23503 で拒否された');
+    v_detail := array_append(v_detail, 'SQLSTATE=23503 (deploys_started_deploy_id_fkey) で拒否された');
   ELSE
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '期待=23503 実際=' || v_state);
+    v_detail := array_append(v_detail, '期待=23503/deploys_started_deploy_id_fkey 実際=' || v_state || '/' || COALESCE(v_constraint, ''));
   END IF;
   v_name := array_append(v_name, 'ない行を指す終わりの行は足せない');
 

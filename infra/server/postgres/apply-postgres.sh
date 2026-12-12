@@ -109,15 +109,83 @@ fi
 # 1. 初回バックアップ（まだないときだけ）と、今回の一時控えを作成する。
 init_tmp=""
 tmp_dir=""
-cleanup() {
-  if [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]]; then
-    rm -rf -- "${tmp_dir}"
-  fi
-  if [[ -n "${init_tmp}" && -d "${init_tmp}" ]]; then
-    rm -rf -- "${init_tmp}"
+save_dir=""
+need_restore=0
+need_restart_on_restore=0
+
+restore_file() {
+  local dst="$1"
+  local name="$2"
+  if [[ -f "${save_dir}/${name}.present" ]]; then
+    local dst_dir="${dst%/*}"
+    local dst_base="${dst##*/}"
+    local tmp_restore=""
+    tmp_restore="$(mktemp "${dst_dir}/.${dst_base}.restore.XXXXXX")" || return 1
+    if ! cp -a --remove-destination -- "${save_dir}/${name}" "${tmp_restore}"; then
+      rm -f -- "${tmp_restore}" || true
+      return 1
+    fi
+    if ! mv -f -- "${tmp_restore}" "${dst}"; then
+      rm -f -- "${tmp_restore}" || true
+      return 1
+    fi
+  else
+    rm -f -- "${dst}" || return 1
   fi
 }
+
+restore_prev() {
+  local rc=0
+  restore_file "${DST_PG_HBA}" "pg_hba.conf" || rc=1
+  restore_file "${DST_PG_IDENT}" "pg_ident.conf" || rc=1
+  restore_file "${DST_PORTFOLIO_CONF}" "portfolio.conf" || rc=1
+  return "${rc}"
+}
+
+wait_pg_ready() {
+  local i
+  for ((i = 0; i <= 20; i++)); do
+    if [[ "$(systemctl is-active "${PG_SERVICE}" 2>/dev/null || true)" == "active" ]] && \
+       runuser -u postgres -- psql -X -At -d postgres -c "SELECT 1;" >/dev/null 2>&1; then
+      return 0
+    fi
+    if (( i < 20 )); then
+      sleep 0.5
+    fi
+  done
+  return 1
+}
+
+cleanup() {
+  trap '' INT TERM HUP
+  if [[ "${need_restore}" -eq 1 ]]; then
+    echo "動かす直前の状態に戻します。" >&2
+    if ! restore_prev; then
+      echo "Warning: 一部の設定ファイルの復元に失敗しました。" >&2
+    fi
+    if [[ "${need_restart_on_restore}" -eq 1 ]]; then
+      local restore_restart_rc=0
+      systemctl restart "${PG_SERVICE}" || restore_restart_rc=$?
+      if [[ "${restore_restart_rc}" -ne 0 ]] || ! wait_pg_ready; then
+        echo "Error: 戻した後の ${PG_SERVICE} に接続できません。PostgreSQL が停止している可能性があります。journalctl -u ${PG_SERVICE} を確認してください。" >&2
+      fi
+    fi
+  fi
+  if [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]]; then
+    rm -rf -- "${tmp_dir}" || true
+  fi
+  if [[ -n "${init_tmp}" && -d "${init_tmp}" ]]; then
+    rm -rf -- "${init_tmp}" || true
+  fi
+}
+
+on_signal() {
+  echo "Error: 中断シグナルを受けたため終了します。" >&2
+  exit 1
+}
+
 trap cleanup EXIT
+trap on_signal INT TERM HUP
 
 if [[ ! -e "${INITIAL_BACKUP_DIR}" ]]; then
   init_tmp="$(mktemp -d "${STATE_DIR}/.postgres-backup.tmp.XXXXXX")"
@@ -145,26 +213,9 @@ save_file() {
   fi
 }
 
-restore_file() {
-  local dst="$1"
-  local name="$2"
-  if [[ -f "${save_dir}/${name}.present" ]]; then
-    rm -rf -- "${dst}"
-    cp -a -- "${save_dir}/${name}" "${dst}"
-  else
-    rm -rf -- "${dst}"
-  fi
-}
-
 save_file "${DST_PG_HBA}" "pg_hba.conf"
 save_file "${DST_PG_IDENT}" "pg_ident.conf"
 save_file "${DST_PORTFOLIO_CONF}" "portfolio.conf"
-
-restore_prev() {
-  restore_file "${DST_PG_HBA}" "pg_hba.conf"
-  restore_file "${DST_PG_IDENT}" "pg_ident.conf"
-  restore_file "${DST_PORTFOLIO_CONF}" "portfolio.conf"
-}
 
 # 2. 3 枚を配置する。途中で失敗したら直前の形に戻して終わる。
 deploy_files() {
@@ -174,9 +225,9 @@ deploy_files() {
 }
 
 echo "=== PostgreSQL 設定の配置 ==="
+need_restore=1
 if ! deploy_files; then
-  echo "Error: 設定ファイルの配置に失敗したため、動かす直前の状態に戻します。" >&2
-  restore_prev
+  echo "Error: 設定ファイルの配置に失敗しました。" >&2
   exit 1
 fi
 
@@ -191,7 +242,7 @@ ident_err_count="$(runuser -u postgres -- psql -X -At -d postgres \
   -c "SELECT count(*) FROM pg_ident_file_mappings WHERE COALESCE(error, '') <> '';")" || ident_err_rc=$?
 
 if [[ "${hba_err_rc}" -ne 0 || "${ident_err_rc}" -ne 0 || "${hba_err_count}" != "0" || "${ident_err_count}" != "0" ]]; then
-  echo "Error: pg_hba.conf または pg_ident.conf の検証に失敗したため、動かす直前の状態に戻します。" >&2
+  echo "Error: pg_hba.conf または pg_ident.conf の検証に失敗しました。" >&2
   if [[ "${hba_err_rc}" -eq 0 && "${hba_err_count}" != "0" ]]; then
     runuser -u postgres -- psql -X -At -d postgres \
       -c "SELECT line_number, error FROM pg_hba_file_rules WHERE COALESCE(error, '') <> '';" >&2 || true
@@ -200,38 +251,23 @@ if [[ "${hba_err_rc}" -ne 0 || "${ident_err_rc}" -ne 0 || "${hba_err_count}" != 
     runuser -u postgres -- psql -X -At -d postgres \
       -c "SELECT line_number, error FROM pg_ident_file_mappings WHERE COALESCE(error, '') <> '';" >&2 || true
   fi
-  restore_prev
   exit 1
 fi
 
 # 4. PostgreSQL を再起動し、active かつ psql で接続できることを確認する。
 #    パッケージのユニットは失敗時も終了コード 0 で返ることがあるため、接続まで待つ。
 echo "=== PostgreSQL の再起動 ==="
+need_restart_on_restore=1
 restart_rc=0
 systemctl restart "${PG_SERVICE}" || restart_rc=$?
 
-ready=0
-if [[ "${restart_rc}" -eq 0 ]]; then
-  for ((i = 0; i <= 20; i++)); do
-    if [[ "$(systemctl is-active "${PG_SERVICE}" 2>/dev/null || true)" == "active" ]] && \
-       runuser -u postgres -- psql -X -At -d postgres -c "SELECT 1;" >/dev/null 2>&1; then
-      ready=1
-      break
-    fi
-    if (( i < 20 )); then
-      sleep 0.5
-    fi
-  done
-fi
-
-if [[ "${ready}" -ne 1 ]]; then
-  echo "Error: ${PG_SERVICE} の再起動または接続確認に失敗したため、動かす直前の状態に戻して再起動します。" >&2
-  restore_prev
-  if ! systemctl restart "${PG_SERVICE}"; then
-    echo "Warning: 戻した後の ${PG_SERVICE} 再起動にも失敗しました。状態を確認してください。" >&2
-  fi
+if [[ "${restart_rc}" -ne 0 ]] || ! wait_pg_ready; then
+  echo "Error: ${PG_SERVICE} の再起動または接続確認に失敗しました。" >&2
   exit 1
 fi
+
+need_restore=0
+need_restart_on_restore=0
 echo
 
 # 5. 反映結果を確認する（どれが失敗しても最後まで進む）。
