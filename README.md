@@ -1,10 +1,42 @@
 # satsukiohta-portfolio
 
-準備中です。
+個人サイト（ポートフォリオや自己紹介を掲載するサイト）と、それを動かす Linux サーバーのインフラです。
 
-## 開発のしかた
+サーバーレス中心の構成に若干飽きたこと、そしてサーバーレスでは見えにくい裏側の仕組みを自分で確かめ、実際に作ってみたいという目的で作っています。
 
-このリポジトリを clone したら、リポジトリのルートで次を実行し、コミット前の検査を有効にします。
+開発中です（2026/12/14 現在）。現在はインフラ部分まで実装済みで、サイト本体は未実装です。
+
+## 技術スタック
+
+- クラウド：Google Cloud（Compute Engine、Cloud Run functions）、Cloudflare（DNS、プロキシ、R2）
+- サーバー：Linux（Ubuntu 24.04 LTS）、Nginx
+- データベース：PostgreSQL 16（予定）
+- アプリ：Go（予定）、Astro（予定）
+- 運用・IaC：Terraform、Tailscale、GitHub Actions
+
+## ディレクトリ構成
+
+```
+infra/
+├── terraform/
+│   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、Cloudflare の DNS）
+│   └── admin/       # 予算と、請求の自動停止（Cloud Run functions）
+├── billing-guard/   # 請求を自動停止する関数（Python）とテスト
+└── server/
+    ├── base/        # VM の初期設定（sshd、zram）
+    ├── firewall/    # iptables / ip6tables / ipset
+    ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の期限チェック）
+    ├── updates/     # セキュリティ更新、再起動、ヘルスチェック
+    ├── measure/     # メモリ計測用のスクリプト
+    └── lib/         # 設定変更の自動ロールバック
+scripts/             # 秘密情報や IP アドレスの混入チェック（pre-commit と CI）
+```
+
+手順は `terraform/` と `server/` 配下の README にあります。
+
+## セットアップ
+
+clone 後、pre-commit フックを有効にします。
 
 ```bash
 git config core.hooksPath .githooks
