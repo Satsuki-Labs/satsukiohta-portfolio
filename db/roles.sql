@@ -1,0 +1,34 @@
+-- DB portfolio と基本ロールを作成する（何度流しても同じ結果になる）。
+-- 実行方法: postgres ロールで DB postgres に接続して実行する（BEGIN / COMMIT は書かない）。
+--
+-- - 認証は Unix ソケットの peer 認証のみとし、ロールにパスワードは付けない。
+-- - ロールを追加するときは、このファイルと infra/server/postgres/pg_ident.conf の
+--   両方に追記し、apply-postgres.sh と migrate.sh を実行する。
+
+DO $$
+BEGIN
+  -- すべての表の持ち主（ログイン不可）
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_owner') THEN
+    CREATE ROLE portfolio_owner
+      NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+
+  -- デプロイ処理用ロール
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_deploy') THEN
+    CREATE ROLE portfolio_deploy
+      LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+
+  -- API 用ロール
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_api') THEN
+    CREATE ROLE portfolio_api
+      LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+END
+$$;
+
+SELECT 'CREATE DATABASE portfolio OWNER portfolio_owner'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'portfolio') \gexec
+
+REVOKE ALL ON DATABASE portfolio FROM PUBLIC;
+GRANT CONNECT ON DATABASE portfolio TO portfolio_deploy, portfolio_api;
