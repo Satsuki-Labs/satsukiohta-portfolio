@@ -70,6 +70,9 @@ fi
 
 work_dir=""
 trap 'if [[ -n "${work_dir}" ]]; then rm -rf -- "${work_dir}"; fi' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/portfolio-run-report.XXXXXXXXXX")"
 out_file="${work_dir}/output.log"

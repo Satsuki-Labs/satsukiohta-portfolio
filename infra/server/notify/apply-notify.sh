@@ -161,8 +161,10 @@ check_exec_start() {
 
 check_service_run() {
   local unit="$1"
-  local start_rc=0 inv_id="" j_out="" j_rc=0 line=""
+  local start_rc=0 prev_inv_id="" inv_id="" unit_result="" j_out="" j_rc=0 line=""
   local has_report_err=0
+
+  prev_inv_id="$(systemctl show -p InvocationID --value "${unit}" 2>/dev/null || true)"
 
   systemctl start "${unit}" >/dev/null 2>&1 || start_rc=$?
   journalctl --sync >/dev/null 2>&1 || true
@@ -172,10 +174,24 @@ check_service_run() {
     report_ng "${unit}" "InvocationID を取得できなかった (start exit=${start_rc})"
     return
   fi
+  if [[ -n "${prev_inv_id}" && "${inv_id}" == "${prev_inv_id}" ]]; then
+    report_ng "${unit}" "InvocationID が実行前と同じため新しい実行を確認できなかった (start exit=${start_rc})"
+    return
+  fi
 
-  j_out="$(journalctl "_SYSTEMD_INVOCATION_ID=${inv_id}" -o cat 2>/dev/null)" || j_rc=$?
+  unit_result="$(systemctl show -p Result --value "${unit}" 2>/dev/null || true)"
+  if [[ "${unit_result}" != "success" && "${unit_result}" != "exit-code" ]]; then
+    report_ng "${unit}" "ユニットの Result が異常 (${unit_result:-不明}, start exit=${start_rc})"
+    return
+  fi
+
+  j_out="$(journalctl -q "_SYSTEMD_INVOCATION_ID=${inv_id}" -o cat 2>/dev/null)" || j_rc=$?
   if [[ "${j_rc}" -ne 0 ]]; then
     report_ng "${unit}" "journalctl の読み取りに失敗した (exit=${j_rc})"
+    return
+  fi
+  if [[ -z "${j_out//[[:space:]]/}" ]]; then
+    report_ng "${unit}" "この回の journal 出力が空だった (Result=${unit_result}, start exit=${start_rc})"
     return
   fi
 
@@ -189,7 +205,7 @@ check_service_run() {
   if (( has_report_err )); then
     report_ng "${unit}" "通知または合図の送信に失敗した（journal に portfolio-run-report: 行あり、start exit=${start_rc}）"
   else
-    report_ok "${unit}" "通知・合図の失敗なし (start exit=${start_rc})"
+    report_ok "${unit}" "通知・合図の失敗なし (Result=${unit_result}, start exit=${start_rc})"
   fi
 }
 

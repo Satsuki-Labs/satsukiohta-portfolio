@@ -59,6 +59,11 @@ if ! read_credential "slack-relay-url"; then
 fi
 relay_url="${CRED_VALUE}"
 
+if [[ "${relay_url}" != https://* || "${relay_url}" == "https://" ]]; then
+  printf 'portfolio-notify: 送り先の URL は https:// で始まる必要があります (%s)\n' "slack-relay-url" >&2
+  exit 3
+fi
+
 if ! read_credential "slack-relay-key"; then
   exit 3
 fi
@@ -79,12 +84,16 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 curl_cfg="$(mktemp "${TMPDIR:-/tmp}/portfolio-notify.XXXXXXXXXX")"
 printf 'url = "%s"\nheader = "Authorization: Bearer %s"\n' "${relay_url}" "${relay_key}" > "${curl_cfg}"
 
 curl_rc=0
 curl -q \
+  --proto =https \
   -K "${curl_cfg}" \
   -s \
   --fail \

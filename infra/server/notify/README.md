@@ -31,25 +31,25 @@
 
 ## 実行手順
 
-1. **（ユーザー）Cloudflare の準備**
+1. **Cloudflare の準備**
    - Cloudflare の API トークンに、Account の **Workers Scripts** の **Edit** 権限を足します。
    - `workers.dev` のサブドメインがまだなければ、Cloudflare 管理画面の **Workers & Pages** で決めます。
-2. **（ユーザー）Worker のデプロイ**
+2. **Worker のデプロイ**
    - `infra/terraform/prod/` で `terraform apply` を実行し、Worker（`portfolio-slack-relay`）と `workers.dev` の経路を作ります。
-3. **（ユーザー）Slack と Worker の secret 設定**
+3. **Slack と Worker の secret 設定**
    - Slack で本番用の Incoming Webhook を作ります。
    - 32 文字以上の長い乱数の鍵（英数字と `-`・`_` のみ）を 1 つ作ります。
    - Cloudflare 管理画面（**Workers & Pages** → `portfolio-slack-relay` → **Settings** → **Variables and Secrets**）で、secret の `SLACK_WEBHOOK_URL` と `RELAY_KEY` を入れます。
    - 作った鍵と、Worker の URL（末尾の `/notify` まで）を Bitwarden に保存します。
-4. **（ユーザー）Healthchecks.io の監視作成**
+4. **Healthchecks.io の監視作成**
    - Healthchecks.io で監視を 2 つ作ります（Schedule は Cron 式、Timezone は `Asia/Tokyo`、Grace はどちらも 1 時間）：
      - 状態の確かめ：`20 7 * * *`
      - 証明書の見張り：`25 7 * * *`
    - 2 つの合図の URL を Bitwarden に保存します。
-5. **（ユーザー）再デプロイで secret が残るかの確認準備**
+5. **再デプロイで secret が残るかの確認準備**
    - `infra/workers/slack-relay/worker.js` のコメントを 1 文字変えた版でもう 1 回 `terraform apply` を実行します。
-   - 後の手順 7 の「通知テスト」が届くことで secret が残ったことを確認します（届かず Worker が 500 を返す場合は secret が消えているため、作業を止めて工程担当に伝えます）。
-6. **（手元の PC → VM）ファイルのコピーと秘密情報の配置**
+   - 後の手順 7 の「通知テスト」が届くことで secret が残ったことを確認します（届かず Worker が 500 を返す場合は secret が消えているため、Cloudflare 管理画面から secret を入れ直し、`keep_bindings` の動きを調べるまで次の `terraform apply` は行いません）。
+6. **ファイルのコピーと秘密情報の配置**
    - 手元の PC から、リポジトリの `infra/server/` を Tailscale 経由の `scp` で VM のホームディレクトリ（`~/`）に写します（`scp` のつなぎ方は [`../base/README.md`](../base/README.md) の手順 1 を参照してください）。
    - VM に SSH で入り、実行権限を付けます。
 
@@ -72,7 +72,7 @@
    sudo ~/server/notify/put-credential.sh --list
    ```
 
-7. **（VM）配置と動作確認**
+7. **配置と動作確認**
    - `apply-notify.sh` を実行します（配置と設定の確認だけ行いたい場合は `--no-run` を付けます）。
 
    ```bash
@@ -81,7 +81,20 @@
 
    - 出力がすべて `[OK]` であること、Slack に通知テストが届いたこと、Healthchecks.io の 2 つの監視が up になったことを確認します。
 8. **つながらなかったとき**
-   - 推測で設定を変えずに作業を止め、工程担当が原因を調べます。
+   - 通知テストのログを確認します。
+
+   ```bash
+   sudo journalctl -u portfolio-notify-test.service -n 50 --no-pager
+   ```
+
+   - `/etc/credstore/` の秘密情報がそろっているか、持ち主と許可が `root:root 0600` かを確認します。
+
+   ```bash
+   sudo ~/server/notify/put-credential.sh --list
+   ```
+
+   - Worker の応答の HTTP ステータスコードの意味は [`infra/workers/README.md`](../../workers/README.md) の表を確認します。
+   - Cloudflare 管理画面（**Workers & Pages** → `portfolio-slack-relay` → **Settings** → **Variables and Secrets**）で、secret の 2 つ（`SLACK_WEBHOOK_URL` と `RELAY_KEY`）が設定されているかを確認します。
 
 ## 戻し方
 
@@ -92,7 +105,7 @@ sudo rm /etc/systemd/system/portfolio-health.service.d/notify.conf /etc/systemd/
 sudo systemctl daemon-reload
 ```
 
-あわせて次を行います（ユーザー操作）：
+あわせて次を行います：
 
 - Healthchecks.io の 2 つの監視が鳴らないよう、画面で **Pause** にします。
 - Worker を消す場合は、`infra/terraform/prod/workers.tf` を削除して `terraform apply` を実行します。

@@ -55,12 +55,16 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 curl_cfg="$(mktemp "${TMPDIR:-/tmp}/portfolio-ping.XXXXXXXXXX")"
 printf 'url = "%s"\n' "${ping_url}" > "${curl_cfg}"
 
 curl_rc=0
 curl -q \
+  --proto =https \
   -K "${curl_cfg}" \
   -s \
   --fail \

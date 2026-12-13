@@ -132,6 +132,9 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 tmp_file="$(mktemp "${CREDSTORE_DIR}/.tmp.XXXXXXXXXX")"
 chown root:root "${tmp_file}"
