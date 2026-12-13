@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# 本番 VM（portfolio-web）の /etc/credstore/ に秘密情報を 1 つずつ置く（または状態を確認する）。
+# sudo で実行する。値を引数・環境変数・出力・履歴に出さない。
+set -euo pipefail
+umask 077
+
+if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
+  echo "Error: hostname -s does not match portfolio-web. Aborting." >&2
+  exit 1
+fi
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "Error: Run this script with sudo." >&2
+  exit 1
+fi
+
+CREDSTORE_DIR="/etc/credstore"
+ALLOWED_NAMES=(
+  "slack-relay-url"
+  "slack-relay-key"
+  "hc-ping-health"
+  "hc-ping-cert-check"
+)
+
+if [[ $# -ne 1 ]]; then
+  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check のいずれか）。" >&2
+  exit 2
+fi
+
+arg="$1"
+
+if [[ "${arg}" == "--list" ]]; then
+  for name in "${ALLOWED_NAMES[@]}"; do
+    path="${CREDSTORE_DIR}/${name}"
+    if [[ ! -e "${path}" && ! -L "${path}" ]]; then
+      printf '%s: なし\n' "${name}"
+    elif [[ ! -f "${path}" || -L "${path}" ]]; then
+      printf '%s: 通常ファイルではない\n' "${name}"
+    else
+      meta="$(stat -c '%u:%g %a' "${path}" 2>/dev/null || true)"
+      if [[ "${meta}" == "0:0 600" ]]; then
+        printf '%s: あり（root:root 0600）\n' "${name}"
+      else
+        printf '%s: あり（持ち主または許可が root:root 0600 ではない: %s）\n' "${name}" "${meta:-不明}"
+      fi
+    fi
+  done
+  exit 0
+fi
+
+valid_name=0
+for name in "${ALLOWED_NAMES[@]}"; do
+  if [[ "${arg}" == "${name}" ]]; then
+    valid_name=1
+    break
+  fi
+done
+
+if (( ! valid_name )); then
+  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check のみ）。" >&2
+  exit 2
+fi
+
+cred_name="${arg}"
+
+printf '%s の値を貼り付けて Enter を押してください（画面には表示されません）: ' "${cred_name}" >&2
+raw_value=""
+if ! IFS= read -rs raw_value; then
+  printf '\n' >&2
+  if [[ -z "${raw_value}" ]]; then
+    echo "put-credential: 値を読み取れませんでした。何も変更せず終了します。" >&2
+    exit 1
+  fi
+else
+  printf '\n' >&2
+fi
+
+# 前後の空白を落とす。
+trimmed="${raw_value#"${raw_value%%[![:space:]]*}"}"
+trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+
+if [[ -z "${trimmed}" ]]; then
+  echo "put-credential: 値が空です。何も変更せず終了します。" >&2
+  exit 1
+fi
+
+if [[ "${trimmed}" == *[[:space:]]* || "${trimmed}" == *'"'* || "${trimmed}" == *"\\"* || "${trimmed}" == *$'\n'* || "${trimmed}" == *$'\r'* ]]; then
+  printf 'put-credential: %s に使用できない文字（空白・引用符・バックスラッシュ・改行）が含まれています。何も変更せず終了します。\n' "${cred_name}" >&2
+  exit 1
+fi
+
+case "${cred_name}" in
+  slack-relay-url)
+    if [[ "${trimmed}" != https://*.workers.dev/notify ]]; then
+      echo "put-credential: slack-relay-url は https:// で始まり .workers.dev/notify で終わる必要があります。何も変更せず終了します。" >&2
+      exit 1
+    fi
+    host_part="${trimmed#https://}"
+    host_part="${host_part%.workers.dev/notify}"
+    if [[ -z "${host_part}" || "${host_part}" == */* ]]; then
+      echo "put-credential: slack-relay-url のホスト名が不正です。何も変更せず終了します。" >&2
+      exit 1
+    fi
+    ;;
+  slack-relay-key)
+    if [[ ${#trimmed} -lt 32 || ! "${trimmed}" =~ ^[A-Za-z0-9_-]+$ ]]; then
+      echo "put-credential: slack-relay-key は 32 文字以上で英数字と -・_ のみである必要があります。何も変更せず終了します。" >&2
+      exit 1
+    fi
+    ;;
+  hc-ping-health|hc-ping-cert-check)
+    if [[ "${trimmed}" != https://hc-ping.com/* || "${trimmed}" == "https://hc-ping.com/" ]]; then
+      printf 'put-credential: %s は https://hc-ping.com/ で始まり、その後ろが空でない必要があります。何も変更せず終了します。\n' "${cred_name}" >&2
+      exit 1
+    fi
+    ;;
+esac
+
+if [[ -L "${CREDSTORE_DIR}" ]]; then
+  echo "put-credential: /etc/credstore がシンボリックリンクのため中止します。" >&2
+  exit 1
+fi
+
+install -d -m 0700 -o root -g root "${CREDSTORE_DIR}"
+chown root:root "${CREDSTORE_DIR}"
+chmod 0700 "${CREDSTORE_DIR}"
+
+tmp_file=""
+cleanup() {
+  if [[ -n "${tmp_file}" ]]; then
+    rm -f -- "${tmp_file}"
+  fi
+}
+trap cleanup EXIT
+
+tmp_file="$(mktemp "${CREDSTORE_DIR}/.tmp.XXXXXXXXXX")"
+chown root:root "${tmp_file}"
+chmod 0600 "${tmp_file}"
+printf '%s\n' "${trimmed}" > "${tmp_file}"
+mv -f -- "${tmp_file}" "${CREDSTORE_DIR}/${cred_name}"
+tmp_file=""
+
+printf 'put-credential: %s を置いた\n' "${cred_name}"

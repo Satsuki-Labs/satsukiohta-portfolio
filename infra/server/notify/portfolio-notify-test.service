@@ -1,0 +1,8 @@
+[Unit]
+Description=Send a test Slack notification from portfolio-web
+
+[Service]
+Type=oneshot
+LoadCredential=slack-relay-url
+LoadCredential=slack-relay-key
+ExecStart=/usr/local/sbin/portfolio-notify-test.sh
