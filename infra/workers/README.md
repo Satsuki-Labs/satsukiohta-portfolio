@@ -26,7 +26,7 @@
 | `404` | パスが `/notify` ではない |
 | `405` | メソッドが `POST` ではない |
 | `413` | `Content-Length` または実本文が 16384 バイトを超えている |
-| `500` | Worker の secret が未設定、鍵が 32 文字未満、または Webhook の URL が Slack のものではない |
+| `500` | Worker の secret が未設定、認証キーが 32 文字未満、または Webhook の URL が Slack のものではない |
 | `502` | Slack からの応答が 200 以外、または通信エラー・タイムアウト（8 秒） |
 
 エラー応答は短い JSON（`{"error":"..."}`）のみを返し、秘密の値や Slack の応答本文は含めません。
@@ -38,13 +38,13 @@ Terraform の state に残さないため、Worker の secret として `SLACK_W
 | 名前 | 内容 |
 |---|---|
 | `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL（`https://hooks.slack.com/` で始まること） |
-| `RELAY_KEY` | 本番 VM が `Authorization: Bearer` で送る長い乱数の鍵（32 文字以上） |
+| `RELAY_KEY` | 本番 VM が `Authorization: Bearer` で送る認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する） |
 
 - **Worker の URL**：Worker の「Domains」（2026-12 時点）に表示される Production のホスト名の先頭に `https://`、末尾に `/notify` を付けたもの（`https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify`）です。
-- **有効性の確認**：認証キーを付けずに POST すると、secret が 2 つとも有効なら `401`、未設定または形式が不正なら `500` が返ります（Slack には届きません）。
+- **設定と形式の確認**：認証キーを付けずに POST すると、secret が 2 つとも設定されていて形式のチェック（`SLACK_WEBHOOK_URL` が `https://hooks.slack.com/` で始まる、`RELAY_KEY` が 32 文字以上）を通っていれば `401`、未設定または形式が不正なら `500` が返ります（Slack には届きません。Webhook URL が実際に有効か、認証キーが VM と一致するかは、[`infra/server/notify/README.md`](../server/notify/README.md) の手順 7 の通知テストで確認します）。
 
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' -X POST -A portfolio-check 'https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify'
+```powershell
+curl.exe -s -o NUL -w '%{http_code}\n' -X POST -A portfolio-check 'https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify'
 ```
 
 ### デプロイ方法とトークン権限
