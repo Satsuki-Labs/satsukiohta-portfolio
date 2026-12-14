@@ -20,35 +20,50 @@
 | `put-credential.sh` | 配置しない（`~/server/notify/` から実行） | `/etc/credstore/` に秘密情報を 1 つずつ置く（または `--list` で状態を確認する） |
 | `apply-notify.sh` | 配置しない（`~/server/notify/` から実行） | 上記 7 ファイルを配置し、drop-in の反映と通知・合図の動作を確認する |
 
-## 秘密情報の一覧（`/etc/credstore/`）
+## 秘密情報の一覧
 
-| 名前 | 内容 | 使う処理 |
-|---|---|---|
-| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service` |
-| `slack-relay-key` | Slack 中継 Worker の認証鍵（32 文字以上の乱数） | `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service` |
-| `hc-ping-health` | 毎朝の状態確認（07:20）用の Healthchecks.io 合図 URL | `portfolio-health.service` |
-| `hc-ping-cert-check` | 毎朝の証明書確認（07:25）用の Healthchecks.io 合図 URL | `portfolio-cert-check.service` |
+| 名前 | 内容 | 使う場所 | 正本と取り直し方 |
+|---|---|---|---|
+| `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL | Worker（`portfolio-slack-relay`） | Slack のアプリの Incoming Webhooks の画面で再表示できる |
+| `RELAY_KEY` | Slack 中継 Worker の認証鍵（32 文字以上の乱数、`slack-relay-key` と同じ値） | Worker（`portfolio-slack-relay`） | 読み出せない。失ったら作り直し、Worker と VM の両方に入れ直す |
+| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | `/etc/credstore/`（`portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | Worker の「Domains」（2026-12 時点）のホスト名から組み立て直せる |
+| `slack-relay-key` | Slack 中継 Worker の認証鍵（32 文字以上の乱数、`RELAY_KEY` と同じ値） | `/etc/credstore/`（`portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | 読み出せない。失ったら作り直し、Worker と VM の両方に入れ直す |
+| `hc-ping-health` | 毎朝の状態確認（07:20）用の Healthchecks.io 合図 URL | `/etc/credstore/`（`portfolio-health.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
+| `hc-ping-cert-check` | 毎朝の証明書確認（07:25）用の Healthchecks.io 合図 URL | `/etc/credstore/`（`portfolio-cert-check.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 
 ## 実行手順
 
 1. **Cloudflare の準備**
-   - Cloudflare の API トークンに、Account の **Workers Scripts** の **Edit** 権限を足します。
-   - `workers.dev` のサブドメインがまだなければ、Cloudflare 管理画面の **Workers & Pages** で決めます。
+   - Cloudflare の API トークンに、Account のポリシーとして **Workers Scripts** の **Edit** 権限を足します（Zone の権限とは別のポリシーとして追加します。詳細は [`infra/terraform/prod/README.md`](../../terraform/prod/README.md) を参照してください）。
+   - `workers.dev` のサブドメインがまだなければ、Cloudflare 管理画面の **Workers & Pages**（2026-12 時点）で決めます。`workers.dev` のサブドメインはアカウントに 1 つで、アカウント内のすべての Worker の URL に含まれるため、変更するとほかの Worker の URL も変わります。
 2. **Worker のデプロイ**
    - `infra/terraform/prod/` で `terraform apply` を実行し、Worker（`portfolio-slack-relay`）と `workers.dev` の経路を作ります。
 3. **Slack と Worker の secret 設定**
    - Slack で本番用の Incoming Webhook を作ります。
-   - 32 文字以上の長い乱数の鍵（英数字と `-`・`_` のみ）を 1 つ作ります。
-   - Cloudflare 管理画面（**Workers & Pages** → `portfolio-slack-relay` → **Settings** → **Variables and Secrets**）で、secret の `SLACK_WEBHOOK_URL` と `RELAY_KEY` を入れます。
-   - 作った鍵と、Worker の URL（末尾の `/notify` まで）を Bitwarden に保存します。
+   - 認証キー（32 文字以上の長い乱数、英数字と `-`・`_` のみ）を 1 つ作り、クリップボードにコピーします（PowerShell。画面には表示されません）。
+
+   ```powershell
+   $b = [byte[]]::new(36); [Security.Cryptography.RandomNumberGenerator]::Fill($b); ([Convert]::ToBase64String($b) -replace '\+','-' -replace '/','_') | Set-Clipboard
+   ```
+
+   - 認証キーは Worker の secret と VM の両方に同じ値を入れる必要があり、どちらからもあとから読み出せません。また、上のコマンドを再実行すると別の値になります。作った直後に Bitwarden に保存し、以後は Bitwarden からコピーして使います。
+   - Worker に secret の `SLACK_WEBHOOK_URL` と `RELAY_KEY` を登録してデプロイします（Cloudflare 管理画面の `portfolio-slack-relay` で、Settings の「Variables and Secrets」から種類を **Secret**、環境を **Production** にして追加し、デプロイする。2026-12 時点）。
+   - Worker の URL を確認し、Bitwarden に保存します。URL は Worker の「Domains」（2026-12 時点）に表示される Production のホスト名の先頭に `https://`、末尾に `/notify` を付けたもの（`https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify`）です。
+   - secret が有効かを確認します（認証キーは送らないため、Slack には届きません）。`401` が返れば secret は 2 つとも有効です。`500` の場合は未設定か形式が不正です。
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST -A portfolio-check 'https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify'
+   ```
+
 4. **Healthchecks.io の監視作成**
    - Healthchecks.io で監視を 2 つ作ります（Schedule は Cron 式、Timezone は `Asia/Tokyo`、Grace はどちらも 1 時間）：
      - 状態の確かめ：`20 7 * * *`
      - 証明書の見張り：`25 7 * * *`
    - 2 つの合図の URL を Bitwarden に保存します。
-5. **再デプロイで secret が残るかの確認準備**
-   - `infra/workers/slack-relay/worker.js` のコメントを 1 文字変えた版でもう 1 回 `terraform apply` を実行します。
-   - 後の手順 7 の「通知テスト」が届くことで secret が残ったことを確認します（届かず Worker が 500 を返す場合は secret が消えているため、Cloudflare 管理画面から secret を入れ直し、`keep_bindings` の動きを調べるまで次の `terraform apply` は行いません）。
+5. **再デプロイで secret が残るかの確認**
+   - 2026-12-15 に、Cloudflare プロバイダー 5.29.0 で再デプロイ後も secret が残ることを確認済みです。
+   - 改めて確認する場合は、`infra/workers/slack-relay/worker.js` のコメントを 1 文字変えた版でもう 1 回 `terraform apply` を実行し、手順 3 の認証キーなしの POST が再デプロイ後も `401` を返すことを確認します（通知テストを待たずに確認できます。`500` を返す場合は secret が消えているため、Cloudflare 管理画面から secret を入れ直し、`keep_bindings` の動きを調べるまで次の `terraform apply` は行いません）。
+   - 確認用に `worker.js` を変更した場合は、元に戻してもう一度 `terraform apply` を実行し、デプロイ済みの内容をリポジトリと一致させます。
 6. **ファイルのコピーと秘密情報の配置**
    - 手元の PC から、リポジトリの `infra/server/` を Tailscale 経由の `scp` で VM のホームディレクトリ（`~/`）に写します（`scp` のつなぎ方は [`../base/README.md`](../base/README.md) の手順 1 を参照してください）。
    - VM に SSH で入り、実行権限を付けます。
@@ -57,7 +72,14 @@
    chmod +x ~/server/notify/*.sh
    ```
 
-   - 続けて、4 つの秘密情報を 1 つずつ置きます。プロンプトが出たら Bitwarden から値を貼り付けて Enter を押します（画面には表示されません）。
+   - 続けて、4 つの秘密情報を 1 つずつ置きます。プロンプトが出たら Bitwarden から対応する値を貼り付けて Enter を押します（画面には表示されません）。Slack の Webhook URL は VM には置きません。
+
+   | 聞かれる名前 | 貼る値 |
+   |---|---|
+   | `slack-relay-url` | Worker の URL（末尾 `/notify` まで） |
+   | `slack-relay-key` | 認証キー（Worker の `RELAY_KEY` と同じ値） |
+   | `hc-ping-health` | 日次ヘルスチェック用の Ping URL |
+   | `hc-ping-cert-check` | 証明書監視用の Ping URL |
 
    ```bash
    sudo ~/server/notify/put-credential.sh slack-relay-url
@@ -81,7 +103,7 @@
 
    - 出力がすべて `[OK]` であること、Slack に通知テストが届いたこと、Healthchecks.io の 2 つの監視が up になったことを確認します。
 8. **つながらなかったとき**
-   - 通知テストのログを確認します。
+   - 通知テストのログを確認します。journal に `portfolio-notify: 送信に失敗しました (curl exit=22)` が出ている場合は、Worker が 400 以上を返したことを表します。
 
    ```bash
    sudo journalctl -u portfolio-notify-test.service -n 50 --no-pager
@@ -93,8 +115,15 @@
    sudo ~/server/notify/put-credential.sh --list
    ```
 
+   - VM の認証キーが Worker と一致しているかを VM で確認します（本文が空の JSON なので Slack には届きません。値は表示されません）。`400` なら一致、`401` なら不一致です。不一致のときは認証キーを作り直して Worker と VM の両方に入れ直します。
+
+   ```bash
+   sudo bash -c 'cd /etc/credstore; umask 077; t=$(mktemp); printf "url = \"%s\"\nheader = \"Authorization: Bearer %s\"\n" "$(cat slack-relay-url)" "$(cat slack-relay-key)" > "$t"; curl -q -s -o /dev/null -w "%{http_code}\n" -A portfolio-check -H "Content-Type: application/json" -d "{}" -K "$t"; rm -f "$t"'
+   ```
+
    - Worker の応答の HTTP ステータスコードの意味は [`infra/workers/README.md`](../../workers/README.md) の表を確認します。
-   - Cloudflare 管理画面（**Workers & Pages** → `portfolio-slack-relay` → **Settings** → **Variables and Secrets**）で、secret の 2 つ（`SLACK_WEBHOOK_URL` と `RELAY_KEY`）が設定されているかを確認します。
+   - Worker の secret の 2 つ（`SLACK_WEBHOOK_URL` と `RELAY_KEY`）が設定されているかを確認します（Cloudflare 管理画面の `portfolio-slack-relay` で Settings の「Variables and Secrets」、2026-12 時点）。
+   - Healthchecks.io で片方のチェックだけが up になるときは、2 つの Ping URL に同じ値を配置していないかを確認します。
 
 ## 戻し方
 

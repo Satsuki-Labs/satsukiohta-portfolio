@@ -31,7 +31,9 @@ R2 のアクセスキーと Cloudflare の API トークンは、ファイルに
 
 - `AWS_ACCESS_KEY_ID`（R2 のアクセスキー ID）
 - `AWS_SECRET_ACCESS_KEY`（R2 のシークレットアクセスキー）
-- `CLOUDFLARE_API_TOKEN`（Cloudflare の API トークン。対象の Zone に対して「DNS」の Edit、「Zone Settings」の Edit、「SSL and Certificates」の Edit、「Cache Rules」の Edit 権限が必要）
+- `CLOUDFLARE_API_TOKEN`（Cloudflare の API トークン。次の 2 つのポリシーが必要）
+  - 対象の Zone に対して：「DNS」の Edit、「Zone Settings」の Edit、「SSL and Certificates」の Edit、「Cache Rules」の Edit 権限
+  - 対象の Account に対して：「Workers Scripts」の Edit 権限（Worker のデプロイに必要。Zone の権限とは別のポリシーとして追加する必要がある。トークンの編集画面では、Zone のポリシーとは別に「Add new policy」から Account のポリシーを追加し、対象のアカウントを Include にする（2026-12 時点）。この権限がないと、`plan` は通るが `apply` で `cloudflare_workers_script` の作成が `403 Forbidden`（code 10000、Authentication error）で失敗する）
 
 PowerShell での設定例（値を命令に直接書くと履歴に残るため、貼り付けて入れる形にする）：
 

@@ -33,19 +33,26 @@
 
 ### secret（2 つ）
 
-Cloudflare の管理画面（Workers & Pages → `portfolio-slack-relay` → Settings → Variables and Secrets）で手動登録します。Terraform の state に残さないため、Terraform ファイルには書きません。
+Terraform の state に残さないため、Worker の secret として `SLACK_WEBHOOK_URL` と `RELAY_KEY` を手動で登録し、デプロイします（Cloudflare 管理画面の `portfolio-slack-relay` で、Settings の「Variables and Secrets」から種類を **Secret**、環境を **Production** にして追加する。2026-12 時点）。
 
 | 名前 | 内容 |
 |---|---|
 | `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL（`https://hooks.slack.com/` で始まること） |
 | `RELAY_KEY` | 本番 VM が `Authorization: Bearer` で送る長い乱数の鍵（32 文字以上） |
 
+- **Worker の URL**：Worker の「Domains」（2026-12 時点）に表示される Production のホスト名の先頭に `https://`、末尾に `/notify` を付けたもの（`https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify`）です。
+- **有効性の確認**：認証キーを付けずに POST すると、secret が 2 つとも有効なら `401`、未設定または形式が不正なら `500` が返ります（Slack には届きません）。
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -A portfolio-check 'https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify'
+```
+
 ### デプロイ方法とトークン権限
 
 - **Terraform ファイル**：[`infra/terraform/prod/workers.tf`](../terraform/prod/workers.tf)
-  - `keep_bindings = ["secret_text"]` により、再デプロイ時も画面で登録した secret を残します。
+  - `keep_bindings = ["secret_text"]` により、再デプロイ時も画面で登録した secret を残します（2026-12-15 に Cloudflare プロバイダー 5.29.0 で再デプロイ後も secret が残ることを確認済み）。
   - `observability = { enabled = false }` により、リクエストのヘッダーや URL を Cloudflare のログに残しません。
-- **Cloudflare API トークンに必要な権限**：Account の **Workers Scripts** を **Edit** にします。
+- **Cloudflare API トークンに必要な権限**：Account のポリシーとして **Workers Scripts** を **Edit** にします（Zone の権限とは別のポリシーとして追加します。詳細は [`infra/terraform/prod/README.md`](../terraform/prod/README.md) を参照してください）。
 
 ### テストの動かし方
 
