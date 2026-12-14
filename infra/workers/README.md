@@ -1,53 +1,61 @@
 # Cloudflare Workers
 
-本番の VM（`portfolio-web`）から利用する Cloudflare Workers のコードを置きます。IP アドレス、アカウント ID、ゾーン ID、workers.dev のサブドメイン名、秘密の値はここに書きません。
+本番の VM（`portfolio-web`）から利用する Cloudflare Workers のコードを管理するディレクトリです。IP アドレス、アカウント ID、ゾーン ID、workers.dev のサブドメイン名、秘密の値はここに書きません。
 
 ## `slack-relay`（`portfolio-slack-relay`）
 
-### 役目
+### 概要
 
-本番の VM は外部の IPv6 アドレスのみで外へ接続し、Slack の Incoming Webhook は IPv4 でしか到達できません。`slack-relay/worker.js` は本番 VM からの通知 POST を受け取り、認証と形式を検証したうえで Slack の Incoming Webhook に中継します（1 ファイルの ES Modules で、npm や外部ライブラリは使いません）。
+本番の VM は外部への通信を IPv6 のみで行いますが、Slack の Incoming Webhook は IPv4 でしか到達できません。`slack-relay/worker.js` は本番 VM からの通知 POST を受け取り、認証と形式を検証したうえで Slack の Incoming Webhook に中継します（1 ファイルの ES Modules で、npm や外部ライブラリは使いません）。
 
-### 受け付ける形と応答の一覧
+### リクエスト仕様とレスポンス一覧
 
 - **パス**：`/notify` のみ
 - **メソッド**：`POST` のみ
-- **ヘッダー**：
-  - `Authorization: Bearer ...`（secret の `RELAY_KEY` と一致すること。定数時間で比較します）
-  - `Content-Type: application/json`
-  - `User-Agent` に中身のわかる名前を付けること（workers.dev の既定の防御で弾かれないため）
-- **本文**：16384 バイト以内の UTF-8 JSON オブジェクトで、`text` フィールドのみを持つこと。`text` は空（空白・改行のみを含む）不可、4000 文字以内。
+- **必須ヘッダー**：
+  - `Authorization: Bearer ...`（Secret の `RELAY_KEY` と一致すること。定数時間で比較します）
+  - `User-Agent` にクライアントを識別できる値を指定すること（`workers.dev` の標準防御でブロックされないため）
+- **推奨ヘッダー**：
+  - `Content-Type: application/json`（Worker 側では検証していませんが、JSON リクエストとして付与します）
+- **リクエストボディ**：16384 バイト以内の UTF-8 JSON オブジェクトで、`text` フィールドのみを持つこと。`text` は空文字列および空白・改行のみは不可、4000 文字以内。
 
 | HTTP ステータス | 意味 |
 |---|---|
-| `204` | Slack への転送に成功（本文なし） |
-| `400` | 本文が JSON でない、`text` がない・文字列でない・空・4000 文字超、`text` 以外の欄がある |
+| `204` | Slack への転送に成功（レスポンスボディなし） |
+| `400` | リクエストボディが有効な UTF-8 の JSON オブジェクトでない、`text` フィールドがない・文字列でない・空・4000 文字超、または `text` 以外のフィールドが含まれている |
 | `401` | `Authorization` ヘッダーがない、または `RELAY_KEY` と一致しない |
 | `404` | パスが `/notify` ではない |
 | `405` | メソッドが `POST` ではない |
-| `413` | `Content-Length` または実本文が 16384 バイトを超えている |
-| `500` | Worker の secret が未設定、鍵が 32 文字未満、または Webhook の URL が Slack のものではない |
+| `413` | `Content-Length` または実ボディサイズが 16384 バイトを超えている |
+| `500` | Worker の secret が未設定、認証キーが 32 文字未満、または Webhook の URL が Slack のものではない |
 | `502` | Slack からの応答が 200 以外、または通信エラー・タイムアウト（8 秒） |
 
 エラー応答は短い JSON（`{"error":"..."}`）のみを返し、秘密の値や Slack の応答本文は含めません。
 
-### secret（2 つ）
+### Secrets
 
-Cloudflare の管理画面（Workers & Pages → `portfolio-slack-relay` → Settings → Variables and Secrets）で手動登録します。Terraform の state に残さないため、Terraform ファイルには書きません。
+Terraform の state に残さないため、Worker の secret として `SLACK_WEBHOOK_URL` と `RELAY_KEY` を手動で登録し、デプロイします（Cloudflare 管理画面の `portfolio-slack-relay` で、Settings の「Variables and Secrets」から種類を **Secret**、環境を **Production** にして追加する。2026-12 時点）。
 
 | 名前 | 内容 |
 |---|---|
 | `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL（`https://hooks.slack.com/` で始まること） |
-| `RELAY_KEY` | 本番 VM が `Authorization: Bearer` で送る長い乱数の鍵（32 文字以上） |
+| `RELAY_KEY` | 本番 VM が `Authorization: Bearer` で送る認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する） |
 
-### デプロイ方法とトークン権限
+- **Worker の URL**：Worker の「Domains」（2026-12 時点）に表示される Production のホスト名の先頭に `https://`、末尾に `/notify` を付けたもの（`https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify`）です。
+- **設定と形式の確認**：認証キーを付けずに POST すると、secret が 2 つとも設定されていて形式のチェック（`SLACK_WEBHOOK_URL` が `https://hooks.slack.com/` で始まる、`RELAY_KEY` が 32 文字以上）を通っていれば `401`、未設定または形式が不正なら `500` が返ります（Slack には届きません。Webhook URL が実際に有効か、認証キーが VM と一致するかは、[`infra/server/notify/README.md`](../server/notify/README.md) の手順 6 の通知テストで確認します）。Windows の PowerShell 用のコマンドです（bash では `curl` と `-o /dev/null` を使います）。
+
+```powershell
+curl.exe -s -o NUL -w '%{http_code}\n' -X POST -A portfolio-check 'https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify'
+```
+
+### デプロイ構成とトークン権限
 
 - **Terraform ファイル**：[`infra/terraform/prod/workers.tf`](../terraform/prod/workers.tf)
-  - `keep_bindings = ["secret_text"]` により、再デプロイ時も画面で登録した secret を残します。
+  - `keep_bindings = ["secret_text"]` により、再デプロイ時も画面で登録した secret を残します（2026-12-15 に Cloudflare プロバイダー 5.29.0 で再デプロイ後も secret が残ることを確認済み）。
   - `observability = { enabled = false }` により、リクエストのヘッダーや URL を Cloudflare のログに残しません。
-- **Cloudflare API トークンに必要な権限**：Account の **Workers Scripts** を **Edit** にします。
+- **Cloudflare API トークンに必要な権限**：Account のポリシーとして **Workers Scripts** を **Edit** にします（Zone の権限とは別のポリシーとして追加します。詳細は [`infra/terraform/prod/README.md`](../terraform/prod/README.md) を参照してください）。
 
-### テストの動かし方
+### テストの実行方法
 
 Node.js の標準テストランナー（`node:test`）だけで動きます。
 
