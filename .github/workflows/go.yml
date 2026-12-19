@@ -1,0 +1,71 @@
+name: Go CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '17 21 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting, vet, and build
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt が必要なファイルがあります:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          go vet ./...
+          go build ./...
+
+      - name: Install PostgreSQL 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-16
+
+      - name: Configure PostgreSQL and run DB tests
+        run: |
+          # apply-postgres.sh がホスト名（portfolio-web）を検証するため設定する。
+          sudo hostnamectl set-hostname portfolio-web
+          sudo mkdir -p /var/lib/portfolio
+          sudo infra/server/postgres/apply-postgres.sh
+          sudo db/migrate.sh
+          sudo db/tests/test-deploys.sh
+
+      - name: Create portfolio_api user
+        run: |
+          sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_api
+
+      - name: Run API integration tests
+        run: |
+          go test -c -o /tmp/api.test ./internal/api/
+          sudo -u portfolio_api env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/api.test -test.v
+
+  govulncheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          go-version-file: go.mod
+          repo-checkout: false
