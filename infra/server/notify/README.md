@@ -24,12 +24,12 @@
 
 | 名前 | 内容 | 使う場所 | 正本・再取得方法 | Bitwarden のアイテム名 |
 |---|---|---|---|---|
-| `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL | Worker（`portfolio-slack-relay`） | Slack のアプリの Incoming Webhooks の画面で再表示できる | `portfolio / cloudflare / slack-webhook-prod` |
-| `RELAY_KEY` | Slack 中継 Worker の認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する。`slack-relay-key` と同じ値） | Worker（`portfolio-slack-relay`） | Cloudflare から読み出せない。正本は Bitwarden。Bitwarden から失ったら作り直し、Worker と VM の両方に入れ直す | `portfolio / prod / slack-relay-key` |
-| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | Worker の「Domains」（2026-12 時点）のホスト名から組み立て直せる | `portfolio / prod / slack-relay-url` |
-| `slack-relay-key` | Slack 中継 Worker の認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する。`RELAY_KEY` と同じ値） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | VM の `/etc/credstore/slack-relay-key` は root だけが読めるファイルで、VM を作り直すと失われる。正本は Bitwarden。Bitwarden から失ったら作り直し、Worker と VM の両方に入れ直す | `portfolio / prod / slack-relay-key` |
-| `hc-ping-health` | 毎朝の日次ヘルスチェック（07:20）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-health.service`） | Healthchecks.io の該当チェックの画面で再表示できる | `portfolio / prod / healthchecks-ping-daily` |
-| `hc-ping-cert-check` | 毎朝の証明書の有効期限の監視（07:25）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-cert-check.service`） | Healthchecks.io の該当チェックの画面で再表示できる | `portfolio / prod / healthchecks-ping-cert` |
+| `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL | Worker（`portfolio-slack-relay`） | Slack のアプリの Incoming Webhooks の画面で再表示できる | `Slack 中継 Worker / Slack の Webhook` |
+| `RELAY_KEY` | Slack 中継 Worker の認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する。`slack-relay-key` と同じ値） | Worker（`portfolio-slack-relay`） | Cloudflare から読み出せない。正本は Bitwarden。Bitwarden から失ったら作り直し、Worker と VM の両方に入れ直す | `Slack 中継 Worker / 認証キー` |
+| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | Worker の「Domains」（2026-12 時点）のホスト名から組み立て直せる | `Slack 中継 Worker / URL` |
+| `slack-relay-key` | Slack 中継 Worker の認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する。`RELAY_KEY` と同じ値） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | VM の `/etc/credstore/slack-relay-key` は root だけが読めるファイルで、VM を作り直すと失われる。正本は Bitwarden。Bitwarden から失ったら作り直し、Worker と VM の両方に入れ直す | `Slack 中継 Worker / 認証キー` |
+| `hc-ping-health` | 毎朝の日次ヘルスチェック（07:20）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-health.service`） | Healthchecks.io の該当チェックの画面で再表示できる | `本番 VM / 日次ヘルスチェックの Ping URL` |
+| `hc-ping-cert-check` | 毎朝の証明書の有効期限の監視（07:25）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-cert-check.service`） | Healthchecks.io の該当チェックの画面で再表示できる | `本番 VM / 証明書の監視の Ping URL` |
 
 ## 前提
 
@@ -50,9 +50,9 @@
    $b = [byte[]]::new(36); $r = [Security.Cryptography.RandomNumberGenerator]::Create(); try { $r.GetBytes($b) } finally { $r.Dispose() }; ([Convert]::ToBase64String($b) -replace '\+','-' -replace '/','_') | Set-Clipboard
    ```
 
-   - 認証キーは Worker の secret（`RELAY_KEY`）と VM の両方に同じ値を入れる必要があります。Worker の secret は Cloudflare から読み出せず、VM の `/etc/credstore/slack-relay-key` は root だけが読めるファイルで VM を作り直すと失われます。また、上のコマンドを再実行すると別の値になります。作った直後に「秘密情報の一覧」にある Bitwarden のアイテム名（`portfolio / prod / slack-relay-key`）で保存し、以後は Bitwarden からコピーして使います。
+   - 認証キーは Worker の secret（`RELAY_KEY`）と VM の両方に同じ値を入れる必要があります。Worker の secret は Cloudflare から読み出せず、VM の `/etc/credstore/slack-relay-key` は root だけが読めるファイルで VM を作り直すと失われます。また、上のコマンドを再実行すると別の値になります。作った直後に「秘密情報の一覧」にある Bitwarden のアイテム名（`Slack 中継 Worker / 認証キー`）で保存し、以後は Bitwarden からコピーして使います。
    - Worker に secret の `SLACK_WEBHOOK_URL` と `RELAY_KEY` を登録してデプロイします（Cloudflare 管理画面の `portfolio-slack-relay` で、Settings の「Variables and Secrets」から種類を **Secret**、環境を **Production** にして追加し、デプロイする。2026-12 時点）。
-   - Worker の URL を確認し、「秘密情報の一覧」にある Bitwarden のアイテム名（`portfolio / prod / slack-relay-url`）で保存します。URL は Worker の「Domains」（2026-12 時点）に表示される Production のホスト名の先頭に `https://`、末尾に `/notify` を付けたもの（`https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify`）です。
+   - Worker の URL を確認し、「秘密情報の一覧」にある Bitwarden のアイテム名（`Slack 中継 Worker / URL`）で保存します。URL は Worker の「Domains」（2026-12 時点）に表示される Production のホスト名の先頭に `https://`、末尾に `/notify` を付けたもの（`https://portfolio-slack-relay.<サブドメイン>.workers.dev/notify`）です。
    - secret が設定されているかを確認します（認証キーは送らないため、Slack には届きません）。`401` が返れば、secret が 2 つとも設定されていて形式のチェック（`SLACK_WEBHOOK_URL` が `https://hooks.slack.com/` で始まる、`RELAY_KEY` が 32 文字以上）を通ったことを表します。`500` の場合は未設定または形式が不正です。Webhook URL が実際に有効か、認証キーが VM と一致するかは、手順 6 の通知テストで確認します。Windows の PowerShell 用のコマンドです（bash では `curl` と `-o /dev/null` を使います）。
 
    ```powershell
@@ -63,7 +63,7 @@
    - Healthchecks.io で監視を 2 つ作ります（Schedule は Cron 式、Timezone は `Asia/Tokyo`、Grace はどちらも 1 時間）：
      - 日次ヘルスチェック：`20 7 * * *`
      - 証明書の有効期限の監視：`25 7 * * *`
-   - 2 つの Ping URL を、「秘密情報の一覧」にあるそれぞれの Bitwarden のアイテム名（`portfolio / prod / healthchecks-ping-daily`、`portfolio / prod / healthchecks-ping-cert`）で保存します。
+   - 2 つの Ping URL を、「秘密情報の一覧」にあるそれぞれの Bitwarden のアイテム名（`本番 VM / 日次ヘルスチェックの Ping URL`、`本番 VM / 証明書の監視の Ping URL`）で保存します。
 5. **ファイルのコピーと秘密情報の配置**
    - 手元の PC から、リポジトリの `infra/server/` を Tailscale 経由の `scp` で VM のホームディレクトリ（`~/`）に転送します（`scp` コマンドの例は [`../base/README.md`](../base/README.md) の手順 1 を参照してください）。
    - VM に SSH で入り、実行権限を付けます。
