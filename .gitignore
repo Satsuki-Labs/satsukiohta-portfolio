@@ -20,3 +20,6 @@ backend.hcl
 # OS
 .DS_Store
 Thumbs.db
+
+# ローカルでビルドした API の実行ファイル
+infra/server/api/portfolio-api
