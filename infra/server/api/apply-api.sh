@@ -167,7 +167,7 @@ restore_prev() {
     systemctl daemon-reload || true
     # 再起動の前に失敗したときは、稼働中の API に触れない。
     if [[ "${need_restart_on_restore}" -eq 1 ]]; then
-      # 起動に失敗し続けると start-limit に達し、前のバージョンも起動できなくなるため、先に数を戻す。
+      # 起動に失敗し続けると start-limit に達し、前のバージョンも起動できなくなるため、先に失敗回数をリセットする。
       systemctl reset-failed "${API_SERVICE}" >/dev/null 2>&1 || true
       if ! systemctl restart "${API_SERVICE}" || ! wait_api_ready; then
         echo "Warning: 戻した後の ${API_SERVICE} が /api/health に応答しません。API は停止している可能性があります。" >&2
@@ -262,9 +262,9 @@ if ! systemd-analyze verify "${DST_UNIT}"; then
   exit 1
 fi
 
-need_restart_on_restore=1
 systemctl daemon-reload
 systemctl enable "${API_SERVICE}"
+need_restart_on_restore=1
 restart_rc=0
 systemctl restart "${API_SERVICE}" || restart_rc=$?
 if [[ "${restart_rc}" -ne 0 ]]; then

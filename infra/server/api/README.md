@@ -32,7 +32,7 @@ API のソースコードはリポジトリの `cmd/api/` と `internal/api/` �
 | `200` | API | `{"status":"ok"}` | API と DB がともに正常 |
 | `503` | API | `{"status":"unavailable","failed":["database"]}` | DB に接続できない |
 | `429` | Nginx | `{"status":"rate_limited"}` | レート制限を超過（`Retry-After: 1` を付与） |
-| `502` | Nginx | `{"status":"unavailable","failed":["api"]}` | API の停止などで API のソケットに接続できない |
+| `502` | Nginx | `{"status":"unavailable","failed":["api"]}` | API の停止などでソケットに接続できない |
 | `504` | Nginx | `{"status":"unavailable","failed":["api"]}` | API からの応答がタイムアウトした |
 
 ## 実行手順
