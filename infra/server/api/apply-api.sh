@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 本番 VM（portfolio-web）に Portfolio API の実行ファイルと systemd ユニットを配置して反映する。
 # 何度動かしても同じ結果になる。前提を満たさないときは何も変えずに止まる。
-# ユニットの検証・起動確認に失敗したとき、または途中で中断されたときは、動かす直前の状態に戻す。sudo で実行する。
+# ユニットの検証・起動確認に失敗したとき、または途中で中断されたときは、ユニットファイルと current のリンク先を動かす直前の状態に戻す（作成したユーザーと releases/ の下は残す）。sudo で実行する。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
@@ -96,45 +96,32 @@ if [[ -e "${release_dir}" ]]; then
   fi
 fi
 
-# 1. OS ユーザー portfolio_api を確認・作成する。
-if passwd_entry="$(getent passwd "${API_USER}" 2>/dev/null)"; then
-  IFS=':' read -r _ _ user_uid _ _ _ user_shell <<< "${passwd_entry}"
-  if [[ "${user_shell}" != "/usr/sbin/nologin" ]] || ! [[ "${user_uid}" =~ ^[0-9]+$ ]] || (( user_uid >= 1000 )); then
-    echo "Error: 既存のユーザー ${API_USER} の設定が想定と異なります（UID=${user_uid}, shell=${user_shell}）。何も変えずに終了します。" >&2
-    exit 1
-  fi
-  if ! getent group "${API_USER}" >/dev/null 2>&1; then
-    echo "Error: 既存のユーザー ${API_USER} に対応するグループが見つかりません。何も変えずに終了します。" >&2
-    exit 1
-  fi
-else
-  adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin "${API_USER}"
-fi
-
-# 2. 実行ファイルをバージョンごとのディレクトリに配置する。
-install -d -m 0755 -o root -g root "${OPT_ROOT}" "${RELEASES_DIR}"
-if [[ ! -e "${release_dir}" ]]; then
-  install -d -m 0755 -o root -g root "${release_dir}" "${release_bin_dir}"
-  install -m 0755 -o root -g root -- "${SRC_BIN}" "${release_bin}"
-fi
-
-# 3. 現在の current のリンク先とユニットファイルを記録する。
-tmp_dir="$(mktemp -d)"
+# 状態の変数、戻すための関数、trap を、変更を始める前に用意する。
+tmp_dir=""
+release_tmp=""
 prev_current_present=0
 prev_current_target=""
 prev_unit_present=0
 tmp_link=""
 need_restore=0
+need_restart_on_restore=0
 
-if [[ -L "${CURRENT_LINK}" ]]; then
-  prev_current_present=1
-  prev_current_target="$(readlink -- "${CURRENT_LINK}")"
-fi
-
-if [[ -L "${DST_UNIT}" || -e "${DST_UNIT}" ]]; then
-  cp -a -- "${DST_UNIT}" "${tmp_dir}/prev-unit.service"
-  prev_unit_present=1
-fi
+# active かつ /api/health が 200 を返すまで、0.5 秒おきに最大 10 秒待つ。
+wait_api_ready() {
+  local i code deadline=$((SECONDS + 10))
+  for ((i = 0; i <= 20 && SECONDS <= deadline; i++)); do
+    if [[ "$(systemctl is-active "${API_SERVICE}" 2>/dev/null || true)" == "active" ]]; then
+      code="$(curl --connect-timeout 1 --max-time 2 --unix-socket "${API_SOCKET}" -s -o /dev/null -w '%{http_code}' http://localhost/api/health 2>/dev/null || true)"
+      if [[ "${code}" == "200" ]]; then
+        return 0
+      fi
+    fi
+    if (( i < 20 )); then
+      sleep 0.5
+    fi
+  done
+  return 1
+}
 
 switch_current_link() {
   local target="$1"
@@ -178,7 +165,14 @@ restore_prev() {
     fi
     restore_unit_file || echo "Warning: ${DST_UNIT} の復元に失敗しました。" >&2
     systemctl daemon-reload || true
-    systemctl restart "${API_SERVICE}" || echo "Warning: 戻した後の ${API_SERVICE} の再起動に失敗しました。" >&2
+    # 再起動の前に失敗したときは、稼働中の API に触れない。
+    if [[ "${need_restart_on_restore}" -eq 1 ]]; then
+      # 起動に失敗し続けると start-limit に達し、前のバージョンも起動できなくなるため、先に数を戻す。
+      systemctl reset-failed "${API_SERVICE}" >/dev/null 2>&1 || true
+      if ! systemctl restart "${API_SERVICE}" || ! wait_api_ready; then
+        echo "Warning: 戻した後の ${API_SERVICE} が /api/health に応答しません。API は停止している可能性があります。" >&2
+      fi
+    fi
   else
     systemctl disable --now "${API_SERVICE}" >/dev/null 2>&1 || true
     rm -f -- "${DST_UNIT}" || true
@@ -188,6 +182,7 @@ restore_prev() {
       rm -f -- "${CURRENT_LINK}" || true
     fi
     systemctl daemon-reload || true
+    systemctl reset-failed "${API_SERVICE}" >/dev/null 2>&1 || true
   fi
 }
 
@@ -195,6 +190,9 @@ cleanup() {
   trap '' INT TERM HUP
   if [[ -n "${tmp_link}" ]]; then
     rm -f -- "${tmp_link}" || true
+  fi
+  if [[ -n "${release_tmp}" && -d "${release_tmp}" ]]; then
+    rm -rf -- "${release_tmp}" || true
   fi
   if [[ "${need_restore}" -eq 1 ]]; then
     echo "動かす直前の状態に戻します。" >&2
@@ -214,7 +212,46 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM HUP
 
-# 4. ユニットファイルを配置して current を切り替え、検証・有効化・再起動を行う。
+# 現在の current のリンク先とユニットファイルを記録する。
+tmp_dir="$(mktemp -d)"
+if [[ -L "${CURRENT_LINK}" ]]; then
+  prev_current_present=1
+  prev_current_target="$(readlink -- "${CURRENT_LINK}")"
+fi
+
+if [[ -L "${DST_UNIT}" || -e "${DST_UNIT}" ]]; then
+  cp -a -- "${DST_UNIT}" "${tmp_dir}/prev-unit.service"
+  prev_unit_present=1
+fi
+
+# 1. OS ユーザー portfolio_api を確認・作成する。
+if passwd_entry="$(getent passwd "${API_USER}" 2>/dev/null)"; then
+  IFS=':' read -r _ _ user_uid _ _ _ user_shell <<< "${passwd_entry}"
+  if [[ "${user_shell}" != "/usr/sbin/nologin" ]] || ! [[ "${user_uid}" =~ ^[0-9]+$ ]] || (( user_uid >= 1000 )); then
+    echo "Error: 既存のユーザー ${API_USER} の設定が想定と異なります（UID=${user_uid}, shell=${user_shell}）。何も変えずに終了します。" >&2
+    exit 1
+  fi
+  if ! getent group "${API_USER}" >/dev/null 2>&1; then
+    echo "Error: 既存のユーザー ${API_USER} に対応するグループが見つかりません。何も変えずに終了します。" >&2
+    exit 1
+  fi
+else
+  adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin "${API_USER}"
+fi
+
+# 2. 実行ファイルをバージョンごとのディレクトリに配置する。
+install -d -m 0755 -o root -g root "${OPT_ROOT}" "${RELEASES_DIR}"
+if [[ ! -e "${release_dir}" ]]; then
+  # 一時ディレクトリで組み立ててから名前を変え、途中で止まっても中途半端な版が残らないようにする。
+  release_tmp="$(mktemp -d "${RELEASES_DIR}/.release.tmp.XXXXXX")"
+  chmod 0755 "${release_tmp}"
+  install -d -m 0755 -o root -g root "${release_tmp}/bin"
+  install -m 0755 -o root -g root -- "${SRC_BIN}" "${release_tmp}/bin/portfolio-api"
+  mv -T -- "${release_tmp}" "${release_dir}"
+  release_tmp=""
+fi
+
+# 3. ユニットファイルを配置して current を切り替え、検証・有効化・再起動を行う。
 echo "=== API ユニットとバージョンの反映 ==="
 need_restore=1
 install -m 0644 -o root -g root -- "${SRC_UNIT}" "${DST_UNIT}"
@@ -225,6 +262,7 @@ if ! systemd-analyze verify "${DST_UNIT}"; then
   exit 1
 fi
 
+need_restart_on_restore=1
 systemctl daemon-reload
 systemctl enable "${API_SERVICE}"
 restart_rc=0
@@ -234,23 +272,7 @@ if [[ "${restart_rc}" -ne 0 ]]; then
   exit 1
 fi
 
-# 5. active かつ /api/health が 200 を返すまで 0.5 秒おきに最大 10 秒待つ。
-wait_api_ready() {
-  local i code
-  for ((i = 0; i <= 20; i++)); do
-    if [[ "$(systemctl is-active "${API_SERVICE}" 2>/dev/null || true)" == "active" ]]; then
-      code="$(curl --unix-socket "${API_SOCKET}" -s -o /dev/null -w '%{http_code}' http://localhost/api/health 2>/dev/null || true)"
-      if [[ "${code}" == "200" ]]; then
-        return 0
-      fi
-    fi
-    if (( i < 20 )); then
-      sleep 0.5
-    fi
-  done
-  return 1
-}
-
+# 4. 起動を待つ。
 if ! wait_api_ready; then
   echo "Error: ${API_SERVICE} の起動または /api/health の確認がタイムアウトしました。" >&2
   exit 1
@@ -259,7 +281,7 @@ fi
 need_restore=0
 echo
 
-# 6. 反映結果を検証する（どれが失敗しても最後まで進む）。
+# 5. 反映結果を検証する（どれが失敗しても最後まで進む）。
 ok_count=0
 ng_count=0
 
@@ -275,7 +297,7 @@ report_ng() {
 
 echo "=== 反映結果の確認 ==="
 
-# 6-1. ユニットが active で enabled
+# 5-1. ユニットが active で enabled
 svc_active="$(systemctl is-active "${API_SERVICE}" 2>/dev/null || true)"
 svc_enabled="$(systemctl is-enabled "${API_SERVICE}" 2>/dev/null || true)"
 if [[ "${svc_active}" == "active" && "${svc_enabled}" == "enabled" ]]; then
@@ -284,7 +306,7 @@ else
   report_ng "${API_SERVICE}" "active=${svc_active:-不明}, enabled=${svc_enabled:-不明}"
 fi
 
-# 6-2. プロセスの実効ユーザーが portfolio_api
+# 5-2. プロセスの実効ユーザーが portfolio_api
 main_pid="$(systemctl show -p MainPID --value "${API_SERVICE}" 2>/dev/null || true)"
 if [[ "${main_pid}" =~ ^[1-9][0-9]*$ ]]; then
   ps_out="$(ps -p "${main_pid}" -o user:32= 2>/dev/null || true)"
@@ -298,7 +320,7 @@ else
   report_ng "実行ユーザー" "MainPID を取得できない (MainPID=${main_pid:-空})"
 fi
 
-# 6-3. /run/portfolio-api/api.sock がソケットでパーミッションが 666
+# 5-3. /run/portfolio-api/api.sock がソケットでパーミッションが 666
 if [[ -S "${API_SOCKET}" ]]; then
   sock_perm="$(stat -c '%a' -- "${API_SOCKET}" 2>/dev/null || true)"
   if [[ "${sock_perm}" == "666" ]]; then
@@ -310,7 +332,7 @@ else
   report_ng "Unix ソケット" "${API_SOCKET} がソケットとして存在しない"
 fi
 
-# 6-4. TCP/UDP の待ち受けに API プロセスが含まれない
+# 5-4. TCP/UDP の待ち受けに API プロセスが含まれない
 ss_tcp_rc=0
 ss_udp_rc=0
 ss_tcp="$(ss -ltnpH 2>/dev/null)" || ss_tcp_rc=$?
@@ -325,11 +347,11 @@ else
   report_ng "TCP/UDP 待ち受け" "pid=${main_pid} の TCP または UDP 待ち受けが見つかった"
 fi
 
-# 6-5. ソケット経由の GET /api/health が 200・{"status":"ok"}・Cache-Control: no-store
+# 5-5. ソケット経由の GET /api/health が 200・{"status":"ok"}・Cache-Control: no-store
 health_headers="${tmp_dir}/health.headers"
 health_body="${tmp_dir}/health.body"
 health_rc=0
-health_code="$(curl --unix-socket "${API_SOCKET}" -sS -D "${health_headers}" -o "${health_body}" -w '%{http_code}' http://localhost/api/health 2>/dev/null)" || health_rc=$?
+health_code="$(curl --connect-timeout 2 --max-time 5 --unix-socket "${API_SOCKET}" -sS -D "${health_headers}" -o "${health_body}" -w '%{http_code}' http://localhost/api/health 2>/dev/null)" || health_rc=$?
 if [[ "${health_rc}" -ne 0 ]]; then
   report_ng "GET /api/health" "curl の実行に失敗した (exit=${health_rc})"
 else
@@ -358,16 +380,16 @@ else
   fi
 fi
 
-# 6-6. ソケット経由の POST /api/health が 405
+# 5-6. ソケット経由の POST /api/health が 405
 post_rc=0
-post_code="$(curl --unix-socket "${API_SOCKET}" -sS -X POST -o /dev/null -w '%{http_code}' http://localhost/api/health 2>/dev/null)" || post_rc=$?
+post_code="$(curl --connect-timeout 2 --max-time 5 --unix-socket "${API_SOCKET}" -sS -X POST -o /dev/null -w '%{http_code}' http://localhost/api/health 2>/dev/null)" || post_rc=$?
 if [[ "${post_rc}" -eq 0 && "${post_code}" == "405" ]]; then
   report_ok "POST /api/health" "405"
 else
   report_ng "POST /api/health" "code=${post_code:-不明} (exit=${post_rc})"
 fi
 
-# 6-7. portfolio_api ユーザーで peer 認証により DB portfolio に接続できる
+# 5-7. portfolio_api ユーザーで peer 認証により DB portfolio に接続できる
 db_rc=0
 db_user="$(runuser -u "${API_USER}" -- psql -X -At -d portfolio -c 'SELECT current_user' 2>/dev/null)" || db_rc=$?
 if [[ "${db_rc}" -eq 0 && "${db_user}" == "${API_USER}" ]]; then
@@ -376,7 +398,7 @@ else
   report_ng "DB peer 認証" "current_user=${db_user:-不明} (exit=${db_rc})"
 fi
 
-# 6-8. 実行ファイルと親ディレクトリの所有者が root で、グループ・その他に書き込み権限がない
+# 5-8. 実行ファイルと親ディレクトリの所有者が root で、グループ・その他に書き込み権限がない
 resolved_current="$(readlink -f -- "${CURRENT_LINK}" 2>/dev/null || true)"
 resolved_bin="$(readlink -f -- "${CURRENT_LINK}/bin/portfolio-api" 2>/dev/null || true)"
 if [[ -z "${resolved_current}" || -z "${resolved_bin}" || "${resolved_bin}" != "${resolved_current}/bin/portfolio-api" ]]; then
@@ -402,7 +424,7 @@ else
 fi
 echo
 
-# 7. 参考情報を出力する（OK・NG には含めない）。
+# 6. 参考情報を出力する（OK・NG には含めない）。
 echo "=== 参考情報（OK/NG には含めない） ==="
 systemctl show "${API_SERVICE}" -p MemoryCurrent -p MemoryPeak || true
 sec_out="$(systemd-analyze security "${API_SERVICE}" 2>/dev/null || true)"
@@ -412,7 +434,7 @@ fi
 free -m || true
 echo
 
-# 8. OK と NG の数を出力し、NG があれば 1 で終了する。
+# 7. OK と NG の数を出力し、NG があれば 1 で終了する。
 echo "=== 確認結果 ==="
 printf 'OK: %d / NG: %d\n' "${ok_count}" "${ng_count}"
 if (( ng_count > 0 )); then

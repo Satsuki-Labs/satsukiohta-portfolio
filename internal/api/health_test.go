@@ -132,7 +132,7 @@ func TestHealth(t *testing.T) {
 		}
 	})
 
-	t.Run("成功と失敗のどちらの応答も、JSON でキャッシュさせない", func(t *testing.T) {
+	t.Run("成功と失敗のどちらの応答も、JSON で返しキャッシュさせない", func(t *testing.T) {
 		badDB, _ := openUnreachableDB(t)
 		cases := []struct {
 			name       string

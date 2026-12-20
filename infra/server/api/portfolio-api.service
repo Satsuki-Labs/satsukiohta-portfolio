@@ -12,7 +12,7 @@ StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
-# 実行ファイルの起動完了をもってサービス起動とみなす。
+# execve() の成功をもってサービス起動とみなす（ソケットの待ち受けの完了は待たない）。
 Type=exec
 # 専用の非特権 OS ユーザーで稼働させる。
 User=portfolio_api
@@ -38,7 +38,7 @@ MemoryHigh=48M
 MemoryMax=64M
 # execve 等による新たな特権の獲得を禁止する。
 NoNewPrivileges=yes
-# ファイルシステム全体を読み取り専用でマウントする（書き込み先は RuntimeDirectory のみ）。
+# ファイルシステム全体を読み取り専用でマウントする（書き込み先は RuntimeDirectory と、PrivateTmp による専用の /tmp・/var/tmp のみ）。
 ProtectSystem=strict
 # /home・/root・/run/user へのアクセスを遮断する。
 ProtectHome=yes

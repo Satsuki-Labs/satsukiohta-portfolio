@@ -5,7 +5,7 @@
 - TCP では待ち受けず、Unix ドメインソケット（`/run/portfolio-api/api.sock`）のみで待ち受けます。
 - 専用のシステムユーザー（`portfolio_api`）と `PrivateNetwork=yes` を含む systemd サンドボックスの下で動かします。
 - PostgreSQL には Unix ドメインソケットと peer 認証で接続し、パスワードやトークンなどのシークレットを使いません。
-- `apply-api.sh` は、最初に `hostname -s` が `portfolio-web` であることと root であることを確認し、前提を満たさない場合は何も変更せずに終了します。ユニットの検証や起動確認に失敗した場合、または途中で中断された場合は、動かす直前の状態へ自動で戻します。
+- `apply-api.sh` は、最初に `hostname -s` が `portfolio-web` であることと root であることを確認し、前提を満たさない場合は何も変更せずに終了します。ユニットの検証や起動確認に失敗した場合、または途中で中断された場合は、ユニットファイルと `current` のリンク先を動かす直前の状態へ自動で戻します（作成した OS ユーザーと `/opt/portfolio/releases/` の下のディレクトリは残します）。
 
 ## ファイル一覧
 
@@ -32,7 +32,7 @@ API のソースコードはリポジトリの `cmd/api/` と `internal/api/` �
 | `200` | API | `{"status":"ok"}` | API と DB がともに正常 |
 | `503` | API | `{"status":"unavailable","failed":["database"]}` | DB に接続できない |
 | `429` | Nginx | `{"status":"rate_limited"}` | レート制限を超過（`Retry-After: 1` を付与） |
-| `502` | Nginx | `{"status":"unavailable","failed":["api"]}` | API の停止などで上流ソケットに接続できない |
+| `502` | Nginx | `{"status":"unavailable","failed":["api"]}` | API の停止などで API のソケットに接続できない |
 | `504` | Nginx | `{"status":"unavailable","failed":["api"]}` | API からの応答がタイムアウトした |
 
 ## 実行手順

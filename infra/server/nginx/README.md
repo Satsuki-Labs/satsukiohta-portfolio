@@ -144,8 +144,8 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 ## `/api/` のプロキシとレート制限
 
 - `/api/` へのリクエストは、`upstream portfolio_api` 経由で API の Unix ドメインソケット（`/run/portfolio-api/api.sock`、`keepalive 4`）へプロキシします。
-- `location /api/` には `add_header` を書かず、セキュリティヘッダーは `server` 階層から継承し、`Cache-Control` は API 側の応答ヘッダーを使います。
-- レート制限は `10r/s`、`burst=20`（`nodelay`）で設定しています。キー（`$limit_key`）には IPv6 を先頭 64 ビット（先頭 4 グループ）にまとめた値を使い、IPv4 などは `$remote_addr` をそのまま使います。
+- `location /api/` には `add_header` を書かず、セキュリティヘッダーは `server` ブロックから継承し、`Cache-Control` は API 側の応答ヘッダーを使います。
+- レート制限は `10r/s`、`burst=20`（`nodelay`）で設定しています。キー（`$limit_key`）には IPv6 を先頭 64 ビット（先頭 4 グループ）にまとめた値を使い、IPv4 と、`::ffff:` で始まる IPv4 射影アドレスは `$remote_addr` をそのまま使います。
 
 | `$remote_addr` | キー |
 |---|---|
@@ -166,7 +166,7 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 |---|---|---|---|
 | `429` | `Retry-After: 1` | `{"status":"rate_limited"}` | レート制限を超過 |
 | `502` | なし | `{"status":"unavailable","failed":["api"]}` | 上流の API に接続できない |
-| `504` | なし | `{"status":"unavailable","failed":["api"]}` | 上流の API からタイムアウト |
+| `504` | なし | `{"status":"unavailable","failed":["api"]}` | API からの応答がタイムアウト |
 
 ## まだ入っていないもの
 
