@@ -1,0 +1,95 @@
+name: Go CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '17 21 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting, vet, and build
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt が必要なファイルがあります:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          go vet ./...
+          go build ./...
+
+      - name: Start PostgreSQL 16 with the production config
+        run: |
+          # ランナーには PostgreSQL 16 が入っていて、サービスは無効になっている。入っていないときだけ入れる。
+          if [ "$(dpkg-query -W -f='${Status}' postgresql-16 2>/dev/null || true)" != "install ok installed" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-16
+          fi
+          # 本番と同じ設定ファイルを、本番と同じ場所と権限で置く。
+          src="${GITHUB_WORKSPACE}/infra/server/postgres"
+          sudo install -m 0644 -o postgres -g postgres "${src}/portfolio.conf" /etc/postgresql/16/main/conf.d/portfolio.conf
+          sudo install -m 0640 -o postgres -g postgres "${src}/pg_hba.conf" /etc/postgresql/16/main/pg_hba.conf
+          sudo install -m 0640 -o postgres -g postgres "${src}/pg_ident.conf" /etc/postgresql/16/main/pg_ident.conf
+          sudo systemctl restart postgresql@16-main.service
+          cd /
+          for _ in $(seq 1 30); do
+            if sudo -u postgres psql -X -At -d postgres -c 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          # 設定ファイルの読み込みにエラーがないことを確かめる。
+          errors="$(sudo -u postgres psql -X -At -d postgres -c "SELECT (SELECT count(*) FROM pg_file_settings WHERE error IS NOT NULL) + (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL) + (SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL)")"
+          if [ "${errors}" != "0" ]; then
+            echo "PostgreSQL の設定ファイルにエラーがあります: ${errors} 件" >&2
+            exit 1
+          fi
+
+      - name: Apply roles and migrations, and run DB tests
+        run: |
+          # migrate.sh は先頭でホスト名を確かめるため、ランナーのホスト名を合わせる。
+          sudo hostnamectl set-hostname portfolio-web
+          # リポジトリのスクリプトは実行権限なしで管理しているため、bash で呼ぶ。
+          sudo bash db/migrate.sh
+          sudo bash db/tests/test-deploys.sh
+
+      - name: Create portfolio_api user
+        run: |
+          sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_api
+
+      - name: Run API integration tests
+        run: |
+          go test -c -o /tmp/api.test ./internal/api/
+          cd /tmp
+          sudo -u portfolio_api env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/api.test -test.v
+
+  govulncheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          # 既定の stable ではなく、go.mod の版で検査する。
+          go-version-input: ''
+          go-version-file: go.mod
+          repo-checkout: false

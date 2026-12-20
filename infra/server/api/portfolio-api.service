@@ -1,0 +1,96 @@
+# 本番 VM（portfolio-web）の Portfolio API 用 systemd ユニット。
+# 配置先: /etc/systemd/system/portfolio-api.service
+
+[Unit]
+# ユニットの説明を設定する。
+Description=Portfolio API
+# ネットワークと PostgreSQL の起動後に開始する（DB 停止時も 503 を返し続けるため Requires= は書かない）。
+After=network.target postgresql@16-main.service
+# 再起動回数を数える時間窓を 60 秒にする。
+StartLimitIntervalSec=60
+# 60 秒以内の起動失敗を 5 回までに制限し、無限の再起動ループを防ぐ。
+StartLimitBurst=5
+
+[Service]
+# execve() の成功をもってサービス起動とみなす（ソケットの待ち受けの完了は待たない）。
+Type=exec
+# 専用の非特権 OS ユーザーで稼働させる。
+User=portfolio_api
+# 専用の非特権 OS グループで稼働させる。
+Group=portfolio_api
+# バージョン切り替え用のシンボリックリンク経由で実行ファイルを起動する。
+ExecStart=/opt/portfolio/current/bin/portfolio-api
+# 異常終了したときだけ自動で再起動する。
+Restart=on-failure
+# 再起動までの待ち時間を 2 秒にする。
+RestartSec=2
+# SIGTERM 後のグレースフルシャットダウン（10 秒）に余裕を持たせて 15 秒で強制終了する。
+TimeoutStopSec=15
+# ソケット配置用の /run/portfolio-api ディレクトリを systemd に作成・管理させる。
+RuntimeDirectory=portfolio-api
+# Nginx（www-data）がディレクトリをたどれるようパーミッションを 0755 にする。
+RuntimeDirectoryMode=0755
+# Go ランタイムのソフトメモリ上限。検証用 VM での計測（負荷時のピークが約 8MiB）から決めた。
+Environment=GOMEMLIMIT=32MiB
+# これを超えると、カーネルがメモリの回収を強める。
+MemoryHigh=48M
+# これを超えると、このサービスだけが OOM で止まる。ほかのプロセスに波及させない。
+MemoryMax=64M
+# execve 等による新たな特権の獲得を禁止する。
+NoNewPrivileges=yes
+# ファイルシステム全体を読み取り専用でマウントする（書き込み先は RuntimeDirectory と、PrivateTmp による専用の /tmp・/var/tmp のみ）。
+ProtectSystem=strict
+# /home・/root・/run/user へのアクセスを遮断する。
+ProtectHome=yes
+# サービス専用の独立した /tmp と /var/tmp を割り当てる。
+PrivateTmp=yes
+# 物理デバイス（/dev）へのアクセスを遮断し、最小限の擬似デバイスのみ見せる。
+PrivateDevices=yes
+# 独立したネットワーク名前空間に隔離し、TCP/UDP の通信を遮断する（Unix ドメインソケットは利用可能）。
+PrivateNetwork=yes
+# すべての IP アドレスとの通信を拒否する。
+IPAddressDeny=any
+# 許可するソケットのアドレスファミリを Unix ドメインソケット（AF_UNIX）のみに限定する。
+RestrictAddressFamilies=AF_UNIX
+# 許可する Linux ケーパビリティをすべて空にする。
+CapabilityBoundingSet=
+# 子プロセスへ引き継ぐアンビエントケーパビリティをすべて空にする。
+AmbientCapabilities=
+# /proc/sys などのカーネルパラメータを書き込み禁止にする。
+ProtectKernelTunables=yes
+# カーネルモジュールの読み込み・削除を禁止する。
+ProtectKernelModules=yes
+# カーネルログ（dmesg 等）の読み取りを禁止する。
+ProtectKernelLogs=yes
+# cgroup ファイルシステムを読み取り専用にする。
+ProtectControlGroups=yes
+# システムクロックの変更を禁止する。
+ProtectClock=yes
+# ホスト名の変更を禁止する。
+ProtectHostname=yes
+# 他ユーザーのプロセス情報を /proc から隠す。
+ProtectProc=invisible
+# /proc で参照できる範囲を自身のプロセス ID 関連のみに絞る。
+ProcSubset=pid
+# 新しい名前空間（mount・net・user 等）の作成を禁止する。
+RestrictNamespaces=yes
+# リアルタイムスケジューリングの使用を禁止する。
+RestrictRealtime=yes
+# SUID/SGID ビットの付与を禁止する。
+RestrictSUIDSGID=yes
+# personality システムコールによる実行ドメイン変更を禁止する。
+LockPersonality=yes
+# 書き込み可能かつ実行可能なメモリ領域の作成を禁止する。
+MemoryDenyWriteExecute=yes
+# システムコールを一般的なシステムサービス用の一覧（@system-service）に限定する。
+SystemCallFilter=@system-service
+# 特権操作系のシステムコールを拒否する（Go の RLIMIT_NOFILE 調整のため @resources は除外しない）。
+SystemCallFilter=~@privileged
+# 実行可能なシステムコール ABI をホストのネイティブアーキテクチャのみに限定する。
+SystemCallArchitectures=native
+# 作成するファイルの既定権限を 0077 に絞る（ソケットの 0666 は API 自身が chmod で設定する）。
+UMask=0077
+
+[Install]
+# マルチユーザー起動時に自動で立ち上がるようにする。
+WantedBy=multi-user.target
