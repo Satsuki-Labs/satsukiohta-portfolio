@@ -38,7 +38,7 @@ internal/api/        # API のハンドラー・ミドルウェア・結合テ�
 scripts/             # 秘密情報や IP アドレスの混入チェック（pre-commit と CI）
 ```
 
-手順は `terraform/` と `server/` 配下の README にあります。
+手順は `terraform/`、`release/`、`server/` 配下の README にあります。
 
 ## セットアップ
 

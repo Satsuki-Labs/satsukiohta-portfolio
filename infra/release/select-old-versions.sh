@@ -7,7 +7,7 @@ set -euo pipefail
 export LC_ALL=C
 
 if (( $# != 2 )); then
-  echo "残す数と latest の SHA の 2 つを指定してください。" >&2
+  echo "保持するバージョン数と latest の SHA の 2 つを指定してください。" >&2
   exit 1
 fi
 
@@ -15,12 +15,12 @@ keep_count=$1
 latest_sha=$2
 
 if [[ ! $keep_count =~ ^[1-9][0-9]*$ ]]; then
-  echo "残す数は 1 以上の整数で指定してください。" >&2
+  echo "保持するバージョン数は 1 以上の整数で指定してください。" >&2
   exit 1
 fi
 
 if [[ ! $latest_sha =~ ^[0-9a-f]{40}$ ]]; then
-  echo "latest の SHA は 40 文字の小文字の 16 進数で指定してください。" >&2
+  echo "latest の SHA は 40 文字の 16 進数（小文字）で指定してください。" >&2
   exit 1
 fi
 

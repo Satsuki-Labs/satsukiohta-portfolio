@@ -9,7 +9,7 @@ export LC_ALL=C
 PROGRAMS=(api)
 
 if (( $# != 1 )) || [[ -z $1 ]]; then
-  echo "出力先ディレクトリを1つ指定してください。" >&2
+  echo "出力先ディレクトリを 1 つ指定してください。" >&2
   exit 1
 fi
 
@@ -35,7 +35,7 @@ fi
 
 source_date_epoch=$(git log -1 --format=%ct)
 if [[ ! $source_date_epoch =~ ^[0-9]+$ ]]; then
-  echo "commit の時刻を取得できませんでした。" >&2
+  echo "commit のタイムスタンプを取得できませんでした。" >&2
   exit 1
 fi
 

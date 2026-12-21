@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# アーカイブと Sigstore bundle を R2 にアップロードし、読み戻して署名を検証してから latest を更新する。
+# アーカイブと Sigstore bundle を R2 にアップロードし、再ダウンロードして署名を検証してから latest を更新する。
 set -euo pipefail
 export LC_ALL=C
 
@@ -31,17 +31,17 @@ if (( ${#missing_vars[@]} > 0 )); then
 fi
 
 if [[ ! $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]; then
-  echo "GITHUB_SHA は 40 文字の小文字の 16 進数である必要があります。" >&2
+  echo "GITHUB_SHA は 40 文字の 16 進数（小文字）である必要があります。" >&2
   exit 1
 fi
 
 if [[ ! -f $archive_file ]]; then
-  echo "アーカイブのファイルが存在しません: ${archive_file}" >&2
+  echo "アーカイブファイルが存在しません: ${archive_file}" >&2
   exit 1
 fi
 
 if [[ ! -f $bundle_file ]]; then
-  echo "bundle のファイルが存在しません: ${bundle_file}" >&2
+  echo "bundle ファイルが存在しません: ${bundle_file}" >&2
   exit 1
 fi
 
@@ -53,8 +53,8 @@ if [[ $archive_basename != "$expected_archive_name" ]]; then
 fi
 
 export AWS_DEFAULT_REGION=auto
-# R2 の資料は、AWS CLI 2.23.0 以降が既定で付けるチェックサム（x-amz-checksum-*）に対応しているかを書いていない。
-# 中身の一致は読み戻しの cmp と署名の検証で確かめるので、チェックサムは API が求めるときだけにする。
+# R2 のドキュメントに、AWS CLI 2.23.0 以降が既定で付与するチェックサム（x-amz-checksum-*）への対応が明記されていない。
+# 整合性は再ダウンロード後の cmp と署名検証で確認するため、チェックサムは API が要求する場合のみ付与する。
 export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
 export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
 endpoint_url="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
@@ -90,7 +90,7 @@ trap cleanup EXIT
 tmp_dir=$(mktemp -d)
 
 # 1. main の先頭を確かめる。
-check_main_head_or_skip "main が先に進んでいるので、このバージョンは置かない"
+check_main_head_or_skip "main が先に進んでいるため、このバージョンのアップロードをスキップします"
 
 # 2. アーカイブと bundle をアップロードする。
 archive_key="versions/portfolio-${GITHUB_SHA}.tar.gz"
@@ -108,7 +108,7 @@ aws_r2 put-object \
   --body "$bundle_file" \
   --content-type application/json >/dev/null
 
-# 3. 置いた 2 つを新しい一時ディレクトリに読み戻し、一致と SHA-256 を確かめる。
+# 3. アップロードした 2 ファイルを新しい一時ディレクトリに再ダウンロードし、一致と SHA-256 を確認する。
 verify_dir="${tmp_dir}/verify"
 mkdir -p -- "$verify_dir"
 downloaded_archive="${verify_dir}/portfolio-${GITHUB_SHA}.tar.gz"
@@ -125,7 +125,7 @@ aws_r2 get-object \
   "$downloaded_bundle" >/dev/null
 
 if ! cmp -s -- "$archive_file" "$downloaded_archive"; then
-  echo "読み戻したアーカイブが手元のファイルと一致しません。" >&2
+  echo "再ダウンロードしたアーカイブがアップロード元のファイルと一致しません。" >&2
   exit 1
 fi
 
@@ -134,11 +134,11 @@ local_sha256=${local_sha256%% *}
 downloaded_sha256=$(sha256sum -- "$downloaded_archive")
 downloaded_sha256=${downloaded_sha256%% *}
 if [[ $local_sha256 != "$downloaded_sha256" ]]; then
-  echo "読み戻したアーカイブの SHA-256 が一致しません。" >&2
+  echo "再ダウンロードしたアーカイブの SHA-256 が一致しません。" >&2
   exit 1
 fi
 
-# 4. 読み戻したアーカイブと bundle の署名を検証する。
+# 4. 再ダウンロードしたアーカイブと bundle の署名を検証する。
 gh attestation verify "$downloaded_archive" \
   --bundle "$downloaded_bundle" \
   --repo "$GITHUB_REPOSITORY" \
@@ -148,9 +148,9 @@ gh attestation verify "$downloaded_archive" \
   --deny-self-hosted-runners
 
 # 5. アップロードと検証の間に main が進んでいないかをもう一度確かめる。
-check_main_head_or_skip "main が先に進んでいるので、latest を書き換えない"
+check_main_head_or_skip "main が先に進んでいるため、latest の更新をスキップします"
 
-# 6. latest を更新し、読み戻してバイト単位で一致することを確かめる。
+# 6. latest を更新し、再ダウンロードしてバイト単位で一致することを確認する。
 latest_local="${tmp_dir}/latest.local"
 latest_downloaded="${tmp_dir}/latest.downloaded"
 printf '%s\n' "$GITHUB_SHA" > "$latest_local"
@@ -167,11 +167,11 @@ aws_r2 get-object \
   "$latest_downloaded" >/dev/null
 
 if ! cmp -s -- "$latest_local" "$latest_downloaded"; then
-  echo "読み戻した latest が書き込んだ内容と一致しません。" >&2
+  echo "再ダウンロードした latest が書き込んだ内容と一致しません。" >&2
   exit 1
 fi
 
-# 7. 古いバージョンを片付ける。
+# 7. 古いバージョンを削除する。
 list_file="${tmp_dir}/versions-list.txt"
 delete_file="${tmp_dir}/delete-list.txt"
 
@@ -203,5 +203,5 @@ printf '  %s\n' "$archive_key"
 printf '  %s\n' "$bundle_key"
 printf '  latest\n'
 printf 'アーカイブの SHA-256: %s\n' "$local_sha256"
-printf 'アーカイブの大きさ: %s bytes\n' "$archive_size"
+printf 'アーカイブのサイズ: %s bytes\n' "$archive_size"
 printf '削除したオブジェクトの数: %d\n' "$deleted_count"

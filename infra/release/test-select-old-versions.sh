@@ -18,7 +18,7 @@ scratch=$(mktemp -d)
 cases=0
 failures=0
 
-# 40 文字の小文字の 16 進数 SHA を作る。
+# 40 文字の 16 進数（小文字）の SHA を作る。
 make_sha() {
   local tag=$1
   printf '%s' "${tag}0000000000000000000000000000000000000000" | cut -c1-40
@@ -95,7 +95,7 @@ assert_failure() {
 
 # 1. 6 バージョンあるとき、いちばん古い 1 バージョンの 2 つのファイルだけを消す
 # 新しさは .tar.gz の LastModified で決まることを確かめるため、SHA の順、行の順、時刻の順をそろえない。
-# いちばん古い sha4 は、.sigstore.json だけを後から置き直した（どの .tar.gz より新しい）形にする。
+# いちばん古い sha4 は、.sigstore.json だけを後から再アップロードした（どの .tar.gz より新しい）状態にする。
 # .tar.gz の新しい順：sha3、sha5、sha2、sha6、sha1、sha4
 input_6=$(
   printf '2026-12-02T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha1"
@@ -155,7 +155,7 @@ assert_success \
   "5 バージョン以下なら、何も消さない" \
   5 "$sha5" "$input_5" ""
 
-# 4. 形に合わない名前と latest は消さない
+# 4. 命名規則に合わない名前と latest は消さない
 sha_upper='ABCDEF0123456789abcdef0123456789abcdef01'
 sha_39='0123456789abcdef0123456789abcdef0123456'
 sha_41='0123456789abcdef0123456789abcdef012345678'
@@ -171,7 +171,7 @@ input_invalid_names=$(
   printf '2026-11-01T00:00:00.000Z\tother/portfolio-%s.tar.gz\n' "$sha1"
 )
 assert_success \
-  "形に合わない名前と latest は消さない" \
+  "命名規則に合わない名前と latest は消さない" \
   5 "$sha3" "$input_invalid_names" "$expected_1"
 
 # 5. オブジェクトがないとき（空、または None）は、何も消さずに成功する
@@ -182,30 +182,30 @@ assert_success \
   "オブジェクトがないとき（None）は、何も消さずに成功する" \
   5 "$sha1" $'None\n' ""
 
-# 6. 残す数や latest の SHA がおかしいときは、何も出さずに失敗する
-assert_failure "残す数が 0 のときは何も出さずに失敗する" "$input_6" 0 "$sha6"
-assert_failure "残す数が負数のときは何も出さずに失敗する" "$input_6" -1 "$sha6"
-assert_failure "残す数が整数でないときは何も出さずに失敗する" "$input_6" abc "$sha6"
+# 6. 保持するバージョン数や latest の SHA が不正なときは、何も出力せずに失敗する
+assert_failure "保持するバージョン数が 0 のときは何も出さずに失敗する" "$input_6" 0 "$sha6"
+assert_failure "保持するバージョン数が負数のときは何も出さずに失敗する" "$input_6" -1 "$sha6"
+assert_failure "保持するバージョン数が整数でないときは何も出さずに失敗する" "$input_6" abc "$sha6"
 assert_failure "latest の SHA に大文字が含まれるときは何も出さずに失敗する" "$input_6" 5 "$sha_upper"
 assert_failure "latest の SHA が 39 文字のときは何も出さずに失敗する" "$input_6" 5 "$sha_39"
 assert_failure "latest の SHA が 41 文字のときは何も出さずに失敗する" "$input_6" 5 "$sha_41"
 assert_failure "引数が足りないときは何も出さずに失敗する" "$input_6" 5
 
-# 7. バージョンが残す数を超えるとき、.tar.gz がない .sigstore.json は、いちばん古い扱いで消す。ただし latest の SHA なら残す
+# 7. バージョン数が保持する数を超えるとき、.tar.gz がない .sigstore.json は、いちばん古い扱いで消す。ただし latest の SHA なら残す
 input_orphan_sig=$(
   printf '%s\n' "$input_5"
   # タイムスタンプが新しくても .tar.gz がないのでいちばん古い扱いになる。
   printf '2026-12-31T23:59:59.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha6"
 )
 assert_success \
-  "バージョンが残す数を超えるとき、.tar.gz がない .sigstore.json は、いちばん古い扱いで消す" \
+  "バージョン数が保持する数を超えるとき、.tar.gz がない .sigstore.json は、いちばん古い扱いで消す" \
   5 "$sha5" "$input_orphan_sig" "$(printf 'versions/portfolio-%s.sigstore.json\n' "$sha6")"
 
 assert_success \
-  "バージョンが残す数を超えるとき、.tar.gz がない .sigstore.json でも latest の SHA なら残す" \
+  "バージョン数が保持する数を超えるとき、.tar.gz がない .sigstore.json でも latest の SHA なら残す" \
   5 "$sha6" "$input_orphan_sig" ""
 
-# 8. 片方のファイルしかないバージョンを消すときは、あるほうの名前だけを出す
+# 8. 片方のファイルしかないバージョンを消すときは、存在するファイル名だけを出力する
 input_partial=$(
   printf '2026-12-01T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha1"
   printf '2026-12-02T00:00:00.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha2"
@@ -225,7 +225,7 @@ expected_8=$(
   printf 'versions/portfolio-%s.sigstore.json\n' "$sha2"
 )
 assert_success \
-  "片方のファイルしかないバージョンを消すときは、あるほうの名前だけを出す" \
+  "片方のファイルしかないバージョンを消すときは、存在するファイル名だけを出力する" \
   5 "$sha7" "$input_partial" "$expected_8"
 
 printf '\n%d cases, %d failures\n' "$cases" "$failures"

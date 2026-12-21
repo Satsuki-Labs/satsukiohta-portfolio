@@ -105,7 +105,7 @@ tar -xzf "$archive1" -C "$extract_dir"
 printf '%s\n' "$head_sha" > "${scratch}/expected_version"
 
 if [[ $entries != "$expected_entries" ]]; then
-  record_fail "$label2" "アーカイブの一覧が期待値と一致しない"
+  record_fail "$label2" "アーカイブのエントリ一覧が期待値と一致しない"
   printf '%s\n' "$entries" >&2
 elif (( perm_ok == 0 )); then
   record_fail "$label2" "アーカイブ内のパーミッションが期待値と一致しない"
@@ -116,9 +116,9 @@ else
   record_pass "$label2"
 fi
 
-# 3. bin/api は Linux の amd64 の実行ファイル
+# 3. bin/api は Linux amd64 の実行ファイル
 cases=$((cases + 1))
-label3="bin/api は Linux の amd64 の実行ファイル"
+label3="bin/api は Linux amd64 の実行ファイル"
 api_bin="${extract_dir}/bin/api"
 
 elf_head_raw=$(od -An -tx1 -N 6 -- "$api_bin")
