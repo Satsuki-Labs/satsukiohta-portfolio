@@ -139,11 +139,6 @@ sudo systemctl daemon-reload
 - Healthchecks.io の 2 つの監視が鳴らないよう、画面で **Pause** にします。
 - Worker を消す場合は、`infra/terraform/prod/workers.tf` を削除して `terraform apply` を実行します。
 
-## 補足：再デプロイ時に Secret が維持されることの確認
+## 補足：再デプロイ時に secret が維持されることの確認
 
-- 2026-12-15 に Cloudflare プロバイダー 5.29.0 で、`keep_bindings = ["secret_text"]` により再デプロイ後も Secret が維持されることを確認済みです。
-- プロバイダーのバージョンアップ等で再確認する場合は、次の順に行います。
-  1. `infra/workers/slack-relay/worker.js` のコメントを 1 文字変更して `terraform apply` を実行します。
-  2. 手順 3 の認証キーなしの POST が `401` を返すことを確認します。`500` が返った場合は Secret が消失しているため、管理画面から再登録し、`keep_bindings` の挙動を確認するまで以降の `terraform apply` を止めます。
-  3. 変更を戻して、再度 `terraform apply` を実行します。
-  4. `terraform plan` が `No changes.` になることを確認します。差分が残っている場合は、変更したコードが本番に残っています。
+- 確認した結果と、プロバイダーのバージョンアップ等で再確認する手順は、[`infra/workers/README.md`](../../workers/README.md) の「デプロイ構成とトークン権限」と「再デプロイで secret が残るかの再確認」にあります。
