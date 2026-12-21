@@ -94,45 +94,49 @@ assert_failure() {
 }
 
 # 1. 6 バージョンあるとき、いちばん古い 1 バージョンの 2 つのファイルだけを消す
+# 新しさは .tar.gz の LastModified で決まることを確かめるため、SHA の順、行の順、時刻の順をそろえない。
+# いちばん古い sha4 は、.sigstore.json だけを後から置き直した（どの .tar.gz より新しい）形にする。
+# .tar.gz の新しい順：sha3、sha5、sha2、sha6、sha1、sha4
 input_6=$(
-  printf '2026-12-01T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha1"
-  printf '2026-12-01T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha1"
-  printf '2026-12-02T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha2"
-  printf '2026-12-02T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha2"
-  printf '2026-12-03T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha3"
-  printf '2026-12-03T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha3"
-  printf '2026-12-04T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha4"
-  printf '2026-12-04T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha4"
+  printf '2026-12-02T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha1"
+  printf '2026-12-02T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha1"
+  printf '2026-12-04T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha2"
+  printf '2026-12-04T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha2"
+  printf '2026-12-06T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha3"
+  printf '2026-12-06T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha3"
+  printf '2026-12-01T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha4"
+  printf '2026-12-31T00:00:00.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha4"
   printf '2026-12-05T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha5"
   printf '2026-12-05T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha5"
-  printf '2026-12-06T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha6"
-  printf '2026-12-06T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha6"
+  printf '2026-12-03T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha6"
+  printf '2026-12-03T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha6"
 )
 expected_1=$(
-  printf 'versions/portfolio-%s.tar.gz\n' "$sha1"
-  printf 'versions/portfolio-%s.sigstore.json\n' "$sha1"
+  printf 'versions/portfolio-%s.tar.gz\n' "$sha4"
+  printf 'versions/portfolio-%s.sigstore.json\n' "$sha4"
 )
 assert_success \
   "6 バージョンあるとき、いちばん古い 1 バージョンの 2 つのファイルだけを消す" \
-  5 "$sha6" "$input_6" "$expected_1"
+  5 "$sha3" "$input_6" "$expected_1"
 
 # 2. latest が指すバージョンは、古くても消さない
 assert_success \
   "latest が指すバージョンは、古くても消さない（6 バージョン中いちばん古い場合）" \
-  5 "$sha1" "$input_6" ""
+  5 "$sha4" "$input_6" ""
 
+# .tar.gz の新しい順：sha7、sha3、sha5、sha2、sha6、sha1、sha4
 input_7=$(
   printf '%s\n' "$input_6"
   printf '2026-12-07T00:00:00.000Z\tversions/portfolio-%s.tar.gz\n' "$sha7"
   printf '2026-12-07T00:00:01.000Z\tversions/portfolio-%s.sigstore.json\n' "$sha7"
 )
 expected_2=$(
-  printf 'versions/portfolio-%s.tar.gz\n' "$sha2"
-  printf 'versions/portfolio-%s.sigstore.json\n' "$sha2"
+  printf 'versions/portfolio-%s.tar.gz\n' "$sha1"
+  printf 'versions/portfolio-%s.sigstore.json\n' "$sha1"
 )
 assert_success \
   "latest が指すバージョンは、古くても消さない（7 バージョン中いちばん古い場合）" \
-  5 "$sha1" "$input_7" "$expected_2"
+  5 "$sha4" "$input_7" "$expected_2"
 
 # 3. 5 バージョン以下なら、何も消さない
 input_5=$(
@@ -168,7 +172,7 @@ input_invalid_names=$(
 )
 assert_success \
   "形に合わない名前と latest は消さない" \
-  5 "$sha6" "$input_invalid_names" "$expected_1"
+  5 "$sha3" "$input_invalid_names" "$expected_1"
 
 # 5. オブジェクトがないとき（空、または None）は、何も消さずに成功する
 assert_success \
