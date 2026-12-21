@@ -33,7 +33,7 @@ R2 のアクセスキーと Cloudflare の API トークンは、ファイルに
 - `AWS_SECRET_ACCESS_KEY`（R2 のシークレットアクセスキー）
 - `CLOUDFLARE_API_TOKEN`（Cloudflare の API トークン。次の 2 つのポリシーが必要）
   - 対象の Zone に対して：「DNS」の Edit、「Zone Settings」の Edit、「SSL and Certificates」の Edit、「Cache Rules」の Edit 権限
-  - 対象の Account に対して：「Workers Scripts」の Edit 権限（Worker のデプロイに必要）
+  - 対象の Account に対して：「Workers Scripts」の Edit 権限（Worker のデプロイに必要）、「Workers R2 Storage」の Edit 権限（R2 のバケットの作成に必要）
     - Account スコープの権限は Zone のポリシーと混在できないため、トークン編集画面の「Add new policy」から別のポリシーとして追加し、対象のアカウントを Include に指定します（2026-12 時点）。
     - この権限がない場合、初回作成時は `plan` が通るものの、`apply` で `cloudflare_workers_script` の作成が `403 Forbidden`（code 10000、Authentication error）で失敗します。
 
@@ -122,4 +122,5 @@ terraform apply "-replace=google_compute_instance.web"
   - `cloudflare_dns_record.check_aaaa`：公開前の疎通確認用サブドメイン `check.satsukiohta.dev` の AAAA レコード（本番の固定 IPv6 を指す。サイト公開時に削除する）。
   - `cloudflare_authenticated_origin_pulls_settings.zone`：Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする設定（証明書と秘密鍵は state に入れないため、管理画面から手動でアップロードする）。
   - `cloudflare_ruleset.cache`：Cloudflare のキャッシュの決まり（全体で本番の `Cache-Control` に従わせてクエリ文字列を無視し、`/api/health`・`/api/visit`・`/api/rollups/` はキャッシュしない）。
+- `r2.tf` には、配布用の R2 バケット `portfolio-dist`（`cloudflare_r2_bucket.dist`）があります。GitHub Actions が署名付きのアーカイブを置き、本番 VM が R2 中継用 Worker を通して読むためのバケットです。`latest` を上書きするため、バケットロックは付けていません。
 - CPU の割り当て（`google_cloud_quotas_quota_preference.cpus_all_regions`）は、Cloud Quotas API が `QuotaPreference` の削除に対応していないため、`terraform destroy` しても state から外れるだけで割り当ては自動では元に戻りません。割り当てを上げるとき（元に戻すとき）は、Cloud Quotas API が連絡先のメールアドレス（`contactEmail`）を必須とするため、公開リポジトリにメールアドレスを書かないよう、Terraform ではなく Google Cloud の画面から申請します。
