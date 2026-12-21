@@ -35,7 +35,7 @@ R2 のアクセスキーと Cloudflare の API トークンは、ファイルに
   - 対象の Zone に対して：「DNS」の Edit、「Zone Settings」の Edit、「SSL and Certificates」の Edit、「Cache Rules」の Edit 権限
   - 対象の Account に対して：「Workers Scripts」の Edit 権限（Worker のデプロイに必要）、「Workers R2 Storage」の Edit 権限（R2 のバケットの作成に必要）
     - Account スコープの権限は Zone のポリシーと混在できないため、トークン編集画面の「Add new policy」から別のポリシーとして追加し、対象のアカウントを Include に指定します（2026-12 時点）。
-    - この権限がない場合、初回作成時は `plan` が通るものの、`apply` で `cloudflare_workers_script` の作成が `403 Forbidden`（code 10000、Authentication error）で失敗します。
+    - 「Workers Scripts」の権限がない場合、初回作成時は `plan` が通るものの、`apply` で `cloudflare_workers_script` の作成が `403 Forbidden`（code 10000、Authentication error）で失敗します。
 
 PowerShell での設定例（値を命令に直接書くと履歴に残るため、貼り付けて入れる形にする）：
 
