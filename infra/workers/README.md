@@ -55,14 +55,14 @@ curl.exe -s -o NUL -w '%{http_code}\n' -X POST -A portfolio-check 'https://portf
   - `observability = { enabled = false }` により、リクエストのヘッダーや URL を Cloudflare のログに残しません。
 - **Cloudflare API トークンに必要な権限**：Account のポリシーとして **Workers Scripts** を **Edit** にします（Zone の権限とは別のポリシーとして追加します。詳細は [`infra/terraform/prod/README.md`](../terraform/prod/README.md) を参照してください）。
 
-### 再デプロイで secret が残るかの再確認
+### 再デプロイ時に secret が維持されることの確認
 
-プロバイダーのバージョンアップ等で再確認する場合は、次の順に行います。`terraform` は `infra/terraform/prod/` で、[`infra/terraform/prod/README.md`](../terraform/prod/README.md) の手順に従って実行します。
+Cloudflare プロバイダーのバージョンアップ等で再確認する場合は、次の順に行います。`terraform` は `infra/terraform/prod/` で、[`infra/terraform/prod/README.md`](../terraform/prod/README.md) の手順に従って実行します。`git` はリポジトリのルートで実行します。
 
-1. `slack-relay/worker.js` のコメントを 1 文字変更します。`terraform plan` で `cloudflare_workers_script.slack_relay` がインプレース更新（`~`）であることを確認してから、`terraform apply` を実行します。作り直し（`-/+`）の場合は、Worker ごと削除されて secret が消えるため、`apply` しません。
-2. 上の「設定と形式の確認」のコマンドで `401` が返ることを確認します。`500` が返った場合は secret が消えています。管理画面から登録し直し、`keep_bindings` の挙動を確認するまで、以降の `terraform apply` を止めます。
-3. `401` を確認できたら、リポジトリのルートで `git restore infra/workers/slack-relay/worker.js` を実行して変更を戻し、`git diff` に差分がないことを確認します。手順 1 と同じく `terraform plan` でインプレース更新であることを確認してから、`terraform apply` を実行します。
-4. `terraform plan` で、`cloudflare_workers_script.slack_relay` に差分が出ないことを確認します。`plan` は Cloudflare 上のコードを読み直して手元のファイルと比べるため、差分が出る場合は、変更したコードが本番に残っています。
+1. `infra/workers/slack-relay/worker.js` のコメントを 1 文字変更します。`terraform plan` で `cloudflare_workers_script.slack_relay` がインプレース更新（`~`）であることを確認してから、`terraform apply` を実行します。作り直し（`-/+`）の場合は、Worker ごと削除されて secret が消えるため、`apply` せずに `git restore infra/workers/slack-relay/worker.js` で変更を戻します。
+2. 上の「設定と形式の確認」のコマンドで `401` が返ることを確認します。`500` が返った場合は、secret が消えているか形式が不正です。管理画面で確認して登録し直し、`keep_bindings` の挙動を確認するまで、以降の `terraform apply` を止めます。
+3. `401` を確認できたら、`git restore infra/workers/slack-relay/worker.js` で変更を戻し、`git diff -- infra/workers/slack-relay/worker.js` に差分がないことを確認します。手順 1 と同じく `terraform plan` でインプレース更新であることを確認してから、`terraform apply` を実行します。
+4. `terraform plan` で `cloudflare_workers_script.slack_relay` に差分が出ないことと、「設定と形式の確認」のコマンドで `401` が返ることを確認します。`plan` は Cloudflare 上のコードを読み直して手元のファイルと比べるため、`content_sha256` に差分が出る場合は、変更したコードが本番に残っています。手順 3 の `plan` と `apply` をやり直します。ほかの属性に差分が出る場合は、`apply` せずに内容を確認します。
 
 ### テストの実行方法
 

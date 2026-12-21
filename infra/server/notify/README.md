@@ -141,4 +141,4 @@ sudo systemctl daemon-reload
 
 ## 補足：再デプロイ時に secret が維持されることの確認
 
-- 確認した結果と、プロバイダーのバージョンアップ等で再確認する手順は、[`infra/workers/README.md`](../../workers/README.md) の「デプロイ構成とトークン権限」と「再デプロイで secret が残るかの再確認」にあります。
+確認結果と、Cloudflare プロバイダーのバージョンアップ等で再確認する手順は、[`infra/workers/README.md`](../../workers/README.md) の「デプロイ構成とトークン権限」と「再デプロイ時に secret が維持されることの確認」を参照してください。
