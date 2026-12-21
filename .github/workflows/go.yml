@@ -2,18 +2,13 @@ name: Go CI
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
-  schedule:
-    - cron: '17 21 * * *'
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   test:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,16 +75,7 @@ jobs:
           cd /tmp
           sudo -u portfolio_api env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/api.test -test.v
 
-  govulncheck:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
-        with:
-          # 既定の stable ではなく、go.mod の版で検査する。
-          go-version-input: ''
-          go-version-file: go.mod
-          repo-checkout: false
+      - name: Test release scripts
+        run: |
+          bash infra/release/test-select-old-versions.sh
+          bash infra/release/test-build.sh

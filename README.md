@@ -24,6 +24,7 @@ infra/
 │   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、Cloudflare の DNS・mTLS・キャッシュ）
 │   └── admin/       # 予算と、請求の自動停止（Cloud Run functions）
 ├── billing-guard/   # 請求を自動停止する関数（Python）とテスト
+├── release/         # ビルドと署名、R2 への配布（GitHub Actions から呼ぶ）
 └── server/
     ├── api/         # API サーバーの配置（systemd ユニット・配置スクリプト）
     ├── base/        # VM の初期設定（sshd、zram）
@@ -37,7 +38,7 @@ internal/api/        # API のハンドラー・ミドルウェア・結合テ�
 scripts/             # 秘密情報や IP アドレスの混入チェック（pre-commit と CI）
 ```
 
-手順は `terraform/` と `server/` 配下の README にあります。
+手順は `terraform/`、`release/`、`server/` 配下の README にあります。
 
 ## セットアップ
 
