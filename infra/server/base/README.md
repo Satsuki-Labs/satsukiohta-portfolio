@@ -8,7 +8,7 @@
 
 - `../lib/rollback.sh`：`source` で読み込む自動ロールバック用ライブラリ（`arm_rollback` など）
 - `../lib/confirm-change.sh`：自動ロールバックのタイマーを止めて変更を確定するスクリプト
-- `check-first-boot.sh`：初回起動状態・Tailscale・シリアル・sshd・zram・ファイアウォールの読み取り専用確認
+- `check-first-boot.sh`：初回起動状態・Tailscale・シリアルコンソール・sshd・zram・ファイアウォールの読み取り専用確認
 - `check-ipv6-reach.sh`：外部 IPv6 だけでの各接続先・時刻同期・Tailscale netcheck の読み取り専用確認
 - `setup-sshd.sh`：sshd の設定（`/etc/ssh/sshd_config.d/10-portfolio.conf`）を自動ロールバック付きで適用
 - `setup-zram.sh`・`portfolio-zram.sh`・`portfolio-zram.service`：zram スワップ用スクリプトと systemd ユニットの配置・有効化
@@ -23,7 +23,7 @@
 scp -r infra/server <admin_username>@portfolio-web:~/
 ```
 
-VM に SSH でログインし、実行権限を付けます。
+リポジトリのスクリプトは実行権限なしで管理しているため、VM に SSH でログインして実行権限を付けます。
 
 ```bash
 chmod +x ~/server/lib/confirm-change.sh ~/server/base/*.sh
@@ -100,7 +100,7 @@ sudo ~/server/base/check-first-boot.sh
 手順とコマンドは [`infra/terraform/prod/README.md`](../../terraform/prod/README.md) の「シリアルコンソールを開ける・閉める」に従います。
 
 1. `serial_port_enable` を `true` にして Terraform を `plan`・`apply` する。
-2. シリアルコンソールへ接続し、初期設定で作ったユーザー名とシリアル用パスワードでログインできることを確認する。
+2. シリアルコンソールへ接続し、初期設定で作ったユーザー名とシリアルコンソール用のパスワードでログインできることを確認する。
 3. `serial_port_enable` を `false` に戻して Terraform を `plan`・`apply` する。
 4. 閉じたあとに、Tailscale 経由で新しく SSH ログインできることをもう一度確認する（メタデータの `ssh-keys` を削除した際に、Google のエージェントが `authorized_keys` から初期設定の鍵まで消していないことを確認するため）。
 

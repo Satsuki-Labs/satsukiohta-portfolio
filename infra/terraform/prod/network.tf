@@ -5,7 +5,7 @@ resource "google_compute_network" "main" {
   routing_mode            = "REGIONAL"
 }
 
-# 本番のサブネット。import したうえで外部 IPv6（dual-stack）を追加する。
+# 本番のサブネット。外部 IPv6（dual-stack）を有効にする。
 resource "google_compute_subnetwork" "main" {
   name                     = "portfolio-subnet"
   region                   = "us-west1"

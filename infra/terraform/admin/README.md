@@ -140,7 +140,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
    リソースが失われていた場合は、Terraform とバックアップから再構築します。
 
-4. **課金の自動停止が動く状態に戻ったことを確認する**。`infra/terraform/admin/` で `terraform plan` を実行して意図しない差分がないことと、設定用バケットに `notify.json` があることを確認します。
+4. **課金の自動停止が動く状態に戻ったことを確認する**。`infra/terraform/admin/` で `terraform plan` を実行して差分がないこと（未適用の変更があるときは、その差分だけであること）と、設定用バケットに `notify.json` があることを確認します。
 
    ```powershell
    terraform plan
@@ -151,7 +151,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
 - 管理用プロジェクトは自動では止まりません。
 - Slack に「prod 停止後も費用が増え続けています」の通知が届いたら、Google Cloud の費用の内訳で管理用プロジェクト側の費用を確認し、必要であれば請求先アカウントの管理画面から管理用プロジェクトのリンクを手動で解除してください。
-- 後から管理用プロジェクトを再リンクするときは、次のコマンドを実行したうえで、`infra/terraform/admin/` で `terraform plan` に意図しない差分がないことと、設定用バケットに `notify.json` が残っていることを必ず確認してください。
+- 後から管理用プロジェクトを再リンクするときは、次のコマンドを実行したうえで、`infra/terraform/admin/` で `terraform plan` に差分がないこと（未適用の変更があるときは、その差分だけであること）と、設定用バケットに `notify.json` が残っていることを必ず確認してください。
 
   ```powershell
   gcloud billing projects link "<admin_project_id>" --billing-account="<billing_account_id>"

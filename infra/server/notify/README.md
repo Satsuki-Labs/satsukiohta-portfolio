@@ -51,7 +51,7 @@
    ```
 
    - 認証キーは Worker の secret（`RELAY_KEY`）と VM の両方に同じ値を登録する必要があり、上のコマンドを再実行すると別の値になります。作った直後に Bitwarden に保存し、以後は Bitwarden からコピーして使います。
-   - Worker に secret の `SLACK_WEBHOOK_URL` と `RELAY_KEY` を登録し、`401` が返ることを確認します。手順と Worker の URL の形式は [`infra/workers/README.md`](../../workers/README.md) の「Secrets」を参照してください。
+   - Worker に secret の `SLACK_WEBHOOK_URL` と `RELAY_KEY` を登録し、認証キーを付けずに POST して `401` が返ることを確認します。手順と Worker の URL の形式は [`infra/workers/README.md`](../../workers/README.md) の「Secrets」を参照してください。
    - Worker の URL を Bitwarden に保存します。
 4. **Healthchecks.io のチェックの作成**
    - Healthchecks.io でチェックを 2 つ作成します（Schedule は Cron 式、Timezone は `Asia/Tokyo`、Grace はどちらも 1 時間）：
@@ -60,7 +60,7 @@
    - 2 つの Ping URL を Bitwarden に保存します。
 5. **ファイルのコピーと秘密情報の配置**
    - 手元の PC から、リポジトリの `infra/server/` を Tailscale 経由の `scp` で VM のホームディレクトリ（`~/`）にコピーします（`scp` コマンドの例は [`../base/README.md`](../base/README.md) の手順 1 を参照してください）。
-   - VM に SSH でログインし、実行権限を付けます。
+   - リポジトリのスクリプトは実行権限なしで管理しているため、VM に SSH でログインして実行権限を付けます。
 
    ```bash
    chmod +x ~/server/notify/*.sh

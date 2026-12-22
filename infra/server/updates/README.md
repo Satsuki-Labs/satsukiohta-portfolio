@@ -11,8 +11,8 @@ VM のタイムゾーンは `Etc/UTC` のまま変更せず、systemd タイマ�
 ## ファイル一覧
 
 - `52portfolio-unattended-upgrades`：unattended-upgrades 用の追加設定（`/etc/apt/apt.conf.d/` に配置。自動再起動の無効化、syslog/journal 出力の有効化、パッケージリストの取得失敗をエラーとして扱う設定のみ）
-- `apt-daily.timer.d/portfolio.conf`：`apt-daily.timer` の時刻を JST 02:00（最大 30 分のランダム遅延）に変更するドロップイン
-- `apt-daily-upgrade.timer.d/portfolio.conf`：`apt-daily-upgrade.timer` の時刻を JST 03:00（最大 30 分のランダム遅延）に変更するドロップイン
+- `apt-daily.timer.d/portfolio.conf`：`apt-daily.timer` の時刻を JST 02:00（最大 30 分のランダム遅延）に変更する drop-in
+- `apt-daily-upgrade.timer.d/portfolio.conf`：`apt-daily-upgrade.timer` の時刻を JST 03:00（最大 30 分のランダム遅延）に変更する drop-in
 - `portfolio-reboot.sh`：再起動の条件を確認して必要時のみ再起動するスクリプト（`/usr/local/sbin/` に配置）
 - `portfolio-reboot.service`：`portfolio-reboot.sh` を実行する oneshot ユニット（`/etc/systemd/system/` に配置）
 - `portfolio-reboot.timer`：毎日 JST 00:10 に `portfolio-reboot.service` を動かすタイマー（`/etc/systemd/system/` に配置）
@@ -50,7 +50,7 @@ chmod +x ~/server/updates/*.sh
 sudo ~/server/updates/apply-updates.sh
 ```
 
-- 適用の直後に、セキュリティ更新が 1 回実行されることがあります（タイマーの時刻を変えて起動し直すと、実行されなかった分として扱われるため）。
+- 適用から 30 分ほどの間に、パッケージリストの更新とセキュリティ更新が 1 回ずつ実行されることがあります（タイマーの時刻を変えて起動し直すと、実行されなかった分として扱われるため）。
 - 出力の `apt-config dump`、`TimersCalendar`、4 つのタイマーの `active` 状態、`portfolio-reboot.sh --dry-run` がすべて `[OK]` であることを確認します。
 - 末尾に表示される `portfolio-health.sh` の出力は VM の現在状態の確認であり、`apply-updates.sh` 自体の `OK / NG` 数には含まれません。
 
@@ -88,7 +88,7 @@ sudo unattended-upgrade --dry-run -v
 
 ## 未実装の項目
 
-- 前日の訪問者数の行があるか、ハッシュ数の上限を超えた日がないかの確認（訪問者数の集計の実装後に追加予定）。
+- 訪問者数の集計結果の確認（集計の実装後に追加予定）。
 
 ## 戻し方
 

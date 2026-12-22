@@ -63,7 +63,7 @@ Cloudflare プロバイダーのバージョンアップ等で再確認する場
    - 再作成（`-/+`）の場合：Worker ごと削除されて secret が消えるため、`apply` せずに `git restore infra/workers/slack-relay/worker.js` で変更を戻します。
 2. 上の「設定と形式の確認」のコマンドで `401` が返ることを確認します。
    - `500` の場合：secret が消えているか形式が不正です。管理画面で確認して再登録し、`keep_bindings` の挙動を確認するまで、以降の `terraform apply` を止めます。
-3. `git restore infra/workers/slack-relay/worker.js` で変更を戻し、`git diff -- infra/workers/slack-relay/worker.js` に差分がないことを確認します。手順 1 と同じく `terraform plan` でインプレース更新であることを確認してから、`terraform apply` を実行します。
+3. `401` を確認できたら、`git restore infra/workers/slack-relay/worker.js` で変更を戻し、`git diff -- infra/workers/slack-relay/worker.js` に差分がないことを確認します。手順 1 と同じく `terraform plan` でインプレース更新であることを確認してから、`terraform apply` を実行します。
 4. `terraform plan` で `cloudflare_workers_script.slack_relay` に差分が出ないことと、「設定と形式の確認」のコマンドで `401` が返ることを確認します。
    - `content_sha256` に差分が出る場合：変更したコードが本番に残っています（`plan` は Cloudflare 上のコードを手元のファイルと比較します）。手順 3 の `plan` と `apply` をやり直します。
    - ほかの属性に差分が出る場合：`apply` せずに内容を確認します。

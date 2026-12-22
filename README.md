@@ -30,7 +30,7 @@ infra/
     ├── api/         # API サーバーの配置（systemd ユニット・配置スクリプト）
     ├── base/        # VM の初期設定（sshd、zram）
     ├── firewall/    # iptables / ip6tables / ipset
-    ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の期限チェック）
+    ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の有効期限の監視）
     ├── postgres/    # PostgreSQL 16（Unix ソケット・peer 認証・メモリ設定）
     ├── updates/     # セキュリティ更新、再起動、日次ヘルスチェック
     ├── notify/      # Slack への通知と死活監視（Healthchecks.io）

@@ -42,7 +42,7 @@ Access Key ID と Secret Access Key は、GitHub に登録したあとはどこ�
 
 ## API トークンを再発行するとき
 
-新しい Account API token を作成し、上の `gh secret set` で `R2_ACCESS_KEY_ID` と `R2_SECRET_ACCESS_KEY` を更新してから、古いトークンを Cloudflare ダッシュボードで削除します。
+「準備（初回）」と同じ権限とバケットの設定で新しい Account API token を作成し、上の `gh secret set` で `R2_ACCESS_KEY_ID` と `R2_SECRET_ACCESS_KEY` を更新してから、古いトークンを Cloudflare ダッシュボードで削除します。
 
 ## ローカルで検証する方法
 

@@ -50,7 +50,7 @@ chmod +x ~/server/postgres/*.sh ~/db/*.sh ~/db/tests/*.sh
 
 ### 2. PostgreSQL 16 をインストールする（VM）
 
-Ubuntu の main リポジトリから `postgresql-16` をインストールします。インストール直後は既定の設定で `127.0.0.1` と `::1` の 5432 番を待ち受けますが、ファイアウォールは外から 5432 番を通しません。次の手順で TCP の待ち受けをなくします。
+Ubuntu の main リポジトリから `postgresql-16` をインストールします。インストール直後は既定の設定で `127.0.0.1` と `::1` の TCP 5432 を待ち受けますが、ファイアウォールは外から TCP 5432 を通しません。次の手順で TCP の待ち受けをなくします。
 
 ```bash
 sudo apt-get update
@@ -87,12 +87,14 @@ sudo ~/db/migrate.sh --step
 
 ### 設定を初回適用前の状態に戻す
 
-初回実行時に `/var/lib/portfolio/postgres-backup/` へ退避した `pg_hba.conf` と `pg_ident.conf` をコピーして戻し、`conf.d/portfolio.conf` を削除して再起動します。
+初回実行時に `/var/lib/portfolio/postgres-backup/` へ退避した `pg_hba.conf` と `pg_ident.conf` をコピーして戻し、`conf.d/portfolio.conf` と systemd の drop-in（`portfolio-oom.conf`）を削除して再起動します。
 
 ```bash
 sudo cp -a /var/lib/portfolio/postgres-backup/pg_hba.conf /etc/postgresql/16/main/pg_hba.conf
 sudo cp -a /var/lib/portfolio/postgres-backup/pg_ident.conf /etc/postgresql/16/main/pg_ident.conf
 sudo rm -f /etc/postgresql/16/main/conf.d/portfolio.conf
+sudo rm -f /etc/systemd/system/postgresql@16-main.service.d/portfolio-oom.conf
+sudo systemctl daemon-reload
 sudo systemctl restart postgresql@16-main.service
 ```
 

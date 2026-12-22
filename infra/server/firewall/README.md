@@ -3,8 +3,8 @@
 本番の VM（`portfolio-web`）の中で、Google Cloud のファイアウォールに加えて `iptables`・`ip6tables`・`ipset` によりインバウンド通信を制限するためのファイルと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
 
 - インバウンドは既定で破棄し（`INPUT`・`FORWARD` は `DROP`）、アウトバウンドは制限しません（`OUTPUT` は `ACCEPT`）。
-- TCP 443 番は、IPv6 で ipset `cloudflare-v6` に含まれる送信元からだけ受け付けます。
-- TCP 22 番は、`tailscale0` からだけ受け付けます。
+- TCP 443 は、IPv6 で ipset `cloudflare-v6` に含まれる送信元からだけ受け付けます。
+- TCP 22 は、`tailscale0` からだけ受け付けます。
 - 人が実行するスクリプト（`apply-firewall.sh`・`update-cloudflare-ipset.sh`）は、最初に `hostname -s` が `portfolio-web` であることを確認し、異なる場合は何もせずに終了します。起動時にネットワーク設定より前で動く `portfolio-firewall.sh` は、その時点のホスト名が `localhost` のためホスト名を確認しません（配置時に `apply-firewall.sh` が確認します）。
 
 ## ファイル一覧
@@ -54,7 +54,7 @@ sudo apt-get install -y --no-install-recommends ipset
 sudo ~/server/firewall/apply-firewall.sh
 ```
 
-- 初回の適用後は `cloudflare-v6` が空のため、TCP 443 番は閉じた状態です。
+- 初回の適用後は `cloudflare-v6` が空のため、TCP 443 は閉じた状態です。
 - 出力に `NG` があるとき、または `要確認` があるときは確定しません。中身を見て、わからなければ 10 分後に自動で戻るのを待ちます。
 - `NG` も `要確認` もなければ、**今の SSH セッションを閉じずに**別の端末（または別ウィンドウ）から Tailscale 経由で新しく SSH ログインできることを確認し、10 分以内に確定します。
 
@@ -119,13 +119,13 @@ sudo /var/lib/portfolio/rollback/firewall/rollback.sh
 
 ## 起動時のユニットが失敗したとき
 
-- 起動時に `portfolio-firewall.service` の読み込みが失敗した場合、VM の中のルールは空（すべて受け付ける状態）になりますが、Google Cloud のファイアウォールは閉じたままです。
+- 起動時に `portfolio-firewall.service` の読み込みが失敗した場合、VM 内のルールは空（すべて受け付ける状態）になりますが、Google Cloud のファイアウォールは閉じたままです。
 - ユニットが失敗していないかは、日次ヘルスチェック（[`../updates/README.md`](../updates/README.md)）で確認します。
 
 ## 戻し方
 
 - **確定前**：`confirm-change.sh firewall` を実行しなければ、10 分後に自動で元に戻ります。
-- **確定後**：ユニットを無効化してから、IPv4・IPv6 の `filter` テーブルの既定を `ACCEPT` にしてルールを空にします。Google Cloud のファイアウォールは閉じたままのため、外部から到達できるのは Cloudflare からの TCP 443 番だけです。
+- **確定後**：ユニットを無効化してから、IPv4・IPv6 の `filter` テーブルの既定を `ACCEPT` にしてルールを空にします。Google Cloud のファイアウォールは閉じたままのため、外部から到達できるのは Cloudflare からの TCP 443 だけです。
 
 ```bash
 sudo systemctl disable portfolio-firewall.service

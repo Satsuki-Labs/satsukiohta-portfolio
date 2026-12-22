@@ -2,7 +2,7 @@
 
 本番の VM（`portfolio-web`）の Nginx の設定ファイルと適用スクリプトです。Cloudflare の Origin CA 証明書と Authenticated Origin Pulls（mTLS）を使い、自分の Cloudflare ゾーンを経由した通信だけを受け付けます。サイトの公開前のため、現在は確認用サブドメイン `check.satsukiohta.dev` で仮のページを返します。IP アドレス、ユーザー名、プロジェクト ID、ゾーン ID などの値はこのファイルに書きません。
 
-- IPv6 の 443 番のみで待ち受け、IPv4 および 80 番では待ち受けません。
+- IPv6 の TCP 443 のみで待ち受け、IPv4 および TCP 80 では待ち受けません。
 - 名前の合わない SNI は `ssl_reject_handshake on;` で拒否します。
 - TLS は 1.2 と 1.3 のみに限定し、セッションチケット・セッションキャッシュ・早期データ（0-RTT）を使いません。
 - アクセスログには訪問者の丸めた IP アドレス（IPv4 は最後のオクテットを 0、IPv6 は先頭 48 ビット）、応答時間、mTLS 検証結果、接続元の Cloudflare アドレスを記録します。
@@ -53,7 +53,7 @@ chmod +x ~/server/nginx/*.sh
 
 ### 3. Nginx をインストールし、mTLS の公開証明書を配置する（VM）
 
-`nginx` をインストールします（インストール直後は既定の設定で 80 番を待ち受けますが、ファイアウォールが 443 番しか通しません）。続けて、mTLS 用の CA 証明書とクライアント証明書を `/etc/nginx/portfolio/` にコピーします。
+`nginx` をインストールします（インストール直後は既定の設定で TCP 80 を待ち受けますが、ファイアウォールが TCP 443 しか通しません）。続けて、mTLS 用の CA 証明書とクライアント証明書を `/etc/nginx/portfolio/` にコピーします。
 
 ```bash
 sudo apt-get update
@@ -147,7 +147,7 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 - `location /api/` には `add_header` を書かず、セキュリティヘッダーは `server` ブロックから継承し、`Cache-Control` は API 側の応答ヘッダーを使います。
 - レート制限は `10r/s`、`burst=20`（`nodelay`）で設定しています。キー（`$limit_key`）には IPv6 を先頭 64 ビット（先頭 4 グループ）にまとめた値を使い、IPv4 と IPv4 射影アドレス（`::ffff:a.b.c.d`）は `$remote_addr` をそのまま使います。`::` による省略は展開してからまとめます（例：`2001:db8:1::5` のキーは `2001:db8:1:0`）。変換規則は `nginx.conf` の `map $remote_addr $limit_key` にあります。
 
-レート制限の超過や上流 API の異常時に Nginx が直接返すエラー応答（`429`・`502`・`504`）は、`Content-Type: application/json`、`Cache-Control: no-store`、セキュリティヘッダー付きの JSON です（API が返す 503 などはそのまま通します）。本文と意味は [`../api/README.md`](../api/README.md) の「`/api/health` の応答」を参照してください。
+レート制限の超過や上流 API の異常時に Nginx が直接返すエラー応答（`429`・`502`・`504`）は、`Content-Type: application/json`、`Cache-Control: no-store`、セキュリティヘッダー付きの JSON です（API が返す 503 などはそのまま通します）。`/api/` 全体に適用されます。本文と意味は [`../api/README.md`](../api/README.md) の「`/api/health` の応答」を参照してください。
 
 ## 未実装の項目
 
@@ -173,4 +173,4 @@ sudo systemctl daemon-reload
 sudo systemctl restart nginx
 ```
 
-Google Cloud のファイアウォールと VM 内のファイアウォールは変更しないため、Nginx を止めれば 443 番は応答しなくなります。設定を初回適用前の状態に戻す場合は、`/var/lib/portfolio/nginx-backup/` からコピーして戻します。Cloudflare 側のリソースを戻す場合は、手元の PC で Terraform を編集して `terraform apply` を実行します。
+Google Cloud のファイアウォールと VM 内のファイアウォールは変更しないため、Nginx を止めれば TCP 443 は応答しなくなります。設定を初回適用前の状態に戻す場合は、`/var/lib/portfolio/nginx-backup/` からコピーして戻します。Cloudflare 側のリソースを戻す場合は、手元の PC で Terraform を編集して `terraform apply` を実行します。

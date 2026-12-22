@@ -71,7 +71,7 @@ report_ng() {
   printf '[NG] %s: %s\n' "$1" "$2"
 }
 
-# 1. 設定ファイル、ドロップイン、スクリプト、systemd ユニットを配置する。
+# 1. 設定ファイル、drop-in、スクリプト、systemd ユニットを配置する。
 # 2. daemon-reload を行い、apt タイマーの再起動と自作タイマーの有効化・起動を行う。
 echo "=== 配置と反映 ==="
 apply_ok=1
