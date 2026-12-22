@@ -90,12 +90,24 @@ test -x "$target/bin/portfolio-api" &&
 
 DB を復元するときは、先に[タイマーを止めます](#止め方と戻し方)。復元の後に `/opt/portfolio/deploy-state.json` が残っていると、DB の履歴と食い違うため、デプロイジョブは何も変えずにエラーで終了します。次の順に対応してください。
 
-1. `readlink /opt/portfolio/current` と `cat /opt/portfolio/deploy-state.json` で、使用中のバージョンと、`target`（適用しようとしたバージョン）、`previous`（戻り先）を確認します。
-2. `current` が `target` を指しているか、API が応答しない場合は、[手動配置のバージョンに戻す手順](#手動配置のバージョンに戻す場合)のコマンドを使い、`target=` に `previous` のパスを指定して戻します。成功すると `deploy-state.json` も削除されます。
-3. `current` が `target` 以外を指していて、API が 200 を返す場合は、`sudo rm /opt/portfolio/deploy-state.json` を実行します。
-4. `target` をもう一度適用する場合は、次の手順でそのディレクトリを削除してからタイマーを再開します。
+1. 使用中のバージョンと、残っている記録を確認します。
 
-`previous` が `null` の場合は、`deploy-state.json`、`current`、`target` のディレクトリを削除してからタイマーを再開すると、最初のデプロイからやり直します。
+   ```bash
+   readlink /opt/portfolio/current
+   sudo cat /opt/portfolio/deploy-state.json
+   ```
+
+2. `deploy-state.json` があれば、API が応答していても、[手動配置のバージョンに戻す手順](#手動配置のバージョンに戻す場合)のコマンドを実行します。`target=` には、`deploy-state.json` の `previous` のパスを指定します。`[OK]` と表示されれば、`deploy-state.json` も削除されています。
+3. 使用中のバージョンが `<番号>-<SHA>` の形なら、同じ名前を指定して実行し、復元で消えた履歴を記録し直します。
+
+   ```bash
+   sudo -u portfolio_deploy /usr/local/bin/portfolio-deploy rollback "$(basename "$(readlink /opt/portfolio/current)")"
+   ```
+
+4. `deploy-state.json` の `target` をもう一度適用する場合は、[次の節](#ロールバックしたリリースをもう一度適用する場合)の手順でそのディレクトリを削除します。削除しないと、次の番号が公開されるまで適用されません。
+5. `sudo systemctl enable --now portfolio-deploy.timer` でタイマーを再開し、次回の実行が成功することを確認します。
+
+`previous` が `null` の場合は、手順 2〜4 の代わりに、`deploy-state.json`、`current`、`releases/` の下の `target` のディレクトリを `sudo` で削除します。タイマーを再開すると、最初のデプロイからやり直します。
 
 ### ロールバックしたリリースをもう一度適用する場合
 
