@@ -1,0 +1,48 @@
+# 本番 VM（portfolio-web）で公開済みのバージョンを確認し、API を切り替える。
+[Unit]
+Description=Portfolio deployment
+After=network-online.target postgresql@16-main.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=portfolio_deploy
+Group=portfolio_deploy
+ExecStart=/usr/local/bin/portfolio-deploy
+TimeoutStartSec=600
+# 停止時の SIGTERM はメインプロセスだけに送る。子プロセスの systemctl が先に終了して、起動確認の失敗と誤認するのを防ぐ。
+KillMode=mixed
+# 値はコマンドラインに渡さず、通知スクリプトだけが読み込む。
+LoadCredential=slack-relay-url
+LoadCredential=slack-relay-key
+LoadCredential=hc-ping-deploy
+Environment=GOMEMLIMIT=32MiB
+MemoryHigh=64M
+MemoryMax=96M
+# 配置先と専用の一時領域だけに書き込みを許す。
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/portfolio
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# DB・API・systemd との通信と、公開元・通知先への接続に使う。
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallArchitectures=native
+UMask=0022

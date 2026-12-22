@@ -18,6 +18,7 @@
 
 ```
 cmd/api/             # Go の API サーバーのエントリポイント
+cmd/deploy/          # GitHub Pages から新しいバージョンを取得・適用するジョブと結合テスト
 db/                  # PostgreSQL のロール・マイグレーション・権限と制約のテスト
 infra/
 ├── terraform/
@@ -27,8 +28,9 @@ infra/
 ├── release/         # ビルドと GitHub Pages への公開（GitHub Actions から呼ぶ）
 ├── workers/         # Cloudflare Workers（Slack 中継用）
 └── server/
-    ├── api/         # API サーバーの配置（systemd ユニット・配置スクリプト）
+    ├── api/         # API サーバーの systemd ユニットと反映スクリプト
     ├── base/        # VM の初期設定（sshd、zram）
+    ├── deploy/      # デプロイジョブの配置、定期実行、手動ロールバック
     ├── firewall/    # iptables / ip6tables / ipset
     ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の有効期限の監視）
     ├── postgres/    # PostgreSQL 16（Unix ソケット・peer 認証・メモリ設定）

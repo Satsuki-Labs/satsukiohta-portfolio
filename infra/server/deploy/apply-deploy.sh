@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# 本番 VM（portfolio-web）にデプロイジョブを配置する。sudo で実行する。
+# 初回の実行まで成功したときだけ、タイマーを有効にする。
+set -euo pipefail
+
+if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
+  echo "Error: hostname -s does not match portfolio-web. Aborting." >&2
+  exit 1
+fi
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "Error: Run this script with sudo." >&2
+  exit 1
+fi
+
+if [[ $# -ne 0 ]]; then
+  printf 'Usage: %s\n' "$0" >&2
+  exit 2
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+SRC_BIN="${SCRIPT_DIR}/portfolio-deploy"
+DEPLOY_USER="portfolio_deploy"
+SERVICE="portfolio-deploy.service"
+TIMER="portfolio-deploy.timer"
+RULE="50-portfolio-deploy.rules"
+UNIT_DIR="/etc/systemd/system"
+RULE_DIR="/etc/polkit-1/rules.d"
+OPT_ROOT="/opt/portfolio"
+
+cleanup() {
+  local rc=$?
+  trap '' INT TERM HUP
+  if (( rc != 0 )); then
+    echo "[NG] デプロイジョブの反映に失敗しました。タイマーを無効にします。" >&2
+    if [[ -e "${UNIT_DIR}/${TIMER}" ]] || systemctl is-enabled --quiet "${TIMER}"; then
+      systemctl disable --now "${TIMER}" || echo "[NG] ${TIMER} を無効にできませんでした。systemctl status ${TIMER} で確認してください。" >&2
+    fi
+    echo "サービスの実行で失敗した場合は、sudo journalctl -u ${SERVICE} -n 50 --no-pager でログを確認してください。" >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+# 1. 定期実行を止め、実行中のジョブがあれば完了を待つ。
+if systemctl is-active --quiet "${TIMER}"; then
+  systemctl stop "${TIMER}"
+fi
+while [[ -f "${UNIT_DIR}/${SERVICE}" ]]; do
+  state="$(systemctl show -p ActiveState --value "${SERVICE}")"
+  case "${state}" in
+    activating|active|deactivating|reloading) sleep 1 ;;
+    *) break ;;
+  esac
+done
+
+# 2. 配置元と VM の前提を確認する。秘密情報はファイルの有無だけを調べる。
+for cmd in od adduser getent install systemctl systemd-analyze runuser psql; do
+  if ! command -v "${cmd}" >/dev/null 2>&1; then
+    echo "[NG] 必要なコマンドがありません: ${cmd}" >&2
+    exit 1
+  fi
+done
+for src in "${SRC_BIN}" "${SCRIPT_DIR}/${SERVICE}" "${SCRIPT_DIR}/${TIMER}" "${SCRIPT_DIR}/${RULE}"; do
+  if [[ ! -f "${src}" || ! -r "${src}" ]]; then
+    echo "[NG] 配置元のファイルが見つからないか読めません: ${src}" >&2
+    exit 1
+  fi
+done
+
+elf_raw="$(od -An -tx1 -N20 -- "${SRC_BIN}" 2>/dev/null || true)"
+elf_flat="${elf_raw//$'\n'/ }"
+read -r -a elf_bytes <<< "${elf_flat}"
+if (( ${#elf_bytes[@]} < 20 )) || \
+   [[ "${elf_bytes[0]}" != "7f" || "${elf_bytes[1]}" != "45" || "${elf_bytes[2]}" != "4c" || "${elf_bytes[3]}" != "46" || \
+      "${elf_bytes[4]}" != "02" || "${elf_bytes[5]}" != "01" || \
+      "${elf_bytes[18]}" != "3e" || "${elf_bytes[19]}" != "00" ]]; then
+  echo "Error: ${SRC_BIN} は ELF x86-64 の実行ファイルではありません。" >&2
+  exit 1
+fi
+
+if [[ "$(systemctl show -p LoadState --value portfolio-api.service)" != "loaded" ]]; then
+  echo "[NG] 先に apply-api.sh で API のユニットを配置してください。" >&2
+  exit 1
+fi
+for script in /usr/local/sbin/portfolio-notify.sh /usr/local/sbin/portfolio-ping.sh; do
+  if [[ ! -f "${script}" || ! -x "${script}" ]]; then
+    echo "[NG] ${script} を実行できません。" >&2
+    exit 1
+  fi
+done
+for name in slack-relay-url slack-relay-key hc-ping-deploy; do
+  if [[ ! -f "/etc/credstore/${name}" || -L "/etc/credstore/${name}" ]]; then
+    echo "[NG] /etc/credstore/${name} が通常ファイルとして存在しません。" >&2
+    exit 1
+  fi
+done
+if [[ "$(runuser -u postgres -- psql -X -At -v ON_ERROR_STOP=1 -d portfolio -c "SELECT count(*) FROM schema_migrations WHERE migration_number = 5 AND file_name = '0005_grant_schema_migrations.sql'")" != "1" ]]; then
+  echo "[NG] マイグレーション 0005 を確認できません。" >&2
+  exit 1
+fi
+if [[ ! -d "${RULE_DIR}" ]] || ! systemctl is-active --quiet polkit.service; then
+  echo "[NG] ${RULE_DIR} がないか、polkit.service が稼働していません。" >&2
+  exit 1
+fi
+if [[ -L "${OPT_ROOT}" || -L "${OPT_ROOT}/releases" ]]; then
+  echo "[NG] 配置先がシンボリックリンクです。" >&2
+  exit 1
+fi
+echo "[OK] 配置元と VM の前提を確認しました。"
+
+# 3. OS ユーザーと配置先を用意する。既存バージョンの所有者は変えない。
+if passwd_entry="$(getent passwd "${DEPLOY_USER}" 2>/dev/null)"; then
+  IFS=':' read -r _ _ user_uid _ _ user_home user_shell <<< "${passwd_entry}"
+  if [[ "${user_home}" != "/nonexistent" || "${user_shell}" != "/usr/sbin/nologin" ]] || ! [[ "${user_uid}" =~ ^[0-9]+$ ]] || (( user_uid >= 1000 )); then
+    echo "Error: 既存のユーザー ${DEPLOY_USER} の設定が想定と異なります（UID=${user_uid}, home=${user_home}, shell=${user_shell}）。" >&2
+    exit 1
+  fi
+  if ! getent group "${DEPLOY_USER}" >/dev/null 2>&1; then
+    echo "Error: 既存のユーザー ${DEPLOY_USER} に対応するグループが見つかりません。" >&2
+    exit 1
+  fi
+else
+  adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin "${DEPLOY_USER}"
+fi
+
+install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "${OPT_ROOT}" "${OPT_ROOT}/releases"
+echo "[OK] ${DEPLOY_USER} と配置先を用意しました。"
+
+# 4. 実行ファイル、ユニット、API のユニットだけを操作できる polkit のルールを配置する。
+install -m 0755 -o root -g root -- "${SRC_BIN}" /usr/local/bin/portfolio-deploy
+install -m 0644 -o root -g root -- "${SCRIPT_DIR}/${SERVICE}" "${SCRIPT_DIR}/${TIMER}" "${UNIT_DIR}/"
+install -m 0644 -o root -g root -- "${SCRIPT_DIR}/${RULE}" "${RULE_DIR}/"
+systemd-analyze verify "${UNIT_DIR}/${SERVICE}" "${UNIT_DIR}/${TIMER}"
+systemctl daemon-reload
+
+# 5. oneshot の終了と結果を確認してからタイマーを起動する。
+systemctl start "${SERVICE}"
+if [[ "$(systemctl show -p Result --value "${SERVICE}")" != "success" ]]; then
+  echo "[NG] ${SERVICE} が成功しませんでした。" >&2
+  exit 1
+fi
+echo "[OK] ${SERVICE} が正常に終了しました。"
+systemctl enable --now "${TIMER}"
+systemctl is-enabled --quiet "${TIMER}"
+systemctl is-active --quiet "${TIMER}"
+echo "[OK] ${TIMER}: active / enabled"

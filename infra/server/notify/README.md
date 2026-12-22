@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）の通知・死活監視設定手順
 
-本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。
+本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。5 分おきの[デプロイジョブ](../deploy/README.md)も、同じ送信スクリプトを使います。
 
 - **Slack 通知**：本番 VM は IPv6 のみのため、自分の Cloudflare Worker（`portfolio-slack-relay`）に送り、Worker が Slack の Incoming Webhook に中継します。Slack 中継 Worker への送信処理および接続先情報の参照は `portfolio-notify.sh` のみに集約しています。
 - **死活監視（Healthchecks.io）**：通知不要な回、または Slack 送信に成功した回のみ ping（HTTP GET）を送信します。Slack 送信に失敗した回は ping を送らないため、Healthchecks.io 側でタイムアウト（未着）として検知できます。
@@ -26,10 +26,11 @@
 |---|---|---|---|
 | `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL | Worker（`portfolio-slack-relay`） | Slack のアプリの Incoming Webhooks の画面で再表示できる |
 | `RELAY_KEY` | Slack 中継 Worker の認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する。`slack-relay-key` と同じ値） | Worker（`portfolio-slack-relay`） | 正本は Bitwarden（Cloudflare からは読み出せず、VM のファイルは VM を作り直すと失われる）。Bitwarden から失ったら作り直し、Worker と VM の両方に登録し直す |
-| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | Worker の「Domains」（2026-12 時点）のホスト名から組み立て直せる |
-| `slack-relay-key` | Slack 中継 Worker の認証キー（`RELAY_KEY` と同じ値） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | `RELAY_KEY` と同じ |
+| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-deploy.service`、`portfolio-notify-test.service`） | Worker の「Domains」（2026-12 時点）のホスト名から組み立て直せる |
+| `slack-relay-key` | Slack 中継 Worker の認証キー（`RELAY_KEY` と同じ値） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-deploy.service`、`portfolio-notify-test.service`） | `RELAY_KEY` と同じ |
 | `hc-ping-health` | 毎朝の日次ヘルスチェック（07:20）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-health.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 | `hc-ping-cert-check` | 毎朝の証明書の有効期限の監視（07:25）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-cert-check.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
+| `hc-ping-deploy` | [デプロイジョブ](../deploy/README.md) 用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-deploy.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 
 ## 前提
 
@@ -82,7 +83,7 @@
    sudo ~/server/notify/put-credential.sh hc-ping-cert-check
    ```
 
-   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。
+   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。`hc-ping-deploy` は[デプロイジョブの準備](../deploy/README.md#準備)で登録するため、この時点では「なし」で構いません。
 
    ```bash
    sudo ~/server/notify/put-credential.sh --list

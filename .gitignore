@@ -23,3 +23,6 @@ Thumbs.db
 
 # ローカルでビルドした API の実行ファイル
 infra/server/api/portfolio-api
+
+# ローカルでビルドしたデプロイジョブの実行ファイル
+infra/server/deploy/portfolio-deploy

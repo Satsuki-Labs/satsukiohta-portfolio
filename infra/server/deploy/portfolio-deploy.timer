@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for a new Portfolio release every five minutes
+
+[Timer]
+# 毎日 0:10 の再起動と重ならないよう、2 分ずらす。
+OnCalendar=*:2/5
+
+[Install]
+WantedBy=timers.target

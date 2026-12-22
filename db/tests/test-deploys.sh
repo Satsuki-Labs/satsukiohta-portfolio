@@ -533,13 +533,31 @@ BEGIN
   END IF;
   v_name := array_append(v_name, 'デプロイの処理と API は、表も一時の表も作れない');
 
-  -- 16. デプロイの処理と API は、schema_migrations を読めない（両方 42501）
+  -- 16. デプロイの処理は schema_migrations を読めるが書けず、API は読めない
   v_state_a := 'OK';
   SET LOCAL ROLE portfolio_deploy;
   BEGIN
     EXECUTE 'SELECT count(*) FROM schema_migrations' INTO v_cnt;
   EXCEPTION WHEN OTHERS THEN
     v_state_a := SQLSTATE;
+  END;
+  v_state_c := 'OK';
+  BEGIN
+    EXECUTE 'INSERT INTO schema_migrations (migration_number, file_name) SELECT 1, ''test'' WHERE false';
+  EXCEPTION WHEN OTHERS THEN
+    v_state_c := SQLSTATE;
+  END;
+  v_state_d := 'OK';
+  BEGIN
+    EXECUTE 'UPDATE schema_migrations SET file_name = file_name WHERE false';
+  EXCEPTION WHEN OTHERS THEN
+    v_state_d := SQLSTATE;
+  END;
+  v_state_e := 'OK';
+  BEGIN
+    EXECUTE 'DELETE FROM schema_migrations WHERE false';
+  EXCEPTION WHEN OTHERS THEN
+    v_state_e := SQLSTATE;
   END;
   RESET ROLE;
 
@@ -552,14 +570,15 @@ BEGIN
   END;
   RESET ROLE;
 
-  IF v_state_a = '42501' AND v_state_b = '42501' THEN
+  IF v_state_a = 'OK' AND v_state_b = '42501' AND v_state_c = '42501'
+     AND v_state_d = '42501' AND v_state_e = '42501' THEN
     v_status := array_append(v_status, 'OK');
-    v_detail := array_append(v_detail, 'deploy=42501、api=42501 で拒否された');
+    v_detail := array_append(v_detail, 'deploy の SELECT は成功、INSERT・UPDATE・DELETE と api の SELECT は 42501 で拒否された');
   ELSE
     v_status := array_append(v_status, 'NG');
-    v_detail := array_append(v_detail, '期待=42501/42501 実際=' || v_state_a || '/' || v_state_b);
+    v_detail := array_append(v_detail, '期待=OK/42501/42501/42501/42501 実際=' || v_state_a || '/' || v_state_b || '/' || v_state_c || '/' || v_state_d || '/' || v_state_e);
   END IF;
-  v_name := array_append(v_name, 'デプロイの処理と API は、schema_migrations を読めない');
+  v_name := array_append(v_name, 'デプロイの処理は schema_migrations を読めるが書けず、API は読めない');
 
   -- すべての検証（特に一時表作成拒否の検証）が終わってから結果出力用の一時表を作る
   RESET ROLE;
