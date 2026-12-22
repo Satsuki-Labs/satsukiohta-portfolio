@@ -96,41 +96,42 @@ func syncTree(ctx context.Context, dir string) error {
 }
 
 func (j *job) recover(ctx context.Context) error {
-	s := j.state
-	var id int64
-	pending, switched := false, true
-	if s != nil {
-		id = s.ID
-		if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+" AND s.deploy_id=$1)", id).Scan(&pending); err != nil {
-			return err
-		}
-	}
-	if pending && s.Phase == "applying" {
-		current, err := j.current()
-		if err != nil {
-			return err
-		}
-		target := j.releasePath(s.Target)
-		switched = current != nil && *current == target
-		if !switched && !s.Manual {
-			if err := os.RemoveAll(target); err != nil {
-				return err
-			}
-			if err := syncPath(j.releasePath("")); err != nil {
-				return err
-			}
-		}
-	}
-	var orphan bool
-	if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+" AND s.deploy_id<>$1)", id).Scan(&orphan); err != nil {
+	current, err := j.current()
+	if err != nil {
 		return err
 	}
-	if s == nil && !orphan {
-		return nil
+	if s := j.state; s != nil {
+		var pending bool
+		if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+" AND s.deploy_id=$1)", s.ID).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			target := j.releasePath(s.Target)
+			if s.Phase == "rolling_back" || current != nil && *current == target {
+				_, err := j.resume(ctx)
+				return err
+			}
+			if !s.Manual {
+				if err := os.RemoveAll(target); err != nil {
+					return err
+				}
+				if err := syncPath(j.releasePath("")); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	if !pending || !switched {
-		// 復旧待ちの間に始めた適用が中断すると、API が止まっているか、別のバージョンのまま残ることがあります。
-		// 応答だけではバージョンを区別できないため、記録を片付ける前に必ず再起動します。
+	var interrupted bool
+	if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+")").Scan(&interrupted); err != nil {
+		return err
+	}
+	if !interrupted {
+		return j.clear()
+	}
+	// ここに残るのは、切り替え前に中断したデプロイです。復旧待ちの間に始めたものなら、API が止まっているか、
+	// 別のバージョンのまま残っていることがあります。応答だけではバージョンを区別できないため、必ず再起動します。
+	event := "failed"
+	if current != nil {
 		ready, err := j.restartCurrent(ctx)
 		if err != nil {
 			return err
@@ -139,33 +140,21 @@ func (j *job) recover(ctx context.Context) error {
 			j.stalled = true
 			return nil
 		}
+		// 前のバージョンの起動を確かめたので、復旧したことが通知される rolled_back にします。
+		event = "rolled_back"
 	}
-	if s != nil && !pending {
-		if err := j.clear(); err != nil {
-			return err
-		}
-	}
-	// 状態ファイルと対応しない開始行は、切り替え前の中断として片付けます。
-	if _, err := j.db.Exec(ctx, "INSERT INTO deploys(event,started_deploy_id) SELECT 'failed',s.deploy_id"+unfinished+" AND s.deploy_id<>$1", id); err != nil {
+	if err := syncPath(j.root); err != nil {
 		return err
 	}
-	if !pending {
-		return nil
+	if _, err := j.db.Exec(ctx, "INSERT INTO deploys(event,started_deploy_id) SELECT $1,s.deploy_id"+unfinished, event); err != nil {
+		return err
 	}
-	if !switched {
-		return j.finish(ctx, "failed")
-	}
-	_, err := j.resume(ctx)
-	return err
+	log.Printf("切り替え前に中断したデプロイを %s と記録しました", event)
+	return j.clear()
 }
 
-// まだ何も配置していないときは成功とみなします。
 func (j *job) restartCurrent(ctx context.Context) (bool, error) {
-	current, err := j.current()
-	if err != nil || current == nil {
-		return err == nil, err
-	}
-	err = j.restart(ctx)
+	err := j.restart(ctx)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

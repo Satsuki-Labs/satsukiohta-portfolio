@@ -48,8 +48,8 @@ func Test中断したデプロイを次の回で片付ける(t *testing.T) {
 		events      string
 		current     int
 	}{
-		{"状態ファイルなし", "", false, "failed,started,succeeded", 2},
-		{"切り替え前", "applying", false, "failed,started,succeeded", 2},
+		{"状態ファイルなし", "", false, "rolled_back,started,succeeded", 2},
+		{"切り替え前", "applying", false, "rolled_back,started,succeeded", 2},
 		{"切り替え後", "applying", true, "succeeded", 2},
 		{"ロールバック中", "rolling_back", true, "rolled_back", 1},
 	} {
@@ -136,8 +136,25 @@ func Test復旧待ちの間に始めた適用が中断しても使用中のバ�
 		must(t, os.Remove(filepath.Join(f.root, "running")))
 		f.runOK()
 		f.checkCurrent(1)
-		f.checkEvents("started,succeeded,started,failed")
-		f.checkSent(1, 2)
+		f.checkEvents("started,succeeded,started,rolled_back")
+		f.checkSent(2, 2)
+	}
+}
+
+func Test終了を記録した後の中断ではAPIを再起動しない(t *testing.T) {
+	f := setup(t)
+	f.deploy(1)
+	var id int64
+	must(t, f.db.QueryRow(t.Context(), "SELECT max(deploy_id) FROM deploys WHERE event='started'").Scan(&id))
+	b, err := json.Marshal(deployState{ID: id, Target: f.name(1), Phase: "applying"})
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(f.root, "deploy-state.json"), b, 0600))
+	must(t, os.Remove(f.systemctl))
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkEvents("started,succeeded")
+	if _, err := os.Stat(filepath.Join(f.root, "deploy-state.json")); !os.IsNotExist(err) {
+		t.Fatal("状態ファイルが残っています")
 	}
 }
 
