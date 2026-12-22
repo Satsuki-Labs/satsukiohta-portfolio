@@ -59,6 +59,11 @@ resource "cloudflare_ruleset" "cache" {
           mode = "respect_origin"
         }
 
+        # 指定しないと、ゾーンの既定の Browser Cache TTL（4 時間）が本番の短い値を上書きする。
+        browser_ttl = {
+          mode = "respect_origin"
+        }
+
         cache_key = {
           custom_key = {
             query_string = {
