@@ -100,16 +100,17 @@ func (j *job) recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	lost := false
 	if s := j.state; s != nil {
 		var started, ended bool
 		if err := j.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM deploys WHERE deploy_id=$1 AND event='started'),
  EXISTS(SELECT 1 FROM deploys WHERE started_deploy_id=$1)`, s.ID).Scan(&started, &ended); err != nil {
 			return err
 		}
-		// DB だけを以前の状態に復元すると、開始の記録がないまま状態ファイルが残ります。
-		lost = !started
-		if started && !ended {
+		// DB だけを以前の状態に復元すると起こります。どちらが正しいか判断できないため、何も変えずに終了します。
+		if !started {
+			return errors.New("deploy-state.json に対応する開始の記録が DB にありません。README の「DB だけを復元した場合」に従って確認してください")
+		}
+		if !ended {
 			target := j.releasePath(s.Target)
 			if s.Phase == "rolling_back" || current != nil && *current == target {
 				_, err := j.resume(ctx)
@@ -129,7 +130,7 @@ func (j *job) recover(ctx context.Context) error {
 	if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+")").Scan(&interrupted); err != nil {
 		return err
 	}
-	if !interrupted && !lost {
+	if !interrupted {
 		return j.clear()
 	}
 	// ここに残るのは、切り替え前に中断したデプロイです。復旧待ちの間に始めたものなら、API が止まっているか、

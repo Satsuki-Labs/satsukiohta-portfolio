@@ -76,7 +76,7 @@ func (j *job) send(ctx context.Context, r result) error {
 	url := "https://github.com/Satsuki-Labs/satsukiohta-portfolio/commit/" + r.sha
 	message := fmt.Sprintf("[portfolio-web] デプロイ成功 %s（前のバージョン: %s）\n%s", target, previous, url)
 	if r.event != "succeeded" {
-		title := "⚠️ *[portfolio-web] デプロイが完了しませんでした。前のバージョンで稼働しています*"
+		title := "⚠️ *[portfolio-web] デプロイが完了しませんでした。前のバージョンの稼働を確認しました*"
 		if r.event == "unavailable" {
 			title = "🚨 *[portfolio-web] ロールバックに失敗しました。サイトの API が止まっているおそれがあります*"
 			if j.state.Previous == nil {
