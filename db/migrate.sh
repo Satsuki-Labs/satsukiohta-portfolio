@@ -42,7 +42,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROLES_SQL="${SCRIPT_DIR}/roles.sql"
 MIGRATIONS_DIR="${SCRIPT_DIR}/migrations"
 
-# 0. 流す前の前提を確認する（違えば何も変えずに止まる）。
+# 0. 適用前の前提を確認する（満たさなければ何も変更せずに終了する）。
 if [[ ! -f "${ROLES_SQL}" || ! -r "${ROLES_SQL}" ]]; then
   echo "Error: ${ROLES_SQL} が見つからないか読めません。何も変えずに終了します。" >&2
   exit 1
@@ -152,7 +152,7 @@ if [[ "${db_exists}" == "1" ]]; then
   fi
 fi
 
-# 2. 適用済みの番号と、手元のファイルの整合を確かめる（roles.sql を流す前に検証する）。
+# 2. 適用済みの番号と、migrations/ のファイルの整合を確認する（roles.sql を適用する前に検証する）。
 for ((i = 1; i <= ${#applied_nums[@]}; i++)); do
   if [[ -z "${applied_name[${i}]+x}" ]]; then
     printf 'Error: 適用済みの番号が 0001 から抜けなく続いていません（欠番: %04d）。何も流さずに終了します。\n' "${i}" >&2
@@ -200,7 +200,7 @@ if [[ "${mode}" == "status" ]]; then
   exit 0
 fi
 
-# 3. roles.sql を DB postgres で流す（何度流しても同じ）。
+# 3. roles.sql を DB postgres で実行する（何度実行しても同じ結果になる）。
 echo "=== roles.sql の適用 ==="
 run_psql -d postgres -f - < "${ROLES_SQL}"
 echo

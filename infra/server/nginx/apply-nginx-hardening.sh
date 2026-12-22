@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）の nginx.service に systemd の守り（drop-in）を適用する。
+# 本番 VM（portfolio-web）の nginx.service に systemd のハードニング設定（drop-in）を適用する。
 # restart または reload に失敗したときは drop-in を動かす直前の状態に戻し、終了コード 1 で終わる。
 # sudo で実行する。
 set -euo pipefail
@@ -40,7 +40,7 @@ if [[ -f "${DROPIN_FILE}" ]]; then
   cp -p -- "${DROPIN_FILE}" "${work_dir}/portfolio-hardening.conf"
 fi
 
-# 前の drop-in があれば書き戻し、なければ消す。
+# 前の drop-in があれば元に戻し、なければ削除する。
 revert_dropin() {
   if [[ -f "${work_dir}/portfolio-hardening.conf" ]]; then
     install -m 0644 -o root -g root "${work_dir}/portfolio-hardening.conf" "${DROPIN_FILE}" || true
@@ -49,7 +49,7 @@ revert_dropin() {
   fi
   rmdir --ignore-fail-on-non-empty "${DROPIN_DIR}" 2>/dev/null || true
   systemctl daemon-reload || true
-  # 失敗した起動の回数を消してから起動する（StartLimitBurst に当たって起動できないのを防ぐ）。
+  # 起動の失敗回数をリセットしてから起動する（StartLimitBurst に達して起動できなくなるのを防ぐ）。
   systemctl reset-failed nginx || true
   systemctl restart nginx || true
 }
@@ -97,7 +97,7 @@ if [[ "${reload_rc}" -ne 0 ]] || ! wait_nginx_active; then
 fi
 printf '[OK] nginx reload: 守りを適用した状態で設定の読み直しに成功した\n'
 
-# systemd は drop-in の項目名の誤りを無視するため、効いている値を確かめる。
+# systemd は drop-in の項目名の誤りを無視するため、有効になっている値を確認する。
 settings="$(systemctl show nginx.service -p OOMPolicy,Restart,StartLimitBurst,StartLimitIntervalUSec 2>/dev/null | sort | paste -sd ' ' || true)"
 expected="OOMPolicy=continue Restart=on-failure StartLimitBurst=5 StartLimitIntervalUSec=1min"
 if [[ "${settings}" != "${expected}" ]]; then

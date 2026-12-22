@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cloudflare の公開 API から IPv6 の範囲を取得し、ipset（cloudflare-v6）と比較・反映する。
+# Cloudflare の公開 API から IPv6 の IP レンジを取得し、ipset（cloudflare-v6）と比較・反映する。
 # 引数なしは確認のみ（何も変更しない）。--apply SHA256 を付けたときだけ、一致する一覧で ipset を入れ替えて保存する。sudo で実行する。
 set -euo pipefail
 

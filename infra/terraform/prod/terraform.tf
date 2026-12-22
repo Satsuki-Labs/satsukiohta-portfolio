@@ -1,5 +1,5 @@
-# HashiCorp の署名の鍵が盗まれた件に備え、本体と google の版を "=" で固定する。
-# 公式の手当てが終わるまで terraform init -upgrade は実行しない。
+# HashiCorp の署名鍵の漏洩（2026-12 に報道）に備え、Terraform 本体と google プロバイダーのバージョンを "=" で固定する。
+# 公式の対応が完了するまで terraform init -upgrade は実行しない。
 terraform {
   required_version = "= 1.17.2"
   required_providers {

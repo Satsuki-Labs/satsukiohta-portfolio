@@ -1,4 +1,4 @@
-# 手元から渡す値。値そのものは terraform.tfvars（公開のリポジトリに入れない）に書く。
+# 手元から渡す値。値そのものは terraform.tfvars（公開リポジトリに含めない）に書く。
 
 variable "project_id" {
   description = "本番の Google Cloud プロジェクトの ID"
@@ -6,7 +6,7 @@ variable "project_id" {
 }
 
 variable "admin_username" {
-  description = "初期設定で作る、VM の中のユーザーの名前"
+  description = "初期設定で作成する、VM 内のユーザーの名前"
   type        = string
 
   validation {
@@ -16,7 +16,7 @@ variable "admin_username" {
 }
 
 variable "ssh_public_key_path" {
-  description = "VM に置く SSH の公開鍵のファイルのパス（手元の PC）"
+  description = "VM に登録する SSH 公開鍵のファイルのパス（手元の PC）"
   type        = string
 }
 
@@ -32,7 +32,7 @@ variable "serial_password_hash" {
 }
 
 variable "tailscale_auth_key" {
-  description = "Tailscale に参加する1回だけの鍵（VM を作るときだけ使う）"
+  description = "Tailscale に参加するための one-off の認証キー（VM の作成時だけ使う）"
   type        = string
   sensitive   = true
 }

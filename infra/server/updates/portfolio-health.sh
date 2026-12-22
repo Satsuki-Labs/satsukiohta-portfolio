@@ -300,7 +300,7 @@ check_failed_units() {
   fi
 }
 
-# 9. 入っていない更新（apt list --upgradable の一覧）
+# 9. 未適用の更新（apt list --upgradable の一覧）
 check_upgradable_packages() {
   local apt_out="" apt_rc=0
   local -a pkgs=() shown=()
@@ -342,11 +342,11 @@ check_firewall
 check_failed_units
 check_upgradable_packages
 
-# TODO(DB・API導入後): 前の日の訪問者の数の行があるか、ハッシュの数の上限を超えた日がないかを確かめる。
+# TODO(訪問者数の集計の実装後): 前日の訪問者数の行があるか、ハッシュ数の上限を超えた日がないかを確認する。
 
 printf 'portfolio-health: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 
-# TODO: NG・要確認があれば Slack へ通知し、送信後に Healthchecks.io へ合図を送る。
+# Slack への通知と Healthchecks.io への ping は portfolio-run-report.sh が行う。
 
 if (( ng_count > 0 )); then
   exit 1

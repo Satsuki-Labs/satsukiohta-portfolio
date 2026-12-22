@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本番 VM（portfolio-web）に Portfolio API の実行ファイルと systemd ユニットを配置して反映する。
-# 何度動かしても同じ結果になる。前提を満たさないときは何も変えずに止まる。
+# 何度実行しても同じ結果になる。前提を満たさないときは何も変更せずに終了する。
 # ユニットの検証・起動確認に失敗したとき、または途中で中断されたときは、ユニットファイルと current のリンク先を動かす直前の状態に戻す（作成したユーザーと releases/ の下は残す）。sudo で実行する。
 set -euo pipefail
 
@@ -33,7 +33,7 @@ CURRENT_LINK="${OPT_ROOT}/current"
 API_SOCKET="/run/portfolio-api/api.sock"
 STATE_DIR="/var/lib/portfolio"
 
-# 0. 前提を確認する（どれか違えば何も変えずに止まる）。
+# 0. 前提を確認する（1 つでも満たさなければ何も変更せずに終了する）。
 for cmd in od sha256sum adduser getent install ln mv rm cp readlink mktemp systemctl systemd-analyze curl ps ss stat runuser psql free awk tr tail; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
@@ -242,7 +242,7 @@ fi
 # 2. 実行ファイルをバージョンごとのディレクトリに配置する。
 install -d -m 0755 -o root -g root "${OPT_ROOT}" "${RELEASES_DIR}"
 if [[ ! -e "${release_dir}" ]]; then
-  # 一時ディレクトリで組み立ててから名前を変え、途中で止まっても中途半端な版が残らないようにする。
+  # 一時ディレクトリで組み立ててから名前を変え、途中で止まっても不完全なバージョンのディレクトリが残らないようにする。
   release_tmp="$(mktemp -d "${RELEASES_DIR}/.release.tmp.XXXXXX")"
   chmod 0755 "${release_tmp}"
   install -d -m 0755 -o root -g root "${release_tmp}/bin"

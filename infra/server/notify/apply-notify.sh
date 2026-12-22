@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）に通知用スクリプトと systemd drop-in を配置し、動作を確かめる。
-# sudo で実行する。何度動かしても同じ結果になる。--no-run を付けると配置と設定の確認だけ行う。
+# 本番 VM（portfolio-web）に通知用スクリプトと systemd drop-in を配置し、動作を確認する。
+# sudo で実行する。何度実行しても同じ結果になる。--no-run を付けると配置と設定の確認だけ行う。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
@@ -39,7 +39,7 @@ REQUIRED_CREDS=(
   "hc-ping-cert-check"
 )
 
-# 0. 前提の確認（どれかが違えば何も変えずに止まる。秘密の値は出さない）。
+# 0. 前提の確認（1 つでも満たさなければ何も変更せずに終了する。秘密の値は出さない）。
 for cmd in curl python3 systemctl journalctl install stat; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
@@ -132,7 +132,7 @@ else
 fi
 echo
 
-# 2. 確かめて出す（どれが失敗しても最後まで進む）。
+# 2. 設定と動作を確認し、結果を出力する（どれが失敗しても最後まで進む）。
 echo "=== 設定と動作の確認 ==="
 
 check_exec_start() {

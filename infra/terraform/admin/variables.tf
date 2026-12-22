@@ -1,4 +1,4 @@
-# 手元から渡す値。値そのものは terraform.tfvars（公開のリポジトリに入れない）に書く。
+# 手元から渡す値。値そのものは terraform.tfvars（公開リポジトリに含めない）に書く。
 
 variable "billing_account_id" {
   description = "対象の請求先アカウント ID"
@@ -6,7 +6,7 @@ variable "billing_account_id" {
 }
 
 variable "admin_project_id" {
-  description = "請求停止の仕組みと予算を管理する、管理用プロジェクトの ID"
+  description = "課金の自動停止と予算を管理する、管理用プロジェクトの ID"
   type        = string
 }
 
@@ -26,13 +26,13 @@ variable "budget_id" {
 }
 
 variable "simulate" {
-  description = "true のときは請求を外さずログと通知だけを行う。動作確認後に false へ切り替える"
+  description = "true のときは請求先アカウントのリンクを解除せず、ログと通知だけを行う。動作確認後に false へ切り替える"
   type        = bool
   default     = true
 }
 
 variable "test_project_id" {
-  description = "請求を外す動作を実際に試すための使い捨てプロジェクトの ID。空でないときは停止先をこのプロジェクトだけにする"
+  description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string
   default     = ""
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 外部 IPv6 だけで本番が接続する各宛先・時刻合わせ・Tailscale に到達できるかを確認する。
+# 外部 IPv6 だけで本番が接続する各宛先・時刻同期・Tailscale に到達できるかを確認する。
 # 読み取り専用。sudo なしで実行する。
 set -euo pipefail
 

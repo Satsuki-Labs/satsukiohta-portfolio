@@ -12,7 +12,7 @@ resource "google_compute_instance" "web" {
   zone         = "us-west1-b"
   tags         = ["portfolio-web"]
 
-  # 誤って消さないよう削除の保護を付ける。作り直すときは先に false にして apply する。
+  # 誤って削除しないよう削除保護を有効にする。再作成するときは先に false にして apply する。
   deletion_protection = true
 
   boot_disk {
@@ -41,7 +41,7 @@ resource "google_compute_instance" "web" {
   }
 
   # OS Login とプロジェクトの SSH 鍵は無効にする。
-  # シリアルコンソールを開けるときだけ、接続確認用の ssh-keys をメタデータに置く。
+  # シリアルコンソールを開けるときだけ、接続確認用の ssh-keys をメタデータに登録する。
   metadata = merge(
     {
       user-data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
@@ -59,7 +59,7 @@ resource "google_compute_instance" "web" {
     } : {}
   )
 
-  # 新しいイメージが出ても、Tailscale の鍵を替えても、VM を作り直さない。
+  # 新しいイメージが公開されても、Tailscale の認証キーを変更しても、VM を再作成しない。
   lifecycle {
     ignore_changes = [
       boot_disk[0].initialize_params[0].image,

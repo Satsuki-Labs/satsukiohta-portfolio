@@ -1,11 +1,11 @@
-# 本番の VPC。既存の資源に合わせ、network_firewall_policy_enforcement_order は既定（AFTER_CLASSIC_FIREWALL）のままにする。
+# 本番の VPC。既存のリソースに合わせ、network_firewall_policy_enforcement_order は既定（AFTER_CLASSIC_FIREWALL）のままにする。
 resource "google_compute_network" "main" {
   name                    = "portfolio-vpc"
   auto_create_subnetworks = false
   routing_mode            = "REGIONAL"
 }
 
-# 本番のサブネット。取り込んだうえで外部の IPv6（dual-stack）を足す。
+# 本番のサブネット。import したうえで外部 IPv6（dual-stack）を追加する。
 resource "google_compute_subnetwork" "main" {
   name                     = "portfolio-subnet"
   region                   = "us-west1"

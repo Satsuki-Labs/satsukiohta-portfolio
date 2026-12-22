@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本番 VM（portfolio-web）のファイアウォール（rules.v4 / rules.v6 と起動用ユニット）を適用する。
-# 自動ロールバック（10分）を仕込んでから適用し、アドレス受け取りと外への到達を確認する。sudo で実行する。
+# 自動ロールバック（10分）を設定してから適用し、アドレスの取得と外部への疎通を確認する。sudo で実行する。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
@@ -37,7 +37,7 @@ ROLLBACK_SECONDS=600
 # shellcheck source=/dev/null
 source "${LIB_DIR}/rollback.sh"
 
-# 0. 必要なコマンドと配置元のファイルを確認する（パッケージは入れない）。
+# 0. 必要なコマンドと配置元のファイルを確認する（パッケージはインストールしない）。
 if ! command -v ipset >/dev/null 2>&1; then
   echo "Error: ipset コマンドが見つかりません。何も変更せずに終了します。" >&2
   echo "先に ${README_PATH} の「ipset を入れる」の手順を実行してから、もう一度動かしてください。" >&2
@@ -58,7 +58,7 @@ for src in "${SRC_RULES_V4}" "${SRC_RULES_V6}" "${SRC_SCRIPT}" "${SRC_SERVICE}";
   fi
 done
 
-# 1. 初回かどうかを判定し、初回なら未知のルールがないことを確かめる。
+# 1. 初回かどうかを判定し、初回なら未知のルールがないことを確認する。
 is_first_time=0
 if [[ ! -d "${FW_ETC_DIR}" ]]; then
   is_first_time=1
@@ -74,7 +74,7 @@ if [[ "${is_first_time}" -eq 1 ]]; then
   fi
 fi
 
-# 2. ロールバック用の退避と戻すスクリプトを作成する。
+# 2. ロールバック用のバックアップとロールバックスクリプトを作成する。
 assert_rollback_not_active "${ROLLBACK_NAME}"
 
 state_dir="$(rollback_state_dir "${ROLLBACK_NAME}")"
@@ -240,7 +240,7 @@ exit "${rc}"
 EOF
 chmod 0700 "${rollback_script}"
 
-# 3. 10分後に自動ロールバックするタイマーを仕込む。
+# 3. 10分後に自動ロールバックするタイマーを設定する。
 arm_rollback "${ROLLBACK_NAME}" "${ROLLBACK_SECONDS}" "${rollback_script}"
 
 # 以降（手順 4 と 5）は、途中で失敗しても必ず手順 6 の案内まで進める。
@@ -285,7 +285,7 @@ else
 fi
 echo
 
-# 5. 反映後の確かめを行う（どれが失敗しても止めずに最後まで進む）。
+# 5. 反映後の確認を行う（どれが失敗しても止めずに最後まで進む）。
 echo "=== 読み込まれたルールと ipset ==="
 echo "--- iptables -S ---"
 if ! iptables -S; then

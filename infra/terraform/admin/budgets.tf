@@ -7,13 +7,13 @@ resource "google_pubsub_topic" "billing_guard" {
   depends_on = [google_project_service.admin_apis["pubsub.googleapis.com"]]
 }
 
-# 手動で作成した既存の予算を state に取り込む。
+# 手動で作成した既存の予算を state に import する。
 import {
   to = google_billing_budget.portfolio
   id = "billingAccounts/${var.billing_account_id}/budgets/${var.budget_id}"
 }
 
-# ポートフォリオ（本番 + 管理用）の予算。無料枠のみを引き、特典クレジットは引かない。
+# ポートフォリオ（本番 + 管理用）の予算。費用から無料枠のみを差し引き、特典クレジットは差し引かない。
 resource "google_billing_budget" "portfolio" {
   billing_account = var.billing_account_id
   display_name    = "portfolio"

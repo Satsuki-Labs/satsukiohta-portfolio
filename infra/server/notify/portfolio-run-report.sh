@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 定期確認コマンドを動かし、出力をそのまま標準出力（journal）に流したうえで、
-# 結果に応じて Slack 通知と Healthchecks.io への合図を行う。
+# 定期確認コマンドを実行し、出力をそのまま標準出力（journal）に出力したうえで、
+# 結果に応じて Slack 通知と Healthchecks.io への ping を行う。
 set -euo pipefail
 umask 077
 # bash 5.2+ の patsub_replacement により ${s//</&lt;} の & が一致文字列に展開されるのを防ぐ。
@@ -78,7 +78,7 @@ work_dir="$(mktemp -d "${TMPDIR:-/tmp}/portfolio-run-report.XXXXXXXXXX")"
 out_file="${work_dir}/output.log"
 msg_file="${work_dir}/message.txt"
 
-# 1. 命令を実行し、標準出力・標準エラーをまとめて受け取り、そのまま標準出力（journal）へ出す。
+# 1. コマンドを実行し、標準出力・標準エラーをまとめて受け取り、そのまま標準出力（journal）へ出す。
 cmd_rc=0
 { "${cmd[@]}"; } > "${out_file}" 2>&1 || cmd_rc=$?
 cat "${out_file}"
@@ -267,7 +267,7 @@ if [[ -n "${kind}" ]]; then
   fi
 fi
 
-# 5. 送るものがなかった、または Slack へ送れたときだけ Healthchecks.io へ合図を送る。
+# 5. 送るものがなかった、または Slack へ送れたときだけ Healthchecks.io へ ping を送る。
 ping_failed=0
 if (( ! notify_failed )); then
   ping_rc=0
@@ -278,7 +278,7 @@ if (( ! notify_failed )); then
   fi
 fi
 
-# 6. 終了コード：命令が 0 以外ならその値。命令が 0 で、Slack か合図が失敗したら 1。
+# 6. 終了コード：コマンドが 0 以外ならその値。コマンドが 0 で、Slack か ping が失敗したら 1。
 if (( cmd_rc != 0 )); then
   exit "${cmd_rc}"
 fi

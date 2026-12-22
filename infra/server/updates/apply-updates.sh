@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）の自動更新・条件付き再起動・毎日の状態確認を配置して有効化する。
-# sudo で実行する。何度動かしても同じ結果になる。
+# 本番 VM（portfolio-web）の自動更新・条件付き再起動・日次ヘルスチェックを配置して有効化する。
+# sudo で実行する。何度実行しても同じ結果になる。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
@@ -27,7 +27,7 @@ SRC_HEALTH_TMR="${SCRIPT_DIR}/portfolio-health.timer"
 
 AUTO_UPGRADES_FILE="/etc/apt/apt.conf.d/20auto-upgrades"
 
-# 0. 必要なコマンド、配置元のファイル、イメージの前提を確認する（違えば何も変えずに止まる）。
+# 0. 必要なコマンド、配置元のファイル、イメージの前提を確認する（満たさなければ何も変更せずに終了する）。
 for cmd in unattended-upgrade systemctl apt-config; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2

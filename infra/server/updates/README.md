@@ -1,18 +1,18 @@
-# 本番 VM（portfolio-web）の自動更新・再起動・状態確認手順
+# 本番 VM（portfolio-web）の自動更新・再起動・日次ヘルスチェック手順
 
-本番の VM（`portfolio-web`）で、夜間のセキュリティ更新、条件付きの自動再起動、および毎朝の健康状態の確認を行うための設定ファイルとスクリプトです。IP アドレス、ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
+本番の VM（`portfolio-web`）で、夜間のセキュリティ更新、条件付きの自動再起動、および日次ヘルスチェックを行うための設定ファイルとスクリプトです。IP アドレス、ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
 
-- **セキュリティ更新（`unattended-upgrades`）**：イメージの既定設定を生かしつつ、一覧の更新を JST 02:00 ごろ、セキュリティ更新の適用を JST 03:00 ごろに動かします。朝の定期処理や JST 00:10 の再起動と重ねません。
+- **セキュリティ更新（`unattended-upgrades`）**：イメージの既定設定を生かしつつ、パッケージリストの更新（`apt update`）を JST 02:00 ごろ、セキュリティ更新の適用を JST 03:00 ごろに実行します。朝の定期処理や JST 00:10 の再起動と重ねません。
 - **条件付きの再起動（`portfolio-reboot.timer`）**：再起動が必要な日だけ、JST 00:10 に再起動します（条件を満たさない場合は翌日に持ち越します）。
-- **毎日の状態確認（`portfolio-health.timer`）**：JST 07:20 に更新の実行・失敗、パッケージ状態、再起動待ち、タイマー、ファイアウォール、失敗ユニット、対象外の保留更新を確認し、結果を journal に残します。
+- **日次ヘルスチェック（`portfolio-health.timer`）**：JST 07:20 に更新の実行・失敗、パッケージ状態、再起動待ち、タイマー、ファイアウォール、失敗ユニット、対象外の保留更新を確認し、結果を journal に残します。Slack への通知と死活監視は [`../notify/README.md`](../notify/README.md) を参照してください。
 
-VM の時計の地域は `Etc/UTC` のまま変更せず、systemd タイマーに `Asia/Tokyo` を指定して JST で動作させます。
+VM のタイムゾーンは `Etc/UTC` のまま変更せず、systemd タイマーに `Asia/Tokyo` を指定して JST で動作させます。
 
 ## ファイル一覧
 
-- `52portfolio-unattended-upgrades`：unattended-upgrades 用の追加設定（`/etc/apt/apt.conf.d/` に配置。自動再起動の無効化と syslog/journal 出力の有効化のみ）
-- `apt-daily.timer.d/portfolio.conf`：`apt-daily.timer` の時刻を JST 02:00（最大 30 分のばらつき）に変更するドロップイン
-- `apt-daily-upgrade.timer.d/portfolio.conf`：`apt-daily-upgrade.timer` の時刻を JST 03:00（最大 30 分のばらつき）に変更するドロップイン
+- `52portfolio-unattended-upgrades`：unattended-upgrades 用の追加設定（`/etc/apt/apt.conf.d/` に配置。自動再起動の無効化、syslog/journal 出力の有効化、パッケージリストの取得失敗をエラーとして扱う設定のみ）
+- `apt-daily.timer.d/portfolio.conf`：`apt-daily.timer` の時刻を JST 02:00（最大 30 分のランダム遅延）に変更するドロップイン
+- `apt-daily-upgrade.timer.d/portfolio.conf`：`apt-daily-upgrade.timer` の時刻を JST 03:00（最大 30 分のランダム遅延）に変更するドロップイン
 - `portfolio-reboot.sh`：再起動の条件を確認して必要時のみ再起動するスクリプト（`/usr/local/sbin/` に配置）
 - `portfolio-reboot.service`：`portfolio-reboot.sh` を実行する oneshot ユニット（`/etc/systemd/system/` に配置）
 - `portfolio-reboot.timer`：毎日 JST 00:10 に `portfolio-reboot.service` を動かすタイマー（`/etc/systemd/system/` に配置）
@@ -25,37 +25,38 @@ VM の時計の地域は `Etc/UTC` のまま変更せず、systemd タイマー�
 
 | 処理 | ユニット | JST | UTC | 備考 |
 |---|---|---|---|---|
-| apt の一覧の更新 | `apt-daily.timer` | 02:00（+ 最大 30 分） | 17:00（+ 最大 30 分） | `Persistent=true`（既定） |
+| パッケージリストの更新 | `apt-daily.timer` | 02:00（+ 最大 30 分） | 17:00（+ 最大 30 分） | `Persistent=true`（既定） |
 | セキュリティ更新の適用 | `apt-daily-upgrade.timer` | 03:00（+ 最大 30 分） | 18:00（+ 最大 30 分） | `Persistent=true`（既定） |
-| 条件付き再起動 | `portfolio-reboot.timer` | 00:10 | 15:10 | `Persistent=` なし（逃した分を昼に動かさない） |
-| 毎日の状態確認 | `portfolio-health.timer` | 07:20 | 22:20 | `Persistent=true` |
+| 条件付き再起動 | `portfolio-reboot.timer` | 00:10 | 15:10 | `Persistent=` なし（逃した分を昼に実行しない） |
+| 日次ヘルスチェック | `portfolio-health.timer` | 07:20 | 22:20 | `Persistent=true` |
 
 ## 実行手順
 
-### 1. VM に写す
+### 1. VM にコピーする
 
-手元の PC から、リポジトリの `infra/server/` を Tailscale 経由の `scp` で VM のホームディレクトリ（`~/`）に写します（`scp` のつなぎ方は [`../base/README.md`](../base/README.md) の手順 1 を参照してください）。
+手元の PC から、リポジトリの `infra/server/` を Tailscale 経由の `scp` で VM のホームディレクトリ（`~/`）にコピーします（`scp` の接続方法は [`../base/README.md`](../base/README.md) の手順 1 を参照してください）。
 
-Windows から写すと実行権限が付かないことがあるため、VM に SSH で入ったあとで実行権限を付けます。
+リポジトリのスクリプトは実行権限なしで管理しているため、VM に SSH でログインして実行権限を付けます。
 
 ```bash
 chmod +x ~/server/updates/*.sh
 ```
 
-### 2. `apply-updates.sh` を動かす
+### 2. `apply-updates.sh` を実行する
 
-`sudo` で実行します。何度動かしても同じ結果になります。イメージの前提（`/etc/apt/apt.conf.d/20auto-upgrades` に `APT::Periodic::Unattended-Upgrade "1";` があることなど）を満たさない場合は何も変えずに止まります。
+`sudo` で実行します。何度実行しても同じ結果になります。イメージの前提（`/etc/apt/apt.conf.d/20auto-upgrades` に `APT::Periodic::Unattended-Upgrade "1";` があることなど）を満たさない場合は何も変更せずに終了します。
 
 ```bash
 sudo ~/server/updates/apply-updates.sh
 ```
 
-- 出力の `apt-config dump`、`TimersCalendar`、4 つのタイマーの `active` 状態、`portfolio-reboot.sh --dry-run` がすべて `[OK]` であることを確かめます。
+- 適用の直後に、セキュリティ更新が 1 回実行されることがあります（タイマーの時刻を変えて起動し直すと、実行されなかった分として扱われるため）。
+- 出力の `apt-config dump`、`TimersCalendar`、4 つのタイマーの `active` 状態、`portfolio-reboot.sh --dry-run` がすべて `[OK]` であることを確認します。
 - 末尾に表示される `portfolio-health.sh` の出力は VM の現在状態の確認であり、`apply-updates.sh` 自体の `OK / NG` 数には含まれません。
 
-## 確かめ方
+## 動作確認
 
-配置後に動作を手動で確かめたい場合は、以下を実行します。
+配置後に動作を手動で確認する場合は、以下を実行します。
 
 - 再起動の判断を試す（実際には再起動しません）：
 
@@ -63,14 +64,14 @@ sudo ~/server/updates/apply-updates.sh
 sudo /usr/local/sbin/portfolio-reboot.sh --dry-run
 ```
 
-- 状態の確かめを手で動かし、journal の出力を読む：
+- 日次ヘルスチェックを手動で実行し、journal の出力を確認する：
 
 ```bash
 sudo systemctl start portfolio-health.service
 sudo journalctl -u portfolio-health.service -n 30 --no-pager
 ```
 
-- セキュリティ更新の試し（実際にはパッケージを入れません）：
+- セキュリティ更新のドライラン（実際にはパッケージをインストールしません）：
 
 ```bash
 sudo unattended-upgrade --dry-run -v
@@ -85,16 +86,13 @@ sudo unattended-upgrade --dry-run -v
 3. `portfolio-rollback-*.timer` が動いている（設定変更の確認中に再起動してロールバック機構が消えるのを防ぐため）。
 4. `/run/portfolio-visits/` が存在し、その中に今日（JST）の日付（`YYYY-MM-DD`）で始まらないファイルが 1 つでもある（前日までの訪問者数の書き出しが終わっていないため）。
 
-## まだ入っていないもの
+## 未実装の項目
 
-以下の項目は後の工程で追加するため、この段階では入れていません。
-
-- Slack への通知と Healthchecks.io への合図（追加予定）。それまでは、`portfolio-health.service` の結果は journal にだけ残ります。
-- 前日の訪問者数の行があるか、ハッシュ数の上限を超えた日がないかの確認（DB と API の導入後に追加予定）。
+- 前日の訪問者数の行があるか、ハッシュ数の上限を超えた日がないかの確認（訪問者数の集計の実装後に追加予定）。
 
 ## 戻し方
 
-締め出される変更はないため、自動ロールバックは仕込みません。設定を元に戻す場合は次の順に実行します。
+SSH 接続に影響する変更はないため、自動ロールバックは使いません。設定を元に戻す場合は次の順に実行します。
 
 ```bash
 sudo systemctl disable --now portfolio-reboot.timer portfolio-health.timer

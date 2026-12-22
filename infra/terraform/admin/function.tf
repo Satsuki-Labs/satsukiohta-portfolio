@@ -1,6 +1,6 @@
 # --- Cloud Storage バケット（無料枠の対象である us-west1 / STANDARD、公開禁止） ---
 
-# 関数のソースコード（zip）置き場。billing-guard-build のみが読む。
+# 関数のソースコード（zip）の保存先。billing-guard-build のみが読む。
 resource "google_storage_bucket" "source" {
   project                     = var.admin_project_id
   name                        = "${var.admin_project_id}-billing-guard-source"
@@ -12,7 +12,7 @@ resource "google_storage_bucket" "source" {
   depends_on = [google_project_service.admin_apis["storage.googleapis.com"]]
 }
 
-# 設定ファイル（notify.json・monthly-limit.json）置き場。billing-guard のみが読む。
+# 設定ファイル（notify.json・monthly-limit.json）の保存先。billing-guard のみが読む。
 resource "google_storage_bucket" "config" {
   project                     = var.admin_project_id
   name                        = "${var.admin_project_id}-billing-guard-config"
@@ -24,7 +24,7 @@ resource "google_storage_bucket" "config" {
   depends_on = [google_project_service.admin_apis["storage.googleapis.com"]]
 }
 
-# その月の記録（month-state.json）置き場。billing-guard のみが読み書きする。
+# 当月の状態ファイル（month-state.json）の保存先。billing-guard のみが読み書きする。
 resource "google_storage_bucket" "state" {
   project                     = var.admin_project_id
   name                        = "${var.admin_project_id}-billing-guard-state"
@@ -76,7 +76,7 @@ resource "google_storage_bucket_object" "billing_guard_source" {
   source = data.archive_file.billing_guard_source.output_path
 }
 
-# --- Artifact Registry（無料枠 0.5GB を超えないよう最新2版だけ残す） ---
+# --- Artifact Registry（無料枠 0.5GB を超えないよう最新の 2 バージョンだけ残す） ---
 
 resource "google_artifact_registry_repository" "billing_guard" {
   project                = var.admin_project_id
@@ -134,11 +134,11 @@ resource "google_cloudfunctions2_function" "billing_guard" {
     min_instance_count               = 0
     available_memory                 = "256M"
     ingress_settings                 = "ALLOW_INTERNAL_ONLY"
-    # Cloud Storage や Slack が遅くても、請求を外すところまで届くように、既定の 60 秒より長くする。
-    # 待ち時間は main.py と decide.py で短く絞っている。動いた時間だけが課金の対象。
+    # Cloud Storage や Slack が遅くても、請求先アカウントのリンク解除まで完了できるように、既定の 60 秒より長くする。
+    # タイムアウトは main.py と decide.py で短く設定している。課金の対象は実行時間だけ。
     timeout_seconds = 300
 
-    # Webhook と合図の URL は state に入れないため、環境変数では渡さず CONFIG_BUCKET から読む。
+    # Webhook URL と Ping URL は state に入れないため、環境変数では渡さず CONFIG_BUCKET から読む。
     environment_variables = {
       TARGET_PROJECT_ID  = var.test_project_id != "" ? var.test_project_id : var.prod_project_id
       ADMIN_PROJECT_ID   = var.admin_project_id

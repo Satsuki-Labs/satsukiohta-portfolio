@@ -26,8 +26,8 @@ resource "google_project_service" "admin_apis" {
   disable_on_destroy = false
 }
 
-# プロジェクト番号は変数に持たず、データソースから引く。
-# 最初の plan で番号を確かめられるよう depends_on は付けない（cloudresourcemanager は README の手順で先に有効にする）。
+# プロジェクト番号は変数にせず、データソースから取得する。
+# 最初の plan で番号を読み取れるよう depends_on は付けない（cloudresourcemanager は README の手順で先に有効にする）。
 data "google_project" "admin" {
   project_id = var.admin_project_id
 }
@@ -54,7 +54,9 @@ resource "google_service_account" "billing_guard_build" {
   depends_on = [google_project_service.admin_apis["iam.googleapis.com"]]
 }
 
-# --- billing-guard の権限（足す形のみ。本番と使い捨てのみに付け、管理用プロジェクトには請求停止権限を付けない） ---
+# --- billing-guard の権限 ---
+# 既存の IAM ポリシーを置き換えない *_iam_member だけを使う。
+# 請求先アカウントのリンクを解除する権限は、本番とテスト用の一時プロジェクトだけに付け、管理用プロジェクトには付けない。
 
 resource "google_project_iam_member" "billing_guard_prod_billing_manager" {
   project = var.prod_project_id
@@ -72,7 +74,7 @@ resource "google_project_iam_member" "billing_guard_prod_browser" {
   depends_on = [google_project_service.admin_apis["cloudresourcemanager.googleapis.com"]]
 }
 
-# 使い捨てプロジェクトで本当に請求を外す試しをするときだけ権限を付ける。
+# テスト用の一時プロジェクトで、請求先アカウントのリンク解除を実際に試すときだけ権限を付ける。
 resource "google_project_iam_member" "billing_guard_test_billing_manager" {
   count = var.test_project_id != "" ? 1 : 0
 
@@ -114,7 +116,8 @@ resource "google_project_iam_member" "billing_guard_eventarc_receiver" {
   ]
 }
 
-# --- billing-guard-build の権限（足す形のみ。設定・記録バケットは読ませない） ---
+# --- billing-guard-build の権限 ---
+# 既存の IAM ポリシーを置き換えない *_iam_member だけを使う。設定用・状態用バケットの読み取りは許可しない。
 
 resource "google_project_iam_member" "billing_guard_build_log_writer" {
   project = var.admin_project_id
@@ -138,7 +141,7 @@ resource "google_project_iam_member" "billing_guard_build_ar_writer" {
   ]
 }
 
-# ソースのバケットとは別に、Cloud Run functions のビルドで使う内部バケットのみ読めるようにする。
+# ソース用バケットとは別に、Cloud Run functions のビルドで使う内部バケットのみ読めるようにする。
 resource "google_project_iam_member" "billing_guard_build_gcf_sources_viewer" {
   project = var.admin_project_id
   role    = "roles/storage.objectViewer"
