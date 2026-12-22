@@ -18,6 +18,8 @@ permissions: {}
 concurrency:
   group: release
   cancel-in-progress: false
+  # 待機中の実行を保持します。既定では、後から来た実行に取り消されます。
+  queue: max
 
 jobs:
   test:

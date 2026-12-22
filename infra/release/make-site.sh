@@ -37,7 +37,7 @@ if (( migration < 0 )); then
 fi
 
 mkdir -p -- "$out"
-entries=$(find "$out" -mindepth 1 -maxdepth 1 -printf x -quit)
+entries=$(find -H "$out" -mindepth 1 -maxdepth 1 -printf x -quit)
 if [[ -n $entries ]]; then
   echo "出力先が空ではありません。" >&2
   exit 1

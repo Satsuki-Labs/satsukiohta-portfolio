@@ -7,5 +7,6 @@ if (( $# == 0 )); then
 fi
 
 # revert で内容が元に戻った場合も、後続の変更として扱います。
-count=$(git rev-list --count --first-parent HEAD..origin/main -- "$@") || exit 2
+# on.push.paths と同じく、* が / に一致しないように :(glob) を付けます。
+count=$(git rev-list --count --first-parent HEAD..origin/main -- "${@/#/:(glob)}") || exit 2
 [[ $count == 0 ]]
