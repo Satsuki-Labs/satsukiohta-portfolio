@@ -102,6 +102,7 @@ class FakeEnvironment:
         state_json: str | None = None,
         state_generation: int = 0,
         state_read_error: Exception | None = None,
+        state_write_error: Exception | None = None,
         billing_state: BillingState | Exception = BillingState.ENABLED,
         disable_error: Exception | None = None,
         fail_slack_on_calls: set[int] | None = None,
@@ -123,6 +124,7 @@ class FakeEnvironment:
         self.state_json = state_json
         self.state_generation = state_generation
         self.state_read_error = state_read_error
+        self.state_write_error = state_write_error
         self.billing_state = billing_state
         self.disable_error = disable_error
         self.fail_slack_on_calls = set(fail_slack_on_calls or ())
@@ -161,6 +163,8 @@ class FakeEnvironment:
         self.events.append(
             ("write_state", (bucket, name, if_generation_match, content))
         )
+        if self.state_write_error is not None:
+            raise self.state_write_error
         if self.always_conflict_write:
             self.state_generation += 1
             raise StateConflictError("generation mismatch")
@@ -1080,6 +1084,7 @@ class TestBillingGuardDecide(unittest.TestCase):
                 "costIntervalStart": "2026-12-01T08:00:00Z",
                 "sentThresholds": [],
                 "stopped": None,
+                "stopNotificationPending": False,
                 "lastFailureNotification": None,
                 "lastGrowthNotification": None,
             },
@@ -1554,6 +1559,7 @@ class TestBillingGuardDecide(unittest.TestCase):
                         "costIntervalStart": "2026-12-01T08:00:00Z",
                         "sentThresholds": [],
                         "stopped": None,
+                        "stopNotificationPending": False,
                         "lastFailureNotification": None,
                         "lastGrowthNotification": None,
                     },
@@ -1703,6 +1709,86 @@ class TestBillingGuardDecide(unittest.TestCase):
             fake.parsed_state()["stopped"],
             {"amountJpy": 1600.0, "at": "2026-12-08T13:15:00Z"},
         )
+
+    def test_止めたの知らせは送れるまで次の知らせで送り直し送れたら二度と送らない(
+        self,
+    ) -> None:
+        fake = FakeEnvironment(fail_slack_on_calls={1, 2})
+        for minutes, cost in ((0, 1600), (30, 1610)):
+            fake.run(
+                make_env(),
+                make_message(cost_amount=cost, alert_threshold_exceeded=1.5),
+                now_utc=DEFAULT_NOW + timedelta(minutes=minutes),
+            )
+        self.assertEqual(fake.slack_messages, [])
+        self.assertEqual(fake.healthcheck_calls, [])
+
+        for minutes, cost in ((60, 1620), (90, 1630)):
+            fake.run(
+                make_env(),
+                make_message(cost_amount=cost, alert_threshold_exceeded=1.5),
+                now_utc=DEFAULT_NOW + timedelta(minutes=minutes),
+            )
+        self.assertEqual(len(fake.slack_messages), 1)
+        # 送り直しでも、金額と時刻は止めたときのものにする。
+        self.assertIn("prod の VM を止めました", fake.slack_messages[0])
+        self.assertIn("費用: ¥1,600", fake.slack_messages[0])
+        self.assertIn("日時: 2026-12-08 22:15 JST", fake.slack_messages[0])
+        self.assertEqual(len(fake.healthcheck_calls), 2)
+        self.assertEqual(fake.disabled_projects, ["example-prod"])
+
+    def test_送信の項目がない古い記録では止めたを送り直さない(self) -> None:
+        fake = FakeEnvironment(
+            billing_state=BillingState.DISABLED,
+            state_json=make_state_json(
+                stopped={"amountJpy": 1600.0, "at": "2026-12-08T10:00:00Z"}
+            ),
+            state_generation=1,
+        )
+        fake.run(make_env(), make_message(cost_amount=1610))
+        self.assertEqual(fake.slack_messages, [])
+        self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
+
+    def test_請求の状態か設定か記録の読み書きに失敗した回は合図を送らない(
+        self,
+    ) -> None:
+        cases = {
+            "請求の状態が不明": {"billing_state": BillingState.UNKNOWN},
+            "請求の状態の確認が例外": {"billing_state": RuntimeError("x")},
+            "止める額の設定を読めない": {
+                "monthly_limit_read_error": OSError("x")
+            },
+            "記録を読めない": {"state_read_error": OSError("x")},
+            "記録を書けない": {"state_write_error": OSError("x")},
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                fake = FakeEnvironment(**kwargs)
+                res = fake.run(
+                    make_env(),
+                    make_message(cost_amount=200, alert_threshold_exceeded=None),
+                )
+                self.assertTrue(res.ok)
+                self.assertEqual(fake.disabled_projects, [])
+                self.assertEqual(fake.healthcheck_calls, [])
+
+    def test_記録を書けなくても止める額以上なら止めて止めたを送る(self) -> None:
+        newer = make_state_json(cost_interval_start="2027-01-01T08:00:00Z")
+        cases = {
+            "書き込みが失敗する": {"state_write_error": OSError("x")},
+            "記録が新しい月に進んでいる": {
+                "state_json": make_state_json(),
+                "state_generation": 1,
+                "conflict_writes": [(newer, 2)],
+            },
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                fake = FakeEnvironment(**kwargs)
+                fake.run(make_env(), make_message(cost_amount=1600))
+                self.assertEqual(fake.disabled_projects, ["example-prod"])
+                self.assertEqual(len(fake.slack_messages), 1)
+                self.assertIn("prod の VM を止めました", fake.slack_messages[0])
 
     def test_設定ファイルがなくても止める額以上なら請求を外し停止を記録する(
         self,
