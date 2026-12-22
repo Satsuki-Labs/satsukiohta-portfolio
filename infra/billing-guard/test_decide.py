@@ -1710,7 +1710,7 @@ class TestBillingGuardDecide(unittest.TestCase):
             {"amountJpy": 1600.0, "at": "2026-12-08T13:15:00Z"},
         )
 
-    def test_止めたの知らせは送れるまで次の知らせで送り直し送れたら二度と送らない(
+    def test_停止の通知は送れるまで次の予算通知で再送し送れたら再送しない(
         self,
     ) -> None:
         fake = FakeEnvironment(fail_slack_on_calls={1, 2})
@@ -1730,14 +1730,14 @@ class TestBillingGuardDecide(unittest.TestCase):
                 now_utc=DEFAULT_NOW + timedelta(minutes=minutes),
             )
         self.assertEqual(len(fake.slack_messages), 1)
-        # 送り直しでも、金額と時刻は止めたときのものにする。
+        # 再送でも、金額と時刻は停止した時点のものにする。
         self.assertIn("prod の VM を止めました", fake.slack_messages[0])
         self.assertIn("費用: ¥1,600", fake.slack_messages[0])
         self.assertIn("日時: 2026-12-08 22:15 JST", fake.slack_messages[0])
         self.assertEqual(len(fake.healthcheck_calls), 2)
         self.assertEqual(fake.disabled_projects, ["example-prod"])
 
-    def test_送信の項目がない古い記録では止めたを送り直さない(self) -> None:
+    def test_stopNotificationPendingがない古い記録では停止の通知を再送しない(self) -> None:
         fake = FakeEnvironment(
             billing_state=BillingState.DISABLED,
             state_json=make_state_json(
@@ -1749,12 +1749,12 @@ class TestBillingGuardDecide(unittest.TestCase):
         self.assertEqual(fake.slack_messages, [])
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
 
-    def test_請求の状態か設定か記録の読み書きに失敗した回は合図を送らない(
+    def test_請求の状態の確認や設定と記録の読み書きに失敗したらpingを送らない(
         self,
     ) -> None:
         cases = {
             "請求の状態が不明": {"billing_state": BillingState.UNKNOWN},
-            "請求の状態の確認が例外": {"billing_state": RuntimeError("x")},
+            "請求の状態の確認で例外が起きる": {"billing_state": RuntimeError("x")},
             "止める額の設定を読めない": {
                 "monthly_limit_read_error": OSError("x")
             },
@@ -1772,7 +1772,7 @@ class TestBillingGuardDecide(unittest.TestCase):
                 self.assertEqual(fake.disabled_projects, [])
                 self.assertEqual(fake.healthcheck_calls, [])
 
-    def test_記録を書けなくても止める額以上なら止めて止めたを送る(self) -> None:
+    def test_記録を書けなくても止める額以上なら請求を止めて停止の通知を送る(self) -> None:
         newer = make_state_json(cost_interval_start="2027-01-01T08:00:00Z")
         cases = {
             "書き込みが失敗する": {"state_write_error": OSError("x")},

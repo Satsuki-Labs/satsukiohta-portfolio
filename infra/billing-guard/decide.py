@@ -127,7 +127,7 @@ class MonthState:
     cost_interval_start_dt: datetime
     sent_thresholds: frozenset[str] = frozenset()
     stopped: StoppedRecord | None = None
-    # 請求を外したが、「止めました」を Slack に送れていない。
+    # 請求先のリンクは解除したが、停止の通知を Slack に送れていない。
     stop_notification_pending: bool = False
     last_failure_notification: FailureNotificationRecord | None = None
     last_growth_notification: GrowthNotificationRecord | None = None
@@ -807,7 +807,7 @@ def _try_send_slack(
     send_slack: Callable[[str, str], None],
     log: Callable[[str], None],
 ) -> bool:
-    """Slack に送信し、送れたかを返す。"""
+    """Slack に送信し、成功したかを返す。"""
     if notify_cfg is None:
         return False
     try:
@@ -825,7 +825,7 @@ def _send_healthcheck_if_ok(
     send_healthcheck: Callable[[str], None],
     log: Callable[[str], None],
 ) -> None:
-    """この回にエラーが 1 つもなかったときだけ、Healthchecks.io へ合図を送る。"""
+    """この実行で `ERROR:` のログが 1 行も出なかったときだけ、Healthchecks.io へ ping を送る。"""
     if notify_cfg is not None and not has_error:
         try:
             send_healthcheck(notify_cfg.healthcheck_url)
@@ -875,7 +875,7 @@ def _should_send_growth_notification(
 
 
 class _ErrorTrackingLog:
-    """ログに渡しながら、`ERROR:` で始まる行が出たかを覚える。"""
+    """受け取った行をログに出し、`ERROR:` で始まる行が出たかを記録する。"""
 
     def __init__(self, log: Callable[[str], None]) -> None:
         self._log = log
@@ -1195,7 +1195,7 @@ def handle_event(
             "skipping 80%/100% tier notifications"
         )
 
-    # ここから先の、設定・記録・請求の状態の読み書きと Slack 送信の失敗を覚え、合図を送るかを決める。
+    # ここから先で `ERROR:` のログが出たかを記録し、最後に Healthchecks.io へ ping を送るかを判定する。
     log = _ErrorTrackingLog(log)
 
     # 2. その月に効いている止める額を決める
@@ -1348,7 +1348,7 @@ def handle_event(
             )
 
     def send_stop_notification(record: StoppedRecord) -> None:
-        """止めたときの金額と時刻で「止めました」を送り、送れたら未送信の印を消す。"""
+        """停止した時点の金額と時刻で停止の通知を送り、成功したら未送信のフラグを下ろす。"""
         sent_ok = _try_send_slack(
             notify_cfg=notify_cfg,
             text=format_prod_stopped_message(
