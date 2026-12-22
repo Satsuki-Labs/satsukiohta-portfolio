@@ -66,7 +66,7 @@ sudo -u portfolio_deploy /usr/local/bin/portfolio-deploy rollback '<番号>-<SHA
 readlink /opt/portfolio/current
 ```
 
-定期実行とのロックを最大 60 秒待ちます。切り替え、再起動、動作確認、履歴の記録は自動のときと同じです。通知は次の定期実行で送ります。元のディレクトリが残るため、同じリリース番号で自動的に元に戻ることはありません。
+定期実行とのロックを最大 60 秒待ちます。中断したデプロイが残っていれば、先に片付けます。切り替え、再起動、動作確認、履歴の記録は自動のときと同じです。通知は次の定期実行で送ります。元のディレクトリが残るため、同じリリース番号で自動的に元に戻ることはありません。
 
 ### 手動配置のバージョンに戻す場合
 
@@ -77,13 +77,14 @@ target='/opt/portfolio/releases/manual-…'
 test -x "$target/bin/portfolio-api" &&
   sudo ln -sT "$target" /opt/portfolio/.manual-current &&
   sudo mv -Tf /opt/portfolio/.manual-current /opt/portfolio/current &&
-  sudo rm -f /opt/portfolio/deploy-state.json &&
   sudo systemctl reset-failed portfolio-api.service &&
-  sudo systemctl restart portfolio-api.service
-curl --unix-socket /run/portfolio-api/api.sock -i http://localhost/api/health
+  sudo systemctl restart portfolio-api.service &&
+  curl --fail --retry 30 --retry-delay 1 --retry-all-errors --unix-socket /run/portfolio-api/api.sock http://localhost/api/health &&
+  sudo rm -f /opt/portfolio/deploy-state.json &&
+  echo '[OK] 切り替えました'
 ```
 
-200 を確認してから、必要に応じてタイマーを再開します。
+`[OK]` と表示されたら、必要に応じてタイマーを再開します。表示されないときは途中で失敗しています。タイマーは止めたまま、ログで原因を確認してください。
 
 ### ロールバックしたリリースをもう一度適用する場合
 

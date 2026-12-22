@@ -70,6 +70,8 @@ type job struct {
 	notified int64
 	// 起動を試して失敗した場合だけ通知します。配置の失敗とは区別します。
 	unavailable bool
+	// 切り替え前に中断し、使用中のバージョンも応答しないときは、通知せずにハートビートだけを止めます。
+	stalled bool
 }
 
 func run(ctx context.Context, c config, args []string) error {
@@ -102,15 +104,6 @@ func run(ctx context.Context, c config, args []string) error {
 		}
 	}
 	j := &job{config: c}
-	if manual {
-		info, err := os.Lstat(j.releasePath(args[1]))
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return errors.New("指定されたバージョンはディレクトリではありません")
-		}
-	}
 	j.db, err = pgx.Connect(ctx, c.dsn)
 	if err != nil {
 		return fmt.Errorf("DB 接続: %w", err)
@@ -120,6 +113,17 @@ func run(ctx context.Context, c config, args []string) error {
 		return err
 	}
 	if manual {
+		// 中断したデプロイの戻り先を上書きしないよう、先に片付けます。
+		if err := j.recover(ctx); err != nil {
+			return err
+		}
+		info, err := os.Lstat(j.releasePath(args[1]))
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("指定されたバージョンはディレクトリではありません")
+		}
 		result, err := j.apply(ctx, args[1], "")
 		if err != nil {
 			return err
@@ -139,7 +143,7 @@ func run(ctx context.Context, c config, args []string) error {
 	if err := errors.Join(deployErr, notifyErr); err != nil {
 		return err
 	}
-	if j.state != nil || j.unavailable {
+	if j.state != nil || j.stalled {
 		return errors.New("未完了のデプロイがあります")
 	}
 	return j.command(ctx, "", j.ping, "hc-ping-deploy")

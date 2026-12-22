@@ -49,7 +49,7 @@ func (j *job) apply(ctx context.Context, target, tmp string) (string, error) {
 	if err := j.begin(ctx, s); err != nil {
 		return "", err
 	}
-	j.unavailable = false
+	j.unavailable, j.stalled = false, false
 	if err := j.save(s); err != nil {
 		return "", err
 	}
@@ -135,7 +135,7 @@ func (j *job) recover(ctx context.Context) error {
 			return err
 		}
 		if !ready {
-			j.unavailable = true
+			j.stalled = true
 			return nil
 		}
 	}
