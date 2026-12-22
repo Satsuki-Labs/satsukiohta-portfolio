@@ -127,6 +127,8 @@ class MonthState:
     cost_interval_start_dt: datetime
     sent_thresholds: frozenset[str] = frozenset()
     stopped: StoppedRecord | None = None
+    # 請求先のリンクは解除したが、停止の通知を Slack に送れていない。
+    stop_notification_pending: bool = False
     last_failure_notification: FailureNotificationRecord | None = None
     last_growth_notification: GrowthNotificationRecord | None = None
 
@@ -496,6 +498,11 @@ def parse_month_state(raw_text: str) -> MonthState | None:
             return None
         stopped = StoppedRecord(amount_jpy=float(amt), at=at_dt)
 
+    # この項目がない記録（項目を足す前のもの）は、送信済みとして扱う。
+    stop_pending = data.get("stopNotificationPending", False)
+    if not isinstance(stop_pending, bool):
+        return None
+
     last_failure: FailureNotificationRecord | None = None
     raw_failure = data.get("lastFailureNotification")
     if raw_failure is not None:
@@ -528,6 +535,7 @@ def parse_month_state(raw_text: str) -> MonthState | None:
         cost_interval_start_dt=interval_dt,
         sent_thresholds=frozenset(sent_thresholds),
         stopped=stopped,
+        stop_notification_pending=stop_pending,
         last_failure_notification=last_failure,
         last_growth_notification=last_growth,
     )
@@ -545,6 +553,7 @@ def serialize_month_state(state: MonthState) -> str:
                 "at": _format_iso_utc(state.stopped.at),
             }
         ),
+        "stopNotificationPending": state.stop_notification_pending,
         "lastFailureNotification": (
             None
             if state.last_failure_notification is None
@@ -797,26 +806,27 @@ def _try_send_slack(
     label: str,
     send_slack: Callable[[str, str], None],
     log: Callable[[str], None],
-) -> tuple[bool, bool]:
-    """Slack に送信する。戻り値は (sent_ok, slack_failed)。"""
+) -> bool:
+    """Slack に送信し、成功したかを返す。"""
     if notify_cfg is None:
-        return False, False
+        return False
     try:
         send_slack(notify_cfg.slack_webhook_url, text)
     except Exception as exc:
         log(f"ERROR: failed to send {label} to Slack ({type(exc).__name__})")
-        return False, True
-    return True, False
+        return False
+    return True
 
 
 def _send_healthcheck_if_ok(
     *,
     notify_cfg: NotifyConfig | None,
-    slack_failed: bool,
+    has_error: bool,
     send_healthcheck: Callable[[str], None],
     log: Callable[[str], None],
 ) -> None:
-    if notify_cfg is not None and not slack_failed:
+    """この実行で `ERROR:` のログが 1 行も出なかったときだけ、Healthchecks.io へ ping を送る。"""
+    if notify_cfg is not None and not has_error:
         try:
             send_healthcheck(notify_cfg.healthcheck_url)
         except Exception as exc:
@@ -862,6 +872,19 @@ def _should_send_growth_notification(
     return increase >= GROWTH_MIN_INCREASE_JPY and (
         now_utc - base_at
     ) >= NOTIFICATION_COOLDOWN
+
+
+class _ErrorTrackingLog:
+    """受け取った行をログに出し、`ERROR:` で始まる行が出たかを記録する。"""
+
+    def __init__(self, log: Callable[[str], None]) -> None:
+        self._log = log
+        self.has_error = False
+
+    def __call__(self, line: str) -> None:
+        if line.startswith("ERROR:"):
+            self.has_error = True
+        self._log(line)
 
 
 def _write_new_month_empty_state(
@@ -1026,7 +1049,7 @@ def _handle_test_mode(
     disable_billing: Callable[[str], None],
     send_slack: Callable[[str, str], None],
     send_healthcheck: Callable[[str], None],
-    log: Callable[[str], None],
+    log: _ErrorTrackingLog,
 ) -> RunResult:
     """試しのとき（SIMULATE=true または IS_TEST_TARGET=true）の動き。"""
     at_or_above = notif.cost_amount >= effective_stop_amount
@@ -1044,31 +1067,28 @@ def _handle_test_mode(
         f"billing_state=not_checked, branch={branch}"
     )
 
-    slack_failed = False
     failed_projects: list[str] = []
 
     if branch == "test_below_limit":
         if notif.alert_threshold_exceeded is not None and notif.budget_amount is not None:
             tier_msg = _format_tier_message(notif, effective_stop_amount)
             if tier_msg is not None:
-                _, failed = _try_send_slack(
+                _try_send_slack(
                     notify_cfg=notify_cfg,
                     text=tier_msg,
                     label=f"threshold {notif.alert_threshold_exceeded} notification",
                     send_slack=send_slack,
                     log=log,
                 )
-                slack_failed = slack_failed or failed
     elif branch == "test_simulate_stop":
         log(f"PROJECT: project={config.target_project_id} result=simulate_disable")
-        _, failed = _try_send_slack(
+        _try_send_slack(
             notify_cfg=notify_cfg,
             text=format_simulate_stop_message(notif, effective_stop_amount),
             label="simulate stop notification",
             send_slack=send_slack,
             log=log,
         )
-        slack_failed = slack_failed or failed
     else:
         # SIMULATE=false かつ IS_TEST_TARGET=true かつ止める額以上
         try:
@@ -1080,7 +1100,7 @@ def _handle_test_mode(
                 f"result=disable_failed error={exc_name}"
             )
             failed_projects.append(config.target_project_id)
-            _, failed = _try_send_slack(
+            _try_send_slack(
                 notify_cfg=notify_cfg,
                 text=format_test_target_stop_failed_message(
                     config, notif, exc_name
@@ -1089,10 +1109,9 @@ def _handle_test_mode(
                 send_slack=send_slack,
                 log=log,
             )
-            slack_failed = slack_failed or failed
         else:
             log(f"PROJECT: project={config.target_project_id} result=disabled")
-            _, failed = _try_send_slack(
+            _try_send_slack(
                 notify_cfg=notify_cfg,
                 text=format_test_target_stopped_message(
                     config, notif, effective_stop_amount
@@ -1101,11 +1120,10 @@ def _handle_test_mode(
                 send_slack=send_slack,
                 log=log,
             )
-            slack_failed = slack_failed or failed
 
     _send_healthcheck_if_ok(
         notify_cfg=notify_cfg,
-        slack_failed=slack_failed,
+        has_error=log.has_error,
         send_healthcheck=send_healthcheck,
         log=log,
     )
@@ -1176,6 +1194,9 @@ def handle_event(
             "ERROR: budgetAmount is missing or invalid; "
             "skipping 80%/100% tier notifications"
         )
+
+    # ここから先で `ERROR:` のログが出たかを記録し、最後に Healthchecks.io へ ping を送るかを判定する。
+    log = _ErrorTrackingLog(log)
 
     # 2. その月に効いている止める額を決める
     effective_stop_amount = resolve_effective_stop_amount(
@@ -1267,6 +1288,8 @@ def handle_event(
             f"check_billing_failed={type(exc).__name__}"
         )
         billing_state = BillingState.UNKNOWN
+    if billing_state == BillingState.UNKNOWN:
+        log(f"ERROR: project={config.target_project_id} billing state is unknown")
 
     at_or_above = notif.cost_amount >= effective_stop_amount
     branch = (
@@ -1280,7 +1303,6 @@ def handle_event(
         f"billing_state={billing_state.value}, branch={branch}"
     )
 
-    slack_failed = False
     failed_projects: list[str] = []
 
     state_write_disabled = False
@@ -1303,7 +1325,6 @@ def handle_event(
             state_write_disabled = True
 
     def maybe_send_tier() -> None:
-        nonlocal slack_failed
         tier = notif.alert_threshold_exceeded
         if tier is None or tier in state.sent_thresholds:
             return
@@ -1312,14 +1333,13 @@ def handle_event(
         tier_msg = _format_tier_message(notif, effective_stop_amount)
         if tier_msg is None:
             return
-        sent_ok, failed = _try_send_slack(
+        sent_ok = _try_send_slack(
             notify_cfg=notify_cfg,
             text=tier_msg,
             label=f"threshold {tier} notification",
             send_slack=send_slack,
             log=log,
         )
-        slack_failed = slack_failed or failed
         if sent_ok:
             commit(
                 lambda base: replace(
@@ -1327,8 +1347,24 @@ def handle_event(
                 )
             )
 
+    def send_stop_notification(record: StoppedRecord) -> None:
+        """停止した時点の金額と時刻で停止の通知を送り、成功したら未送信のフラグを下ろす。"""
+        sent_ok = _try_send_slack(
+            notify_cfg=notify_cfg,
+            text=format_prod_stopped_message(
+                config=config,
+                notif=replace(notif, cost_amount=record.amount_jpy),
+                effective_stop_amount=effective_stop_amount,
+                now_utc=record.at,
+            ),
+            label="prod stopped notification",
+            send_slack=send_slack,
+            log=log,
+        )
+        if sent_ok:
+            commit(lambda base: replace(base, stop_notification_pending=False))
+
     def attempt_disable(*, clear_stopped_on_failure: bool) -> None:
-        nonlocal slack_failed
         try:
             disable_billing(config.target_project_id)
         except Exception as exc:
@@ -1341,11 +1377,14 @@ def handle_event(
             if clear_stopped_on_failure:
                 commit(
                     lambda base: replace(
-                        base, stopped=None, last_growth_notification=None
+                        base,
+                        stopped=None,
+                        stop_notification_pending=False,
+                        last_growth_notification=None,
                     )
                 )
             if _should_send_failure_notification(state, exc_name, now_utc):
-                sent_ok, failed = _try_send_slack(
+                sent_ok = _try_send_slack(
                     notify_cfg=notify_cfg,
                     text=format_prod_stop_failed_message(
                         config=config,
@@ -1358,7 +1397,6 @@ def handle_event(
                     send_slack=send_slack,
                     log=log,
                 )
-                slack_failed = slack_failed or failed
                 if sent_ok:
                     record = FailureNotificationRecord(
                         at=now_utc, reason=exc_name
@@ -1377,26 +1415,14 @@ def handle_event(
                 lambda base: replace(
                     base,
                     stopped=stopped_record,
+                    stop_notification_pending=True,
                     last_failure_notification=None,
                     last_growth_notification=None,
                 )
             )
-            _, failed = _try_send_slack(
-                notify_cfg=notify_cfg,
-                text=format_prod_stopped_message(
-                    config=config,
-                    notif=notif,
-                    effective_stop_amount=effective_stop_amount,
-                    now_utc=now_utc,
-                ),
-                label="prod stopped notification",
-                send_slack=send_slack,
-                log=log,
-            )
-            slack_failed = slack_failed or failed
+            send_stop_notification(stopped_record)
 
     def handle_already_disabled() -> None:
-        nonlocal slack_failed
         log(
             f"PROJECT: project={config.target_project_id} "
             "result=already_disabled"
@@ -1424,9 +1450,12 @@ def handle_event(
         elif state.last_failure_notification is not None:
             commit(lambda base: replace(base, last_failure_notification=None))
 
+        if state.stopped is not None and state.stop_notification_pending:
+            send_stop_notification(state.stopped)
+
         if _should_send_growth_notification(state, notif.cost_amount, now_utc):
             assert state.stopped is not None
-            sent_ok, failed = _try_send_slack(
+            sent_ok = _try_send_slack(
                 notify_cfg=notify_cfg,
                 text=format_growth_message(
                     config=config,
@@ -1439,7 +1468,6 @@ def handle_event(
                 send_slack=send_slack,
                 log=log,
             )
-            slack_failed = slack_failed or failed
             if sent_ok:
                 growth_record = GrowthNotificationRecord(
                     at=now_utc, amount_jpy=notif.cost_amount
@@ -1458,6 +1486,7 @@ def handle_event(
             lambda base: replace(
                 base,
                 stopped=None,
+                stop_notification_pending=False,
                 last_failure_notification=None,
                 last_growth_notification=None,
             )
@@ -1477,7 +1506,7 @@ def handle_event(
     # 7. Healthchecks.io への合図
     _send_healthcheck_if_ok(
         notify_cfg=notify_cfg,
-        slack_failed=slack_failed,
+        has_error=log.has_error,
         send_healthcheck=send_healthcheck,
         log=log,
     )

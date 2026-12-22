@@ -63,6 +63,7 @@ data "archive_file" "billing_guard_source" {
   output_file_mode = "0644"
   excludes = [
     "test_decide.py",
+    "requirements.in",
     "__pycache__",
     "**/__pycache__/**",
     "*.pyc",

@@ -1,0 +1,5 @@
+# 直接使う依存だけを書く。requirements.txt は次のコマンドで生成する（手で編集しない）。--exclude-newer には 3 日以上前の日付を指定する。
+# uv pip compile requirements.in --python-version 3.15 --python-platform linux --exclude-newer <日付> --upgrade --no-header -o requirements.txt
+functions-framework
+google-cloud-billing
+google-cloud-storage
