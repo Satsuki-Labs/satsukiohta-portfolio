@@ -19,8 +19,8 @@ resource "google_cloud_quotas_quota_preference" "cpus_all_regions" {
   depends_on = [google_project_service.cloudquotas]
 }
 
-# 本番 VM のリージョンから、インターネットに送る通信の速さの上限を 10 Mbps に下げる（デフォルトは 20,000 Mbps）。
-# 送信量に応じて料金がかかるため。同じリージョンに作る一時的な VM も、この上限を共有する。
+# us-west1 の VM が共有する、インターネット向け送信帯域の上限を 10 Mbps に下げる（デフォルトは 20,000 Mbps）。
+# 送信量に応じて料金がかかるので、短時間の大量送信による費用の急増を抑える。
 resource "google_cloud_quotas_quota_preference" "vm_to_internet_egress" {
   parent               = "projects/${var.project_id}"
   name                 = "compute_googleapis_com-VM-TO-INTERNET-EGRESS-BANDWIDTH-us-west1"
