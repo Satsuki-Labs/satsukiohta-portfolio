@@ -129,8 +129,9 @@ func (j *job) recover(ctx context.Context) error {
 		return nil
 	}
 	if !pending || !switched {
-		// 復旧待ちの間に始めた適用が中断すると、API が止まったまま残ります。記録を片付ける前に起動を確かめます。
-		ready, err := j.ensureRunning(ctx)
+		// 復旧待ちの間に始めた適用が中断すると、API が止まっているか、別のバージョンのまま残ることがあります。
+		// 応答だけではバージョンを区別できないため、記録を片付ける前に必ず再起動します。
+		ready, err := j.restartCurrent(ctx)
 		if err != nil {
 			return err
 		}
@@ -158,14 +159,11 @@ func (j *job) recover(ctx context.Context) error {
 	return err
 }
 
-// 使用中のバージョンが応答しなければ再起動します。まだ何も配置していないときは成功とみなします。
-func (j *job) ensureRunning(ctx context.Context) (bool, error) {
+// まだ何も配置していないときは成功とみなします。
+func (j *job) restartCurrent(ctx context.Context) (bool, error) {
 	current, err := j.current()
-	if err != nil {
-		return false, err
-	}
-	if current == nil || j.waitHealthy(ctx) == nil {
-		return true, nil
+	if err != nil || current == nil {
+		return err == nil, err
 	}
 	err = j.restart(ctx)
 	if ctx.Err() != nil {
@@ -237,7 +235,8 @@ func (j *job) finish(ctx context.Context, event string) error {
 	if err := j.clear(); err != nil {
 		return err
 	}
-	if event == "succeeded" && !s.Manual {
+	// 手動で戻す先を消さないよう、整理は自動の実行だけで行います。
+	if event == "succeeded" && !s.Manual && !j.manual {
 		if err := j.prune(ctx); err != nil {
 			log.Printf("古いバージョンの整理に失敗しました: %v", err)
 		}

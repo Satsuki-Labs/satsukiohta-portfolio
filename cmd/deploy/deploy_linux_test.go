@@ -144,20 +144,22 @@ func Test復旧待ちの間に始めた適用が中断しても使用中のバ�
 func Test切り替えの途中で中断していても手動でロールバックできる(t *testing.T) {
 	f := setup(t)
 	f.deploy(1)
+	f.deploy(2)
+	f.deploy(3)
 	var id int64
 	must(t, f.db.QueryRow(t.Context(), `INSERT INTO deploys(event,previous_version,new_version)
- VALUES ('started',$1,$2) RETURNING deploy_id`, f.sha(1), f.sha(2)).Scan(&id))
-	must(t, os.Mkdir(f.path(2), 0755))
-	previous := f.path(1)
-	b, err := json.Marshal(deployState{ID: id, Target: f.name(2), Previous: &previous, Phase: "applying"})
+ VALUES ('started',$1,$2) RETURNING deploy_id`, f.sha(3), f.sha(4)).Scan(&id))
+	must(t, os.Mkdir(f.path(4), 0755))
+	previous := f.path(3)
+	b, err := json.Marshal(deployState{ID: id, Target: f.name(4), Previous: &previous, Phase: "applying"})
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(f.root, "deploy-state.json"), b, 0600))
 	must(t, os.Remove(filepath.Join(f.root, "current")))
-	must(t, os.Symlink(f.path(2), filepath.Join(f.root, "current")))
-	f.failHealth(2)
+	must(t, os.Symlink(f.path(4), filepath.Join(f.root, "current")))
 	f.runOK("rollback", f.name(1))
 	f.checkCurrent(1)
-	f.checkEvents("started,succeeded,started,rolled_back,started,succeeded")
+	f.checkEvents(strings.Repeat("started,succeeded,", 4) + "started,succeeded")
+	f.checkVersions(1, 2, 3, 4)
 }
 
 func TestVMの停止中に起動確認が失敗しても前に戻さない(t *testing.T) {

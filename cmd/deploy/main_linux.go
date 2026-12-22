@@ -68,6 +68,7 @@ type job struct {
 	db       *pgx.Conn
 	state    *deployState
 	notified int64
+	manual   bool
 	// 起動を試して失敗した場合だけ通知します。配置の失敗とは区別します。
 	unavailable bool
 	// 切り替え前に中断し、使用中のバージョンも応答しないときは、通知せずにハートビートだけを止めます。
@@ -103,7 +104,7 @@ func run(ctx context.Context, c config, args []string) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	j := &job{config: c}
+	j := &job{config: c, manual: manual}
 	j.db, err = pgx.Connect(ctx, c.dsn)
 	if err != nil {
 		return fmt.Errorf("DB 接続: %w", err)
