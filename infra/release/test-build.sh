@@ -69,11 +69,11 @@ else
   record_fail "$label1" "2 つのアーカイブのバイト列が一致しない"
 fi
 
-# 2. アーカイブの中身は VERSION、bin/、bin/api の 3 つだけで、VERSION は今の commit の SHA
+# 2. アーカイブの中身は VERSION、bin/、bin/portfolio-api の 3 つだけで、VERSION は今の commit の SHA
 cases=$((cases + 1))
-label2="アーカイブの中身は VERSION、bin/、bin/api の 3 つだけで、VERSION は今の commit の SHA"
+label2="アーカイブの中身は VERSION、bin/、bin/portfolio-api の 3 つだけで、VERSION は今の commit の SHA"
 entries=$(tar -tzf "$archive1")
-expected_entries=$(printf 'VERSION\nbin/\nbin/api')
+expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api')
 
 tar_verbose=$(tar -tvzf "$archive1")
 detail_lines=()
@@ -94,7 +94,7 @@ else
   if [[ $mode1 != 'drwxr-xr-x' || $name1 != 'bin/' ]]; then
     perm_ok=0
   fi
-  if [[ $mode2 != '-rwxr-xr-x' || $name2 != 'bin/api' ]]; then
+  if [[ $mode2 != '-rwxr-xr-x' || $name2 != 'bin/portfolio-api' ]]; then
     perm_ok=0
   fi
 fi
@@ -116,10 +116,10 @@ else
   record_pass "$label2"
 fi
 
-# 3. bin/api は Linux amd64 の実行ファイル
+# 3. bin/portfolio-api は Linux amd64 の実行ファイル
 cases=$((cases + 1))
-label3="bin/api は Linux amd64 の実行ファイル"
-api_bin="${extract_dir}/bin/api"
+label3="bin/portfolio-api は Linux amd64 の実行ファイル"
+api_bin="${extract_dir}/bin/portfolio-api"
 
 elf_head_raw=$(od -An -tx1 -N 6 -- "$api_bin")
 read -ra elf_head_bytes <<< "$elf_head_raw"

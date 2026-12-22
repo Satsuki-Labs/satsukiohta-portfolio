@@ -24,7 +24,7 @@ infra/
 │   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、CPU のクォータ、Cloudflare の DNS・mTLS・キャッシュ・R2・Workers）
 │   └── admin/       # 予算と、課金の自動停止（Cloud Run functions）
 ├── billing-guard/   # 課金を自動停止する関数（Python）とテスト
-├── release/         # ビルドと署名、R2 への配布（GitHub Actions から呼ぶ）
+├── release/         # ビルドと GitHub Pages への公開（GitHub Actions から呼ぶ）
 ├── workers/         # Cloudflare Workers（Slack 中継用）
 └── server/
     ├── api/         # API サーバーの配置（systemd ユニット・配置スクリプト）
