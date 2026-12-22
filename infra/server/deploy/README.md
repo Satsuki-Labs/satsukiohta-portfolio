@@ -70,13 +70,14 @@ readlink /opt/portfolio/current
 
 ### 手動配置のバージョンに戻す場合
 
-`manual-` で始まるディレクトリに限り、[タイマーを止めて](#止め方と戻し方)から手で切り替えます。未完了の `/opt/portfolio/deploy-state.json` がある場合は先に復旧状況を確認してください。次の `manual-…` を一覧にある名前に置き換えます。この操作は DB の履歴には残りません。
+`manual-` で始まるディレクトリに限り、[タイマーを止めて](#止め方と戻し方)から手で切り替えます。未完了のデプロイの記録（`/opt/portfolio/deploy-state.json`）が残っていると、次の定期実行がその戻り先に切り替えるため、あわせて削除します。未完了の履歴は、次の定期実行が `failed` にします。次の `manual-…` を一覧にある名前に置き換えます。この操作は DB の履歴には残りません。
 
 ```bash
 target='/opt/portfolio/releases/manual-…'
 test -x "$target/bin/portfolio-api" &&
   sudo ln -sT "$target" /opt/portfolio/.manual-current &&
   sudo mv -Tf /opt/portfolio/.manual-current /opt/portfolio/current &&
+  sudo rm -f /opt/portfolio/deploy-state.json &&
   sudo systemctl reset-failed portfolio-api.service &&
   sudo systemctl restart portfolio-api.service
 curl --unix-socket /run/portfolio-api/api.sock -i http://localhost/api/health

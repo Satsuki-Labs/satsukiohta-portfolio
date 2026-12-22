@@ -59,12 +59,21 @@ func setup(t *testing.T) *fixture {
 	c.healthTimeout = 300 * time.Millisecond
 	c.interval = 15 * time.Millisecond
 	c.probeTimeout = 150 * time.Millisecond
-	c.stopGrace = 0
 	c.systemctl = filepath.Join(c.root, "systemctl")
 	c.notify = filepath.Join(c.root, "notify")
 	c.ping = filepath.Join(c.root, "ping")
 	must(t, os.Mkdir(filepath.Join(c.root, "releases"), 0755))
-	must(t, os.WriteFile(c.systemctl, []byte("#!/bin/sh\nexit 0\n"), 0755))
+	must(t, os.WriteFile(c.systemctl, []byte(`#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+is-system-running) cat system ;;
+"--no-ask-password reset-failed portfolio-api.service") touch reset ;;
+"--no-ask-password restart portfolio-api.service") rm reset; readlink current > running ;;
+*) exit 1 ;;
+esac
+`), 0755))
+	must(t, os.WriteFile(filepath.Join(c.root, "system"), []byte("running\n"), 0600))
 	must(t, os.WriteFile(c.notify, []byte(`#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
@@ -125,7 +134,8 @@ func (f *fixture) servePages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fixture) serveAPI(w http.ResponseWriter, r *http.Request) {
-	target, err := os.Readlink(filepath.Join(f.root, "current"))
+	// 再起動されるまでは、前に起動したバージョンのまま応答します。
+	target, err := f.running()
 	if err != nil || r.Method != "GET" || r.URL.Path != "/api/health" {
 		http.NotFound(w, r)
 		return
@@ -147,6 +157,11 @@ func (f *fixture) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(200)
+}
+
+func (f *fixture) running() (string, error) {
+	b, err := os.ReadFile(filepath.Join(f.root, "running"))
+	return strings.TrimSpace(string(b)), err
 }
 
 func (f *fixture) failHealth(numbers ...int) {
@@ -239,6 +254,11 @@ func (f *fixture) checkCurrent(n int) {
 	must(f.T, err)
 	if got != f.path(n) {
 		f.Fatalf("current=%s、期待=%s", got, f.path(n))
+	}
+	running, err := f.running()
+	must(f.T, err)
+	if running != f.path(n) {
+		f.Fatalf("起動中=%s、期待=%s", running, f.path(n))
 	}
 }
 

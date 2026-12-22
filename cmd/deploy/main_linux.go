@@ -21,7 +21,6 @@ type config struct {
 	baseURL, root, socket, dsn                                         string
 	systemctl, notify, ping                                            string
 	requestTimeout, healthTimeout, interval, probeTimeout, lockTimeout time.Duration
-	stopGrace                                                          time.Duration
 	transport                                                          *http.Transport
 }
 
@@ -39,7 +38,6 @@ func defaults() config {
 		interval:       time.Second,
 		probeTimeout:   3 * time.Second,
 		lockTimeout:    60 * time.Second,
-		stopGrace:      3 * time.Second,
 		transport:      &http.Transport{DisableCompression: true},
 	}
 }
@@ -141,7 +139,7 @@ func run(ctx context.Context, c config, args []string) error {
 	if err := errors.Join(deployErr, notifyErr); err != nil {
 		return err
 	}
-	if j.state != nil {
+	if j.state != nil || j.unavailable {
 		return errors.New("未完了のデプロイがあります")
 	}
 	return j.command(ctx, "", j.ping, "hc-ping-deploy")

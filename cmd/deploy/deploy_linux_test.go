@@ -113,6 +113,49 @@ func Test動作確認中のSIGTERMでは戻さず次の回で成功する(t *tes
 	f.checkEvents("started,succeeded,started,succeeded")
 }
 
+func Test復旧待ちの間に始めた適用が中断しても使用中のバージョンを起動する(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		f := setup(t)
+		f.deploy(1)
+		var id int64
+		must(t, f.db.QueryRow(t.Context(), `INSERT INTO deploys(event,previous_version,new_version)
+ VALUES ('started',$1,$2) RETURNING deploy_id`, f.sha(1), f.sha(3)).Scan(&id))
+		if saved {
+			previous := f.path(1)
+			b, err := json.Marshal(deployState{ID: id, Target: f.name(3), Previous: &previous, Phase: "applying"})
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(f.root, "deploy-state.json"), b, 0600))
+		}
+		// 前の回のロールバックに失敗し、API が止まっている状態にします。
+		must(t, os.Remove(filepath.Join(f.root, "running")))
+		f.failHealth(1)
+		f.runError()
+		f.checkEvents("started,succeeded,started")
+		f.failHealth()
+		must(t, os.Remove(filepath.Join(f.root, "running")))
+		f.runOK()
+		f.checkCurrent(1)
+		f.checkEvents("started,succeeded,started,failed")
+	}
+}
+
+func TestVMの停止中に起動確認が失敗しても前に戻さない(t *testing.T) {
+	f := setup(t)
+	f.deploy(1)
+	f.failHealth(2)
+	f.publish(2, "")
+	system := filepath.Join(f.root, "system")
+	must(t, os.WriteFile(system, []byte("stopping\n"), 0600))
+	f.runError()
+	f.checkCurrent(2)
+	f.checkEvents("started,succeeded,started")
+	must(t, os.WriteFile(system, []byte("running\n"), 0600))
+	f.failHealth()
+	f.runOK()
+	f.checkCurrent(2)
+	f.checkEvents("started,succeeded,started,succeeded")
+}
+
 func Test戻り先も応答しない間は復旧を続け修正版を適用できる(t *testing.T) {
 	for _, method := range []string{"戻り先の復旧", "修正版の公開"} {
 		t.Run(method, func(t *testing.T) {

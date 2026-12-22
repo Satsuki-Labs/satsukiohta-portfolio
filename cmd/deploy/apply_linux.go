@@ -96,47 +96,88 @@ func syncTree(ctx context.Context, dir string) error {
 }
 
 func (j *job) recover(ctx context.Context) error {
-	// 状態ファイルと対応しない開始行は、切り替え前の中断として片付けます。
+	s := j.state
 	var id int64
-	if j.state != nil {
-		id = j.state.ID
-		var pending bool
+	pending, switched := false, true
+	if s != nil {
+		id = s.ID
 		if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+" AND s.deploy_id=$1)", id).Scan(&pending); err != nil {
 			return err
 		}
-		if !pending {
-			if err := j.clear(); err != nil {
-				return err
-			}
-		}
 	}
-	if _, err := j.db.Exec(ctx, "INSERT INTO deploys(event,started_deploy_id) SELECT 'failed',s.deploy_id"+unfinished+" AND s.deploy_id<>$1", id); err != nil {
-		return err
-	}
-	s := j.state
-	if s == nil {
-		return nil
-	}
-	if s.Phase == "applying" {
+	if pending && s.Phase == "applying" {
 		current, err := j.current()
 		if err != nil {
 			return err
 		}
 		target := j.releasePath(s.Target)
-		if current == nil || *current != target {
-			if !s.Manual {
-				if err := os.RemoveAll(target); err != nil {
-					return err
-				}
-				if err := syncPath(j.releasePath("")); err != nil {
-					return err
-				}
+		switched = current != nil && *current == target
+		if !switched && !s.Manual {
+			if err := os.RemoveAll(target); err != nil {
+				return err
 			}
-			return j.finish(ctx, "failed")
+			if err := syncPath(j.releasePath("")); err != nil {
+				return err
+			}
 		}
+	}
+	var orphan bool
+	if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+" AND s.deploy_id<>$1)", id).Scan(&orphan); err != nil {
+		return err
+	}
+	if s == nil && !orphan {
+		return nil
+	}
+	if !pending || !switched {
+		// 復旧待ちの間に始めた適用が中断すると、API が止まったまま残ります。記録を片付ける前に起動を確かめます。
+		ready, err := j.ensureRunning(ctx)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			j.unavailable = true
+			return nil
+		}
+	}
+	if s != nil && !pending {
+		if err := j.clear(); err != nil {
+			return err
+		}
+	}
+	// 状態ファイルと対応しない開始行は、切り替え前の中断として片付けます。
+	if _, err := j.db.Exec(ctx, "INSERT INTO deploys(event,started_deploy_id) SELECT 'failed',s.deploy_id"+unfinished+" AND s.deploy_id<>$1", id); err != nil {
+		return err
+	}
+	if !pending {
+		return nil
+	}
+	if !switched {
+		return j.finish(ctx, "failed")
 	}
 	_, err := j.resume(ctx)
 	return err
+}
+
+// 使用中のバージョンが応答しなければ再起動します。まだ何も配置していないときは成功とみなします。
+func (j *job) ensureRunning(ctx context.Context) (bool, error) {
+	current, err := j.current()
+	if err != nil {
+		return false, err
+	}
+	if current == nil || j.waitHealthy(ctx) == nil {
+		return true, nil
+	}
+	err = j.restart(ctx)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if errors.Is(err, errStopping) {
+		return false, err
+	}
+	if err != nil {
+		log.Printf("使用中のバージョンの起動確認に失敗しました: %v", err)
+	}
+	return err == nil, nil
 }
 
 func (j *job) resume(ctx context.Context) (string, error) {
@@ -148,6 +189,9 @@ func (j *job) resume(ctx context.Context) (string, error) {
 		}
 		if err == nil {
 			return "succeeded", j.finish(ctx, "succeeded")
+		}
+		if errors.Is(err, errStopping) {
+			return "", err
 		}
 		log.Printf("%s の起動確認に失敗しました: %v", s.Target, err)
 		if s.Previous == nil {
@@ -168,6 +212,9 @@ func (j *job) resume(ctx context.Context) (string, error) {
 	err := j.restart(ctx)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
+	}
+	if errors.Is(err, errStopping) {
+		return "", err
 	}
 	if err != nil {
 		log.Printf("戻り先の起動確認に失敗しました: %v", err)
@@ -235,14 +282,19 @@ func (j *job) command(ctx context.Context, body, path string, args ...string) er
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+var errStopping = errors.New("VM の停止中のため、次の回に続けます")
+
 func (j *job) restart(ctx context.Context) error {
 	err := j.tryRestart(ctx)
-	if err != nil {
-		// VM の停止中は systemctl が先に失敗することがあるため、停止のシグナルを待ってから失敗と判断します。
-		select {
-		case <-ctx.Done():
-		case <-time.After(j.stopGrace):
-		}
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// VM の停止が始まると API の再起動は拒否されます。リリースの不具合とは区別します。
+	// 稼働中でも degraded などでは終了コードが 0 にならないため、出力だけで判断します。
+	out, _ := exec.CommandContext(ctx, j.systemctl, "is-system-running").Output()
+	switch strings.TrimSpace(string(out)) {
+	case "", "stopping", "offline", "unknown":
+		return errors.Join(errStopping, err)
 	}
 	return err
 }
@@ -253,6 +305,10 @@ func (j *job) tryRestart(ctx context.Context) error {
 			return err
 		}
 	}
+	return j.waitHealthy(ctx)
+}
+
+func (j *job) waitHealthy(ctx context.Context) error {
 	probe, cancel := context.WithTimeout(ctx, j.healthTimeout)
 	defer cancel()
 	client := &http.Client{Timeout: j.probeTimeout, CheckRedirect: noRedirect,
