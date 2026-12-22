@@ -316,7 +316,7 @@ else
   report_ng "OOMPolicy" "期待値='continue' 実際='${oom_policy:-不明}'"
 fi
 
-# 5-2. ss -ltnH に 5432 番の待ち受けがない
+# 5-2. ss -ltnH に TCP 5432 の待ち受けがない
 ss_out=""
 ss_rc=0
 ss_out="$(ss -ltnH 2>/dev/null)" || ss_rc=$?
