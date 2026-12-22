@@ -79,3 +79,4 @@ jobs:
         run: |
           bash infra/release/test-select-old-versions.sh
           bash infra/release/test-build.sh
+          bash infra/release/test-make-site.sh

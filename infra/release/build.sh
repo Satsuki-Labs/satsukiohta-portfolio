@@ -4,7 +4,7 @@
 set -euo pipefail
 export LC_ALL=C
 
-# アーカイブに含めるプログラム（cmd/<名前> -> bin/<名前>）。
+# アーカイブに含めるプログラム（cmd/<名前> -> bin/portfolio-<名前>）。
 # デプロイジョブなど pull 型で配布しないものはここに追加しない。
 PROGRAMS=(api)
 
@@ -58,9 +58,9 @@ for prog in "${PROGRAMS[@]}"; do
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -trimpath \
     -ldflags='-s -w' \
-    -o "${tmp_dir}/bin/${prog}" \
+    -o "${tmp_dir}/bin/portfolio-${prog}" \
     "./cmd/${prog}" >&2
-  chmod 0755 -- "${tmp_dir}/bin/${prog}"
+  chmod 0755 -- "${tmp_dir}/bin/portfolio-${prog}"
 done
 
 printf '%s\n' "$sha" > "${tmp_dir}/VERSION"
