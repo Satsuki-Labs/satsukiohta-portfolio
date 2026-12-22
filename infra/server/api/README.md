@@ -1,16 +1,16 @@
-# 本番 VM（portfolio-web）の Portfolio API 配置手順
+# 本番 VM（portfolio-web）の Portfolio API ユニットの配置手順
 
 Go で実装した API サーバー（`portfolio-api`）を、本番の VM（`portfolio-web`、メモリ 1GB）で動かすためのファイルと手順です。IP アドレス、管理用ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
 
 - TCP では待ち受けず、Unix ドメインソケット（`/run/portfolio-api/api.sock`）のみで待ち受けます。
 - 専用のシステムユーザー（`portfolio_api`）と `PrivateNetwork=yes` を含む systemd のハードニング設定の下で動かします。
 - PostgreSQL には Unix ドメインソケットと peer 認証で接続し、パスワードやトークンなどのシークレットを使いません。
-- `apply-api.sh` は、最初に `hostname -s` が `portfolio-web` であることと root であることを確認し、前提を満たさない場合は何も変更せずに終了します。ユニットの検証や起動確認に失敗した場合、または途中で中断された場合は、ユニットファイルと `current` のリンク先を動かす直前の状態へ自動で戻します（作成した OS ユーザーと `/opt/portfolio/releases/` の下のディレクトリは残します）。
+- `apply-api.sh` は、最初に `hostname -s` が `portfolio-web` であることと root であることを確認し、前提を満たさない場合は何も変更せずに終了します。ユニットの検証や起動確認に失敗した場合、または途中で中断された場合は、ユニットファイルを元に戻します。実行ファイルの配置と `current` の切り替えは[デプロイジョブ](../deploy/README.md)が行います。
 
 ## ファイル一覧
 
 - `portfolio-api.service`：API 用の systemd ユニット（`/etc/systemd/system/portfolio-api.service` に配置）
-- `apply-api.sh`：前提確認・ユーザー作成・バイナリとユニットの配置・切り替え・起動確認・検証を行うスクリプト
+- `apply-api.sh`：前提確認・ユーザー作成・ユニットの配置と有効化・起動確認・検証を行うスクリプト
 
 API のソースコードはリポジトリの `cmd/api/` と `internal/api/` にあります。
 
@@ -37,35 +37,19 @@ API のソースコードはリポジトリの `cmd/api/` と `internal/api/` �
 
 ## 実行手順
 
-### 1. 実行ファイルをビルドする（手元の PC）
+### 1. API のユニットを反映する（VM）
 
-リポジトリのルートで、PowerShell から Linux x86-64 向けの静的バイナリをビルドします。出力先の `infra/server/api/portfolio-api` は `.gitignore` で除外されています。
-
-```powershell
-$env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'; go build -trimpath -ldflags='-s -w' -o infra/server/api/portfolio-api ./cmd/api
-```
-
-### 2. VM にコピーする（手元の PC → VM）
-
-[`../base/README.md`](../base/README.md) の手順 1 と同じ方法で、`infra/server/` を VM の `~/` にコピーします。
-
-リポジトリのスクリプトは実行権限なしで管理しているため、VM に SSH でログインして実行権限を付けます。
+[デプロイジョブの準備](../deploy/README.md#準備)を済ませてから、VM で次を実行します。何度実行しても同じ結果になります。
 
 ```bash
-chmod +x ~/server/api/*.sh ~/server/api/portfolio-api
+sudo bash ~/server/api/apply-api.sh
 ```
 
-### 3. API を配置して起動する（VM）
+`/opt/portfolio/current/bin/portfolio-api` がない場合は、ユニットの配置と有効化まで行い、「最初のデプロイで起動します」と表示して終了します。[デプロイジョブを反映](../deploy/README.md#反映)してから、起動を確認してください。
 
-`sudo` で `apply-api.sh` を実行します。何度実行しても同じ結果になります。
+実行ファイルがある場合は API を再起動します。出力のすべての確認項目が `[OK]` で、`NG: 0` であることを確認します。末尾のメモリ使用量と `systemd-analyze security` のスコア、`free -m` は参考値であり、`OK / NG` の件数には含まれません。
 
-```bash
-sudo ~/server/api/apply-api.sh
-```
-
-出力のすべての確認項目が `[OK]` で、`NG: 0` であることを確認します。末尾のメモリ使用量と `systemd-analyze security` のスコア、`free -m` は参考値であり、`OK / NG` の件数には含まれません。
-
-### 4. Nginx の設定を反映する（VM）
+### 2. Nginx の設定を反映する（VM）
 
 `/api/` のプロキシ設定とレート制限を Nginx に反映します（引数の意味は [`../nginx/README.md`](../nginx/README.md) を参照してください）。
 
@@ -73,31 +57,23 @@ sudo ~/server/api/apply-api.sh
 sudo ~/server/nginx/apply-nginx.sh --verify-client on
 ```
 
-### 5. ログを確認する（VM）
+### 3. ログを確認する（VM）
 
 ```bash
 journalctl -u portfolio-api.service -n 50 --no-pager
 ```
 
-### 6. 古いバージョンを削除する（VM）
-
-`apply-api.sh` は古いバージョンのディレクトリを自動では削除しません。次のコマンドで現在のバージョンと `/opt/portfolio/releases/` の一覧を確認し、現在使われていないバージョンのディレクトリだけを `sudo rm -rf` で削除します。
-
-```bash
-readlink /opt/portfolio/current
-ls -la /opt/portfolio/releases/
-```
-
 ## 戻し方
 
-API のサービス、配置したバイナリとディレクトリ、専用ユーザーを削除する場合は、VM で次を実行します。
+前のユニットに戻すときは、以前の `portfolio-api.service` を配置元に用意して `apply-api.sh` を実行します。実行ファイルを戻す手順は[手動のロールバック](../deploy/README.md#手動のロールバック)を参照してください。
+
+API を停止・削除するときは、先に[自動デプロイを止めます](../deploy/README.md#止め方と戻し方)。次の操作ではバージョンのディレクトリとデプロイの状態は残ります。
 
 ```bash
 sudo systemctl disable --now portfolio-api.service
 sudo rm -f /etc/systemd/system/portfolio-api.service
 sudo systemctl daemon-reload
-sudo rm -rf /opt/portfolio/current /opt/portfolio/releases
 sudo deluser --system portfolio_api
 ```
 
-Nginx の設定を残したまま API を停止・削除しても、`/api/` が 502 を返すだけで、ほかのページには影響しません。
+Nginx の設定を残したまま API を停止・削除すると、`/api/` は 502 を返します。

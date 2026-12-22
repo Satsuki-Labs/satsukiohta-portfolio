@@ -20,10 +20,11 @@ ALLOWED_NAMES=(
   "slack-relay-key"
   "hc-ping-health"
   "hc-ping-cert-check"
+  "hc-ping-deploy"
 )
 
 if [[ $# -ne 1 ]]; then
-  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check のいずれか）。" >&2
+  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy のいずれか）。" >&2
   exit 2
 fi
 
@@ -57,7 +58,7 @@ for name in "${ALLOWED_NAMES[@]}"; do
 done
 
 if (( ! valid_name )); then
-  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check のみ）。" >&2
+  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy のみ）。" >&2
   exit 2
 fi
 
@@ -108,7 +109,7 @@ case "${cred_name}" in
       exit 1
     fi
     ;;
-  hc-ping-health|hc-ping-cert-check)
+  hc-ping-health|hc-ping-cert-check|hc-ping-deploy)
     if [[ "${trimmed}" != https://hc-ping.com/* || "${trimmed}" == "https://hc-ping.com/" ]]; then
       printf 'put-credential: %s は https://hc-ping.com/ で始まり、その後ろが空でない必要があります。何も変更せず終了します。\n' "${cred_name}" >&2
       exit 1

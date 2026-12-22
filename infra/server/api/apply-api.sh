@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）に Portfolio API の実行ファイルと systemd ユニットを配置して反映する。
-# 何度実行しても同じ結果になる。前提を満たさないときは何も変更せずに終了する。
-# ユニットの検証・起動確認に失敗したとき、または途中で中断されたときは、ユニットファイルと current のリンク先を動かす直前の状態に戻す（作成したユーザーと releases/ の下は残す）。sudo で実行する。
+# 本番 VM（portfolio-web）に API の systemd ユニットを配置する。sudo で実行する。
+# 検証・起動に失敗したときと中断時は、直前のユニットに戻す。current はデプロイジョブが管理する。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
@@ -21,7 +20,6 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-SRC_BIN="${SCRIPT_DIR}/portfolio-api"
 SRC_UNIT="${SCRIPT_DIR}/portfolio-api.service"
 
 API_USER="portfolio_api"
@@ -34,28 +32,15 @@ API_SOCKET="/run/portfolio-api/api.sock"
 STATE_DIR="/var/lib/portfolio"
 
 # 0. 前提を確認する（1 つでも満たさなければ何も変更せずに終了する）。
-for cmd in od sha256sum adduser getent install ln mv rm cp readlink mktemp systemctl systemd-analyze curl ps ss stat runuser psql free awk tr tail; do
+for cmd in adduser getent install mv rm cp readlink mktemp systemctl systemd-analyze curl ps ss stat runuser psql free awk tr tail; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
     exit 1
   fi
 done
 
-for src in "${SRC_BIN}" "${SRC_UNIT}"; do
-  if [[ ! -f "${src}" || ! -r "${src}" ]]; then
-    echo "Error: 配置元のファイルが見つからないか読めません: ${src}" >&2
-    exit 1
-  fi
-done
-
-elf_raw="$(od -An -tx1 -N20 -- "${SRC_BIN}" 2>/dev/null || true)"
-elf_flat="${elf_raw//$'\n'/ }"
-read -r -a elf_bytes <<< "${elf_flat}"
-if (( ${#elf_bytes[@]} < 20 )) || \
-   [[ "${elf_bytes[0]}" != "7f" || "${elf_bytes[1]}" != "45" || "${elf_bytes[2]}" != "4c" || "${elf_bytes[3]}" != "46" || \
-      "${elf_bytes[4]}" != "02" || "${elf_bytes[5]}" != "01" || \
-      "${elf_bytes[18]}" != "3e" || "${elf_bytes[19]}" != "00" ]]; then
-  echo "Error: ${SRC_BIN} は ELF x86-64 の実行ファイルではありません。何も変えずに終了します。" >&2
+if [[ ! -f "${SRC_UNIT}" || ! -r "${SRC_UNIT}" ]]; then
+  echo "Error: 配置元のユニットが見つからないか読めません: ${SRC_UNIT}" >&2
   exit 1
 fi
 
@@ -76,33 +61,9 @@ if [[ -e "${CURRENT_LINK}" && ! -L "${CURRENT_LINK}" ]]; then
   exit 1
 fi
 
-src_sha_line="$(sha256sum -- "${SRC_BIN}")"
-src_sha256="${src_sha_line%% *}"
-version="manual-${src_sha256:0:12}"
-release_dir="${RELEASES_DIR}/${version}"
-release_bin_dir="${release_dir}/bin"
-release_bin="${release_bin_dir}/portfolio-api"
-
-if [[ -e "${release_dir}" ]]; then
-  if [[ ! -d "${release_dir}" || ! -f "${release_bin}" ]]; then
-    echo "Error: 既存のディレクトリ ${release_dir} に実行ファイルがありません。何も変えずに終了します。" >&2
-    exit 1
-  fi
-  existing_sha_line="$(sha256sum -- "${release_bin}")"
-  existing_sha256="${existing_sha_line%% *}"
-  if [[ "${existing_sha256}" != "${src_sha256}" ]]; then
-    echo "Error: ${release_bin} の SHA-256 が配置元と一致しません。何も変えずに終了します。" >&2
-    exit 1
-  fi
-fi
-
 # 状態の変数、戻すための関数、trap を、変更を始める前に用意する。
 tmp_dir=""
-release_tmp=""
-prev_current_present=0
-prev_current_target=""
 prev_unit_present=0
-tmp_link=""
 need_restore=0
 need_restart_on_restore=0
 
@@ -123,24 +84,6 @@ wait_api_ready() {
   return 1
 }
 
-switch_current_link() {
-  local target="$1"
-  local link_tmp=""
-  link_tmp="$(mktemp -u "${OPT_ROOT}/.current.tmp.XXXXXX")" || return 1
-  tmp_link="${link_tmp}"
-  if ! ln -s -- "${target}" "${link_tmp}"; then
-    rm -f -- "${link_tmp}" || true
-    tmp_link=""
-    return 1
-  fi
-  if ! mv -T -- "${link_tmp}" "${CURRENT_LINK}"; then
-    rm -f -- "${link_tmp}" || true
-    tmp_link=""
-    return 1
-  fi
-  tmp_link=""
-}
-
 restore_unit_file() {
   local dst_dir="${DST_UNIT%/*}"
   local dst_base="${DST_UNIT##*/}"
@@ -158,11 +101,6 @@ restore_unit_file() {
 
 restore_prev() {
   if [[ "${prev_unit_present}" -eq 1 ]]; then
-    if [[ "${prev_current_present}" -eq 1 ]]; then
-      switch_current_link "${prev_current_target}" || echo "Warning: ${CURRENT_LINK} の復元に失敗しました。" >&2
-    else
-      rm -f -- "${CURRENT_LINK}" || true
-    fi
     restore_unit_file || echo "Warning: ${DST_UNIT} の復元に失敗しました。" >&2
     systemctl daemon-reload || true
     # 再起動の前に失敗したときは、稼働中の API に触れない。
@@ -176,11 +114,6 @@ restore_prev() {
   else
     systemctl disable --now "${API_SERVICE}" >/dev/null 2>&1 || true
     rm -f -- "${DST_UNIT}" || true
-    if [[ "${prev_current_present}" -eq 1 ]]; then
-      switch_current_link "${prev_current_target}" || echo "Warning: ${CURRENT_LINK} の復元に失敗しました。" >&2
-    else
-      rm -f -- "${CURRENT_LINK}" || true
-    fi
     systemctl daemon-reload || true
     systemctl reset-failed "${API_SERVICE}" >/dev/null 2>&1 || true
   fi
@@ -188,12 +121,6 @@ restore_prev() {
 
 cleanup() {
   trap '' INT TERM HUP
-  if [[ -n "${tmp_link}" ]]; then
-    rm -f -- "${tmp_link}" || true
-  fi
-  if [[ -n "${release_tmp}" && -d "${release_tmp}" ]]; then
-    rm -rf -- "${release_tmp}" || true
-  fi
   if [[ "${need_restore}" -eq 1 ]]; then
     echo "動かす直前の状態に戻します。" >&2
     restore_prev
@@ -212,13 +139,8 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM HUP
 
-# 現在の current のリンク先とユニットファイルを記録する。
+# 現在のユニットファイルを記録する。
 tmp_dir="$(mktemp -d)"
-if [[ -L "${CURRENT_LINK}" ]]; then
-  prev_current_present=1
-  prev_current_target="$(readlink -- "${CURRENT_LINK}")"
-fi
-
 if [[ -L "${DST_UNIT}" || -e "${DST_UNIT}" ]]; then
   cp -a -- "${DST_UNIT}" "${tmp_dir}/prev-unit.service"
   prev_unit_present=1
@@ -239,32 +161,31 @@ else
   adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin "${API_USER}"
 fi
 
-# 2. 実行ファイルをバージョンごとのディレクトリに配置する。
-install -d -m 0755 -o root -g root "${OPT_ROOT}" "${RELEASES_DIR}"
-if [[ ! -e "${release_dir}" ]]; then
-  # 一時ディレクトリで組み立ててから名前を変え、途中で止まっても不完全なバージョンのディレクトリが残らないようにする。
-  release_tmp="$(mktemp -d "${RELEASES_DIR}/.release.tmp.XXXXXX")"
-  chmod 0755 "${release_tmp}"
-  install -d -m 0755 -o root -g root "${release_tmp}/bin"
-  install -m 0755 -o root -g root -- "${SRC_BIN}" "${release_tmp}/bin/portfolio-api"
-  mv -T -- "${release_tmp}" "${release_dir}"
-  release_tmp=""
-fi
-
-# 3. ユニットファイルを配置して current を切り替え、検証・有効化・再起動を行う。
-echo "=== API ユニットとバージョンの反映 ==="
+# 2. ユニットを配置して有効にする。
+echo "=== API ユニットの反映 ==="
 need_restore=1
 install -m 0644 -o root -g root -- "${SRC_UNIT}" "${DST_UNIT}"
-switch_current_link "${release_dir}"
 
-if ! systemd-analyze verify "${DST_UNIT}"; then
-  echo "Error: systemd-analyze verify に失敗しました。" >&2
+# 初回は ExecStart の実行ファイルがないため、verify の代わりに読み込み結果を確認する。
+if [[ -f "${CURRENT_LINK}/bin/portfolio-api" ]]; then
+  systemd-analyze verify "${DST_UNIT}"
+fi
+systemctl daemon-reload
+if [[ "$(systemctl show -p LoadState --value "${API_SERVICE}")" != "loaded" ]]; then
+  echo "[NG] ${API_SERVICE} を読み込めませんでした。" >&2
   exit 1
 fi
-
-systemctl daemon-reload
 systemctl enable "${API_SERVICE}"
+if [[ ! -f "${CURRENT_LINK}/bin/portfolio-api" ]]; then
+  systemctl is-enabled --quiet "${API_SERVICE}"
+  echo "[OK] ${API_SERVICE} を有効にしました。最初のデプロイで起動します。"
+  need_restore=0
+  exit 0
+fi
+
+# 3. 失敗回数をリセットして再起動する。
 need_restart_on_restore=1
+systemctl reset-failed "${API_SERVICE}"
 restart_rc=0
 systemctl restart "${API_SERVICE}" || restart_rc=$?
 if [[ "${restart_rc}" -ne 0 ]]; then
@@ -398,7 +319,7 @@ else
   report_ng "DB peer 認証" "current_user=${db_user:-不明} (exit=${db_rc})"
 fi
 
-# 5-8. 実行ファイルと親ディレクトリの所有者が root で、グループ・その他に書き込み権限がない
+# 5-8. 実行ファイルと親ディレクトリの所有者が portfolio_deploy か root で、グループ・その他に書き込み権限がない
 resolved_current="$(readlink -f -- "${CURRENT_LINK}" 2>/dev/null || true)"
 resolved_bin="$(readlink -f -- "${CURRENT_LINK}/bin/portfolio-api" 2>/dev/null || true)"
 if [[ -z "${resolved_current}" || -z "${resolved_bin}" || "${resolved_bin}" != "${resolved_current}/bin/portfolio-api" ]]; then
@@ -408,7 +329,7 @@ else
   for check_path in "${OPT_ROOT}" "${RELEASES_DIR}" "${resolved_current}" "${resolved_current}/bin" "${resolved_bin}"; do
     owner="$(stat -c '%U' -- "${check_path}" 2>/dev/null || true)"
     mode="$(stat -c '%a' -- "${check_path}" 2>/dev/null || true)"
-    if [[ "${owner}" != "root" ]] || ! [[ "${mode}" =~ ^[0-7]+$ ]]; then
+    if [[ "${owner}" != "root" && "${owner}" != "portfolio_deploy" ]] || ! [[ "${mode}" =~ ^[0-7]+$ ]]; then
       perm_issues+=("${check_path}(owner=${owner:-不明},mode=${mode:-不明})")
       continue
     fi
@@ -417,7 +338,7 @@ else
     fi
   done
   if (( ${#perm_issues[@]} == 0 )); then
-    report_ok "実行ファイルの権限" "root 所有かつグループ・その他の書き込み権限なし"
+    report_ok "実行ファイルの権限" "portfolio_deploy または root 所有かつグループ・その他の書き込み権限なし"
   else
     report_ng "実行ファイルの権限" "不備あり (${perm_issues[*]})"
   fi

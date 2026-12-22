@@ -10,6 +10,7 @@
 - `migrations/0002_create_deploys.sql`：デプロイ履歴テーブル `deploys`（カラムと主キー）の作成
 - `migrations/0003_add_deploys_constraints.sql`：`deploys` の制約（CHECK・外部キー・UNIQUE）の追加
 - `migrations/0004_grant_deploys.sql`：`deploys` に対する `portfolio_deploy`・`portfolio_api` への最小権限の付与
+- `migrations/0005_grant_schema_migrations.sql`：適用済みの番号を確認するため、`portfolio_deploy` に `schema_migrations` の SELECT だけを付与
 - `tests/test-deploys.sh`：`deploys` の制約と権限（16 項目）を 1 トランザクション内で検証し `ROLLBACK` するテストスクリプト（本番では実行しない）
 
 ## マイグレーションのルール

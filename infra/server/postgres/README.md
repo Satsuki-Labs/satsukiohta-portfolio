@@ -78,7 +78,6 @@ sudo ~/db/migrate.sh --step
 
 ## 未実装の項目
 
-- Linux ユーザー `portfolio_deploy` の作成（DB ロールは作成済み）
 - `deploys`・`schema_migrations` 以外のテーブルと処理用ロール、バックアップ用ロール
 - 日次ヘルスチェックが DB を読むための `pg_ident.conf` の行
 - PostgreSQL の systemd ユニットに対するメモリ上限の設定

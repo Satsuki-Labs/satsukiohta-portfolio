@@ -65,15 +65,22 @@ jobs:
           sudo bash db/migrate.sh
           sudo bash db/tests/test-deploys.sh
 
-      - name: Create portfolio_api user
+      - name: Create API and deploy users
         run: |
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_api
+          sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_deploy
 
       - name: Run API integration tests
         run: |
           go test -c -o /tmp/api.test ./internal/api/
           cd /tmp
           sudo -u portfolio_api env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/api.test -test.v
+
+      - name: Run deploy integration tests
+        run: |
+          go test -c -o /tmp/deploy.test ./cmd/deploy/
+          cd /tmp
+          sudo -u portfolio_deploy env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/deploy.test -test.v
 
       - name: Test release scripts
         run: |

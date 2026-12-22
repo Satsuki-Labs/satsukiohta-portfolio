@@ -30,6 +30,7 @@
 | `slack-relay-key` | Slack 中継 Worker の認証キー（`RELAY_KEY` と同じ値） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-notify-test.service`） | `RELAY_KEY` と同じ |
 | `hc-ping-health` | 毎朝の日次ヘルスチェック（07:20）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-health.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 | `hc-ping-cert-check` | 毎朝の証明書の有効期限の監視（07:25）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-cert-check.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
+| `hc-ping-deploy` | [デプロイジョブ](../deploy/README.md) 用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-deploy.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 
 ## 前提
 
