@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）の PostgreSQL 16 設定（portfolio.conf・pg_hba.conf・pg_ident.conf）を配置して反映する。
+# 本番 VM（portfolio-web）の PostgreSQL 16 設定（portfolio.conf・pg_hba.conf・pg_ident.conf）と、
+# systemd の drop-in（portfolio-oom.conf）を配置して反映する。
 # 何度動かしても同じ結果になる。前提を満たさないときは何も変えずに止まる。
 # 配置・事前検証・再起動のいずれかが失敗したら、動かす直前の状態に戻す。sudo で実行する。
 set -euo pipefail
@@ -24,6 +25,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SRC_PORTFOLIO_CONF="${SCRIPT_DIR}/portfolio.conf"
 SRC_PG_HBA="${SCRIPT_DIR}/pg_hba.conf"
 SRC_PG_IDENT="${SCRIPT_DIR}/pg_ident.conf"
+SRC_DROPIN="${SCRIPT_DIR}/portfolio-oom.conf"
 
 PG_ETC_DIR="/etc/postgresql/16/main"
 PG_MAIN_CONF="${PG_ETC_DIR}/postgresql.conf"
@@ -34,6 +36,8 @@ DST_PG_IDENT="${PG_ETC_DIR}/pg_ident.conf"
 
 PG_SERVICE="postgresql@16-main.service"
 PG_PARENT_SERVICE="postgresql.service"
+DROPIN_DIR="/etc/systemd/system/${PG_SERVICE}.d"
+DST_DROPIN="${DROPIN_DIR}/portfolio-oom.conf"
 PG_SOCKET="/var/run/postgresql/.s.PGSQL.5432"
 STATE_DIR="/var/lib/portfolio"
 INITIAL_BACKUP_DIR="${STATE_DIR}/postgres-backup"
@@ -44,7 +48,7 @@ MIN_PG_UBUNTU="24.04.1"
 MIN_PG_VER="${MIN_PG_UPSTREAM}.${MIN_PG_UBUNTU}"
 
 # 0. 前提を確認する（どれか違えば何も変えずに止まる）。
-for cmd in dpkg-query dpkg systemctl runuser psql ss install free mktemp cp rm mv awk; do
+for cmd in dpkg-query dpkg systemctl runuser psql ss install free mktemp cp rm rmdir mv awk; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
     exit 1
@@ -94,7 +98,7 @@ if [[ "$(systemctl is-active "${PG_SERVICE}" 2>/dev/null || true)" != "active" ]
   exit 1
 fi
 
-for src in "${SRC_PORTFOLIO_CONF}" "${SRC_PG_HBA}" "${SRC_PG_IDENT}"; do
+for src in "${SRC_PORTFOLIO_CONF}" "${SRC_PG_HBA}" "${SRC_PG_IDENT}" "${SRC_DROPIN}"; do
   if [[ ! -f "${src}" || ! -r "${src}" ]]; then
     echo "Error: 配置元のファイルが見つからないか読めません: ${src}" >&2
     exit 1
@@ -139,6 +143,11 @@ restore_prev() {
   restore_file "${DST_PG_HBA}" "pg_hba.conf" || rc=1
   restore_file "${DST_PG_IDENT}" "pg_ident.conf" || rc=1
   restore_file "${DST_PORTFOLIO_CONF}" "portfolio.conf" || rc=1
+  if [[ -d "${DROPIN_DIR}" ]]; then
+    restore_file "${DST_DROPIN}" "portfolio-oom.conf" || rc=1
+    rmdir --ignore-fail-on-non-empty -- "${DROPIN_DIR}" || rc=1
+  fi
+  systemctl daemon-reload || rc=1
   return "${rc}"
 }
 
@@ -216,12 +225,16 @@ save_file() {
 save_file "${DST_PG_HBA}" "pg_hba.conf"
 save_file "${DST_PG_IDENT}" "pg_ident.conf"
 save_file "${DST_PORTFOLIO_CONF}" "portfolio.conf"
+save_file "${DST_DROPIN}" "portfolio-oom.conf"
 
-# 2. 3 枚を配置する。途中で失敗したら直前の形に戻して終わる。
+# 2. 設定ファイル 3 つと drop-in を配置する。途中で失敗したら直前の形に戻して終わる。
 deploy_files() {
   install -m 0644 -o postgres -g postgres -- "${SRC_PORTFOLIO_CONF}" "${DST_PORTFOLIO_CONF}" || return 1
   install -m 0640 -o postgres -g postgres -- "${SRC_PG_HBA}" "${DST_PG_HBA}" || return 1
   install -m 0640 -o postgres -g postgres -- "${SRC_PG_IDENT}" "${DST_PG_IDENT}" || return 1
+  install -d -m 0755 -o root -g root -- "${DROPIN_DIR}" || return 1
+  install -m 0644 -o root -g root -- "${SRC_DROPIN}" "${DST_DROPIN}" || return 1
+  systemctl daemon-reload || return 1
 }
 
 echo "=== PostgreSQL 設定の配置 ==="
@@ -294,6 +307,13 @@ if [[ "${svc_active}" == "active" && "${parent_enabled}" == "enabled" && ( "${sv
   report_ok "${PG_SERVICE}" "active (${PG_PARENT_SERVICE}=${parent_enabled}, ${PG_SERVICE}=${svc_enabled})"
 else
   report_ng "${PG_SERVICE}" "active=${svc_active:-不明}, ${PG_PARENT_SERVICE}=${parent_enabled:-不明}, ${PG_SERVICE}=${svc_enabled:-不明}"
+fi
+
+oom_policy="$(systemctl show "${PG_SERVICE}" -p OOMPolicy --value 2>/dev/null || true)"
+if [[ "${oom_policy}" == "continue" ]]; then
+  report_ok "OOMPolicy" "continue"
+else
+  report_ng "OOMPolicy" "期待値='continue' 実際='${oom_policy:-不明}'"
 fi
 
 # 5-2. ss -ltnH に 5432 番の待ち受けがない
