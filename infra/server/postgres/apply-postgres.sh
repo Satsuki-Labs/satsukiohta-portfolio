@@ -48,7 +48,7 @@ MIN_PG_UBUNTU="24.04.1"
 MIN_PG_VER="${MIN_PG_UPSTREAM}.${MIN_PG_UBUNTU}"
 
 # 0. 前提を確認する（どれか違えば何も変えずに止まる）。
-for cmd in dpkg-query dpkg systemctl runuser psql ss install free mktemp cp rm mv awk; do
+for cmd in dpkg-query dpkg systemctl runuser psql ss install free mktemp cp rm rmdir mv awk; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
     exit 1
@@ -227,7 +227,7 @@ save_file "${DST_PG_IDENT}" "pg_ident.conf"
 save_file "${DST_PORTFOLIO_CONF}" "portfolio.conf"
 save_file "${DST_DROPIN}" "portfolio-oom.conf"
 
-# 2. 設定 3 枚と drop-in を配置する。途中で失敗したら直前の形に戻して終わる。
+# 2. 設定ファイル 3 つと drop-in を配置する。途中で失敗したら直前の形に戻して終わる。
 deploy_files() {
   install -m 0644 -o postgres -g postgres -- "${SRC_PORTFOLIO_CONF}" "${DST_PORTFOLIO_CONF}" || return 1
   install -m 0640 -o postgres -g postgres -- "${SRC_PG_HBA}" "${DST_PG_HBA}" || return 1

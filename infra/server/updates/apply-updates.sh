@@ -51,11 +51,12 @@ for src in \
   fi
 done
 
-if [[ ! -r "${AUTO_UPGRADES_FILE}" ]] || \
-   ! grep -Fq 'APT::Periodic::Unattended-Upgrade "1";' "${AUTO_UPGRADES_FILE}"; then
-  echo "Error: ${AUTO_UPGRADES_FILE} does not have APT::Periodic::Unattended-Upgrade \"1\";. Aborting without changes." >&2
-  exit 1
-fi
+for setting in 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";'; do
+  if [[ ! -r "${AUTO_UPGRADES_FILE}" ]] || ! grep -Fq "${setting}" "${AUTO_UPGRADES_FILE}"; then
+    echo "Error: ${AUTO_UPGRADES_FILE} does not have ${setting} Aborting without changes." >&2
+    exit 1
+  fi
+done
 
 ok_count=0
 ng_count=0

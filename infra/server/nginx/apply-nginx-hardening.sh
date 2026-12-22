@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本番 VM（portfolio-web）の nginx.service に systemd の守り（drop-in）を適用する。
-# restart または reload に失敗したときは drop-in を消して元に戻し、終了コード 1 で終わる。
+# restart または reload に失敗したときは drop-in を動かす直前の状態に戻し、終了コード 1 で終わる。
 # sudo で実行する。
 set -euo pipefail
 
@@ -34,10 +34,23 @@ if [[ ! -f "${SRC_DROPIN}" ]]; then
   exit 1
 fi
 
+work_dir="$(mktemp -d)"
+trap 'rm -rf -- "${work_dir}"' EXIT
+if [[ -f "${DROPIN_FILE}" ]]; then
+  cp -p -- "${DROPIN_FILE}" "${work_dir}/portfolio-hardening.conf"
+fi
+
+# 前の drop-in があれば書き戻し、なければ消す。
 revert_dropin() {
-  rm -f -- "${DROPIN_FILE}"
+  if [[ -f "${work_dir}/portfolio-hardening.conf" ]]; then
+    install -m 0644 -o root -g root "${work_dir}/portfolio-hardening.conf" "${DROPIN_FILE}" || true
+  else
+    rm -f -- "${DROPIN_FILE}"
+  fi
   rmdir --ignore-fail-on-non-empty "${DROPIN_DIR}" 2>/dev/null || true
   systemctl daemon-reload || true
+  # 失敗した起動の回数を消してから起動する（StartLimitBurst に当たって起動できないのを防ぐ）。
+  systemctl reset-failed nginx || true
   systemctl restart nginx || true
 }
 
@@ -59,7 +72,7 @@ install -m 0644 -o root -g root "${SRC_DROPIN}" "${DROPIN_FILE}"
 reload_daemon_rc=0
 systemctl daemon-reload || reload_daemon_rc=$?
 if [[ "${reload_daemon_rc}" -ne 0 ]]; then
-  printf '[NG] systemd daemon-reload: 失敗したため drop-in を外して元に戻します (exit=%d)\n' "${reload_daemon_rc}"
+  printf '[NG] systemd daemon-reload: 失敗したため drop-in を元に戻します (exit=%d)\n' "${reload_daemon_rc}"
   revert_dropin
   exit 1
 fi
@@ -68,7 +81,7 @@ restart_rc=0
 systemctl restart nginx || restart_rc=$?
 if [[ "${restart_rc}" -ne 0 ]] || ! wait_nginx_active; then
   state="$(systemctl is-active nginx.service 2>/dev/null || true)"
-  printf '[NG] nginx restart: 起動に失敗したため drop-in を外して元に戻します (exit=%d, state=%s)\n' "${restart_rc}" "${state:-不明}"
+  printf '[NG] nginx restart: 起動に失敗したため drop-in を元に戻します (exit=%d, state=%s)\n' "${restart_rc}" "${state:-不明}"
   revert_dropin
   exit 1
 fi
@@ -78,8 +91,17 @@ reload_rc=0
 systemctl reload nginx || reload_rc=$?
 if [[ "${reload_rc}" -ne 0 ]] || ! wait_nginx_active; then
   state="$(systemctl is-active nginx.service 2>/dev/null || true)"
-  printf '[NG] nginx reload: 読み直しに失敗したため drop-in を外して元に戻します (exit=%d, state=%s)\n' "${reload_rc}" "${state:-不明}"
+  printf '[NG] nginx reload: 読み直しに失敗したため drop-in を元に戻します (exit=%d, state=%s)\n' "${reload_rc}" "${state:-不明}"
   revert_dropin
   exit 1
 fi
 printf '[OK] nginx reload: 守りを適用した状態で設定の読み直しに成功した\n'
+
+# systemd は drop-in の項目名の誤りを無視するため、効いている値を確かめる。
+settings="$(systemctl show nginx.service -p OOMPolicy,Restart,StartLimitBurst,StartLimitIntervalUSec 2>/dev/null | sort | paste -sd ' ' || true)"
+expected="OOMPolicy=continue Restart=on-failure StartLimitBurst=5 StartLimitIntervalUSec=1min"
+if [[ "${settings}" != "${expected}" ]]; then
+  printf '[NG] nginx の設定値: 期待値=%s 実際=%s\n' "${expected}" "${settings:-不明}"
+  exit 1
+fi
+printf '[OK] nginx の設定値: %s\n' "${settings}"

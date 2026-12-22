@@ -47,7 +47,7 @@ join_comma_space() {
 }
 
 # 1. 更新が動いているか（/var/lib/apt/periodic/ の stamp が 36 時間より新しいか）
-#    update-stamp はパッケージ一覧の取得、upgrade-stamp は更新のインストールが成功したときに新しくなる。
+#    update-stamp はパッケージ一覧の取得、upgrade-stamp は更新のインストールが成功したときに更新される。
 #    インストールは古い一覧のままでも成功するため、両方を見る。
 check_apt_stamp() {
   local label="$1" stamp="/var/lib/apt/periodic/$2"
@@ -65,7 +65,7 @@ check_apt_stamp() {
   age_sec=$((now_epoch - mtime))
   age_hours=$((age_sec / 3600))
   if (( age_sec < 129600 )); then
-    report_ok "${label}" "最後の成功は約 ${age_hours} 時間前（36時間以内）"
+    report_ok "${label}" "最後の成功は約 ${age_hours} 時間前（36時間未満）"
   else
     report_ng "${label}" "最後の成功が約 ${age_hours} 時間前（36時間以上前）"
   fi
