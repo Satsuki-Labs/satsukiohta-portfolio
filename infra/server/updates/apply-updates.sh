@@ -107,10 +107,11 @@ apt_dump_out="$(apt-config dump 2>/dev/null)" || apt_dump_rc=$?
 if [[ "${apt_dump_rc}" -ne 0 ]]; then
   report_ng "apt-config dump" "実行に失敗した (exit=${apt_dump_rc})"
 elif grep -Fq 'Unattended-Upgrade::Automatic-Reboot "false";' <<< "${apt_dump_out}" && \
-     grep -Fq 'Unattended-Upgrade::SyslogEnable "true";' <<< "${apt_dump_out}"; then
-  report_ok "apt-config dump" 'Automatic-Reboot "false" と SyslogEnable "true" を確認した'
+     grep -Fq 'Unattended-Upgrade::SyslogEnable "true";' <<< "${apt_dump_out}" && \
+     grep -Fq 'APT::Update::Error-Mode "any";' <<< "${apt_dump_out}"; then
+  report_ok "apt-config dump" 'Automatic-Reboot "false"、SyslogEnable "true"、Error-Mode "any" を確認した'
 else
-  report_ng "apt-config dump" 'Automatic-Reboot "false" または SyslogEnable "true" が見つからない'
+  report_ng "apt-config dump" 'Automatic-Reboot "false"、SyslogEnable "true"、Error-Mode "any" のどれかが見つからない'
 fi
 
 check_timer_calendar() {

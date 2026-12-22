@@ -46,26 +46,28 @@ join_comma_space() {
   done
 }
 
-# 1. 更新が動いているか（/var/lib/apt/periodic/upgrade-stamp が 36 時間より新しいか）
-check_upgrade_stamp() {
-  local stamp="/var/lib/apt/periodic/upgrade-stamp"
+# 1. 更新が動いているか（/var/lib/apt/periodic/ の stamp が 36 時間より新しいか）
+#    update-stamp はパッケージ一覧の取得、upgrade-stamp は更新のインストールが成功したときに新しくなる。
+#    インストールは古い一覧のままでも成功するため、両方を見る。
+check_apt_stamp() {
+  local label="$1" stamp="/var/lib/apt/periodic/$2"
   local mtime age_sec age_hours
 
   if [[ ! -e "${stamp}" ]]; then
-    report_ng "更新の実行" "${stamp} が存在しない"
+    report_ng "${label}" "${stamp} が存在しない"
     return
   fi
   if ! mtime="$(stat -c %Y "${stamp}" 2>/dev/null)"; then
-    report_ng "更新の実行" "${stamp} の時刻を取得できない"
+    report_ng "${label}" "${stamp} の時刻を取得できない"
     return
   fi
 
   age_sec=$((now_epoch - mtime))
   age_hours=$((age_sec / 3600))
   if (( age_sec < 129600 )); then
-    report_ok "更新の実行" "最終更新は約 ${age_hours} 時間前（36時間以内）"
+    report_ok "${label}" "最後の成功は約 ${age_hours} 時間前（36時間以内）"
   else
-    report_ng "更新の実行" "最終更新が約 ${age_hours} 時間前（36時間以上前）"
+    report_ng "${label}" "最後の成功が約 ${age_hours} 時間前（36時間以上前）"
   fi
 }
 
@@ -329,7 +331,8 @@ check_upgradable_packages() {
   fi
 }
 
-check_upgrade_stamp
+check_apt_stamp "パッケージ一覧の取得" update-stamp
+check_apt_stamp "更新の実行" upgrade-stamp
 check_unattended_log
 check_dpkg_audit
 check_reboot_required
