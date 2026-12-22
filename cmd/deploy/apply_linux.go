@@ -100,12 +100,16 @@ func (j *job) recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	lost := false
 	if s := j.state; s != nil {
-		var pending bool
-		if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+" AND s.deploy_id=$1)", s.ID).Scan(&pending); err != nil {
+		var started, ended bool
+		if err := j.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM deploys WHERE deploy_id=$1 AND event='started'),
+ EXISTS(SELECT 1 FROM deploys WHERE started_deploy_id=$1)`, s.ID).Scan(&started, &ended); err != nil {
 			return err
 		}
-		if pending {
+		// DB だけを以前の状態に復元すると、開始の記録がないまま状態ファイルが残ります。
+		lost = !started
+		if started && !ended {
 			target := j.releasePath(s.Target)
 			if s.Phase == "rolling_back" || current != nil && *current == target {
 				_, err := j.resume(ctx)
@@ -125,7 +129,7 @@ func (j *job) recover(ctx context.Context) error {
 	if err := j.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+unfinished+")").Scan(&interrupted); err != nil {
 		return err
 	}
-	if !interrupted {
+	if !interrupted && !lost {
 		return j.clear()
 	}
 	// ここに残るのは、切り替え前に中断したデプロイです。復旧待ちの間に始めたものなら、API が止まっているか、
@@ -149,7 +153,7 @@ func (j *job) recover(ctx context.Context) error {
 	if _, err := j.db.Exec(ctx, "INSERT INTO deploys(event,started_deploy_id) SELECT $1,s.deploy_id"+unfinished, event); err != nil {
 		return err
 	}
-	log.Printf("切り替え前に中断したデプロイを %s と記録しました", event)
+	log.Printf("中断したデプロイを片付けました (%s)", event)
 	return j.clear()
 }
 

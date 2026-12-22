@@ -158,6 +158,27 @@ func Test終了を記録した後の中断ではAPIを再起動しない(t *test
 	}
 }
 
+func TestDBの復元で開始の記録が消えてもAPIの起動を確かめるまで状態を残す(t *testing.T) {
+	f := setup(t)
+	f.deploy(1)
+	previous := f.path(1)
+	b, err := json.Marshal(deployState{ID: 1 << 60, Target: f.name(2), Previous: &previous, Phase: "rolling_back"})
+	must(t, err)
+	state := filepath.Join(f.root, "deploy-state.json")
+	must(t, os.WriteFile(state, b, 0600))
+	must(t, os.Remove(filepath.Join(f.root, "running")))
+	f.failHealth(1)
+	f.runError()
+	f.checkSent(1, 1)
+	if _, err := os.Stat(state); err != nil {
+		t.Fatal("復旧する前に状態ファイルが消えました")
+	}
+	f.failHealth()
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkSent(1, 2)
+}
+
 func Test切り替えの途中で中断していても手動でロールバックできる(t *testing.T) {
 	f := setup(t)
 	f.deploy(1)
