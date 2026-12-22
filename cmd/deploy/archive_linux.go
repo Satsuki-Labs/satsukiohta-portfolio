@@ -83,7 +83,7 @@ func (j *job) download(ctx context.Context, m manifest, dir string) error {
 		return err
 	}
 	defer f.Close()
-	// 開いたまま名前を外し、展開先と衝突せず、閉じた時点で消えるようにします。
+	// 開いたまま unlink し、展開するファイルと名前が衝突せず、閉じた時点で消えるようにする。
 	if err := os.Remove(f.Name()); err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func extract(ctx context.Context, src io.Reader, dir string) error {
 		return err
 	}
 	defer gz.Close()
-	// tar のヘッダーや末尾のパディングだけで読み続けることも防ぎます。
+	// tar のヘッダーや末尾のパディングだけで読み続けることも防ぐ。
 	raw := &io.LimitedReader{R: gz, N: maxExpanded + maxEntries*1024 + 10240 + 1}
 	tr := tar.NewReader(raw)
 	remaining := int64(maxExpanded)
@@ -178,7 +178,7 @@ func extract(ctx context.Context, src io.Reader, dir string) error {
 			return fmt.Errorf("通常ファイルとディレクトリ以外が含まれています: %q", h.Name)
 		}
 	}
-	// gzip のチェックサムまで読み、tar の終端以降はゼロ埋めだけを許可します。
+	// gzip のチェックサムまで読み、tar の終端以降はゼロ埋めだけを許可する。
 	var buf [4096]byte
 	for {
 		n, err := raw.Read(buf[:])

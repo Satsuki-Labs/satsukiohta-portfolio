@@ -105,7 +105,7 @@ restore_prev() {
     systemctl daemon-reload || true
     # 再起動の前に失敗したときは、稼働中の API に触れない。
     if [[ "${need_restart_on_restore}" -eq 1 ]]; then
-      # 起動に失敗し続けると start-limit に達し、前のバージョンも起動できなくなるため、先に失敗回数をリセットする。
+      # 起動に失敗し続けると start-limit に達し、前のユニットでも起動できなくなるため、先に失敗回数をリセットする。
       systemctl reset-failed "${API_SERVICE}" >/dev/null 2>&1 || true
       if ! systemctl restart "${API_SERVICE}" || ! wait_api_ready; then
         echo "Warning: 戻した後の ${API_SERVICE} が /api/health に応答しません。API は停止している可能性があります。" >&2
@@ -122,7 +122,7 @@ restore_prev() {
 cleanup() {
   trap '' INT TERM HUP
   if [[ "${need_restore}" -eq 1 ]]; then
-    echo "動かす直前の状態に戻します。" >&2
+    echo "ユニットを変更前の状態に戻します。" >&2
     restore_prev
     echo "詳細は journalctl -u ${API_SERVICE} を確認してください。" >&2
   fi

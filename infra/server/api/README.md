@@ -45,7 +45,7 @@ API のソースコードはリポジトリの `cmd/api/` と `internal/api/` �
 sudo bash ~/server/api/apply-api.sh
 ```
 
-`/opt/portfolio/current/bin/portfolio-api` がない場合は、ユニットの配置と有効化まで行い、「最初のデプロイで起動します」と表示して終了します。[デプロイジョブを反映](../deploy/README.md#反映)してから、起動を確認してください。
+`/opt/portfolio/current/bin/portfolio-api` がない場合は、ユニットの配置と有効化まで行い、「最初のデプロイで起動します」と表示して終了します。[デプロイジョブを反映](../deploy/README.md#反映)してから、もう一度 `apply-api.sh` を実行し、次のとおり確認してください。
 
 実行ファイルがある場合は API を再起動します。出力のすべての確認項目が `[OK]` で、`NG: 0` であることを確認します。末尾のメモリ使用量と `systemd-analyze security` のスコア、`free -m` は参考値であり、`OK / NG` の件数には含まれません。
 
@@ -65,9 +65,9 @@ journalctl -u portfolio-api.service -n 50 --no-pager
 
 ## 戻し方
 
-前のユニットに戻すときは、以前の `portfolio-api.service` を配置元に用意して `apply-api.sh` を実行します。実行ファイルを戻す手順は[手動のロールバック](../deploy/README.md#手動のロールバック)を参照してください。
+前のユニットに戻すときは、以前の `portfolio-api.service` を VM の `~/server/api/` にコピーして `apply-api.sh` を実行します。実行ファイルを戻す手順は[手動のロールバック](../deploy/README.md#手動のロールバック)を参照してください。
 
-API を停止・削除するときは、先に[自動デプロイを止めます](../deploy/README.md#止め方と戻し方)。次の操作ではバージョンのディレクトリとデプロイの状態は残ります。
+API を停止・削除するときは、先に[自動デプロイを止めます](../deploy/README.md#止め方と戻し方)。次の操作では `/opt/portfolio/`（各バージョン、`current`、`deploy-state.json`）は残ります。
 
 ```bash
 sudo systemctl disable --now portfolio-api.service

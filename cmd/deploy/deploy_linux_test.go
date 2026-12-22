@@ -26,7 +26,7 @@ func Test新しいリリースだけを適用し結果を一度だけ通知す�
 	f.checkSent(1, 3)
 }
 
-func Test動作確認に失敗すると元に戻り同じリリースを再適用しない(t *testing.T) {
+func Test起動確認に失敗すると元に戻り同じリリースを再適用しない(t *testing.T) {
 	f := setup(t)
 	f.deploy(1)
 	f.failHealth(2)
@@ -41,7 +41,7 @@ func Test動作確認に失敗すると元に戻り同じリリースを再適�
 	f.checkSent(2, 3)
 }
 
-func Test中断したデプロイを次の回で片付ける(t *testing.T) {
+func Test中断したデプロイを次回の実行で再開または終了扱いにする(t *testing.T) {
 	for _, tc := range []struct {
 		name, phase string
 		switched    bool
@@ -81,7 +81,7 @@ func Test中断したデプロイを次の回で片付ける(t *testing.T) {
 	}
 }
 
-func Test動作確認中のSIGTERMでは戻さず次の回で成功する(t *testing.T) {
+func Test起動確認中のSIGTERMでは戻さず次回の実行で成功する(t *testing.T) {
 	f := setup(t)
 	f.deploy(1)
 	f.publish(2, "")
@@ -96,9 +96,9 @@ func Test動作確認中のSIGTERMでは戻さず次の回で成功する(t *tes
 	case <-probing:
 		must(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	case err := <-done:
-		t.Fatalf("動作確認の前に終了しました: %v", err)
+		t.Fatalf("起動確認の前に終了しました: %v", err)
 	case <-time.After(10 * time.Second):
-		t.Fatal("動作確認が始まりません")
+		t.Fatal("起動確認が始まりません")
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("中断されませんでした: %v", err)
@@ -126,7 +126,7 @@ func Test復旧待ちの間に始めた適用が中断しても使用中のバ�
 			must(t, err)
 			must(t, os.WriteFile(filepath.Join(f.root, "deploy-state.json"), b, 0600))
 		}
-		// 前の回のロールバックに失敗し、API が止まっている状態にします。
+		// 前の回のロールバックに失敗し、API が止まっている状態にする。
 		must(t, os.Remove(filepath.Join(f.root, "running")))
 		f.failHealth(1)
 		f.runError()
@@ -247,7 +247,7 @@ func Test戻り先も応答しない間は復旧を続け修正版を適用で�
 	}
 }
 
-func Test戻り先がなくても次の回で起動できれば成功する(t *testing.T) {
+func Test戻り先がなくても次回の実行で起動できれば成功する(t *testing.T) {
 	f := setup(t)
 	f.failHealth(1)
 	f.publish(1, "")
@@ -314,7 +314,7 @@ func Test通知に成功するまで結果を再送しハートビートを止�
 	}
 }
 
-func Test手動で戻したバージョンも含めて成功順に三つ残す(t *testing.T) {
+func Test手動で戻したバージョンも含めて成功が新しい順に三つ残す(t *testing.T) {
 	f := setup(t)
 	f.deploy(1)
 	f.deploy(2)

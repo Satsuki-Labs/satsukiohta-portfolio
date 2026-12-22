@@ -1,4 +1,4 @@
-// portfolio-deploy は公開されたリリースを取得して API を切り替えます。
+// portfolio-deploy は公開されたリリースを取得して API を切り替える。
 package main
 
 import (
@@ -69,9 +69,9 @@ type job struct {
 	state    *deployState
 	notified int64
 	manual   bool
-	// 起動を試して失敗した場合だけ通知します。配置の失敗とは区別します。
+	// 起動を試して失敗した場合だけ通知する。配置の失敗とは区別する。
 	unavailable bool
-	// 切り替え前に中断し、使用中のバージョンも応答しないときは、通知せずにハートビートだけを止めます。
+	// 切り替え前に中断し、使用中のバージョンも応答しないときは、通知せずにハートビートだけを止める。
 	stalled bool
 }
 
@@ -100,7 +100,7 @@ func run(ctx context.Context, c config, args []string) error {
 		}
 		select {
 		case <-wait.Done():
-			return fmt.Errorf("ロックの取得: %w", wait.Err())
+			return fmt.Errorf("ロックを取得できませんでした。ほかのデプロイが実行中の可能性があります: %w", wait.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -114,7 +114,7 @@ func run(ctx context.Context, c config, args []string) error {
 		return err
 	}
 	if manual {
-		// 中断したデプロイの戻り先を上書きしないよう、先に片付けます。
+		// 中断したデプロイの戻り先を上書きしないよう、先に完了させるか終了扱いにする。
 		if err := j.recover(ctx); err != nil {
 			return err
 		}
@@ -165,7 +165,7 @@ func (j *job) update(ctx context.Context) error {
 	if err := j.recover(ctx); err != nil {
 		return err
 	}
-	// 前のバージョンも起動しない場合は、修正版による復旧を試します。
+	// 前のバージョンも起動しない場合は、修正版による復旧を試す。
 	latest, err := j.latest(ctx)
 	if err != nil {
 		return err

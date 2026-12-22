@@ -35,9 +35,9 @@ cleanup() {
   if (( rc != 0 )); then
     echo "[NG] デプロイジョブの反映に失敗しました。タイマーを無効にします。" >&2
     if [[ -e "${UNIT_DIR}/${TIMER}" ]] || systemctl is-enabled --quiet "${TIMER}"; then
-      systemctl disable --now "${TIMER}" || echo "[NG] タイマーの状態を確認してください。" >&2
+      systemctl disable --now "${TIMER}" || echo "[NG] ${TIMER} を無効にできませんでした。systemctl status ${TIMER} で確認してください。" >&2
     fi
-    echo "sudo journalctl -u ${SERVICE} -n 50 --no-pager でログを確認してください。" >&2
+    echo "サービスの実行で失敗した場合は、sudo journalctl -u ${SERVICE} -n 50 --no-pager でログを確認してください。" >&2
   fi
 }
 trap cleanup EXIT
@@ -101,7 +101,7 @@ if [[ "$(runuser -u postgres -- psql -X -At -v ON_ERROR_STOP=1 -d portfolio -c "
   exit 1
 fi
 if [[ ! -d "${RULE_DIR}" ]] || ! systemctl is-active --quiet polkit.service; then
-  echo "[NG] polkit のディレクトリとサービスを確認してください。" >&2
+  echo "[NG] ${RULE_DIR} がないか、polkit.service が稼働していません。" >&2
   exit 1
 fi
 if [[ -L "${OPT_ROOT}" || -L "${OPT_ROOT}/releases" ]]; then
@@ -114,7 +114,7 @@ echo "[OK] 配置元と VM の前提を確認しました。"
 if passwd_entry="$(getent passwd "${DEPLOY_USER}" 2>/dev/null)"; then
   IFS=':' read -r _ _ user_uid _ _ user_home user_shell <<< "${passwd_entry}"
   if [[ "${user_home}" != "/nonexistent" || "${user_shell}" != "/usr/sbin/nologin" ]] || ! [[ "${user_uid}" =~ ^[0-9]+$ ]] || (( user_uid >= 1000 )); then
-    echo "Error: 既存のユーザー ${DEPLOY_USER} の設定が想定と異なります（UID=${user_uid}, shell=${user_shell}）。" >&2
+    echo "Error: 既存のユーザー ${DEPLOY_USER} の設定が想定と異なります（UID=${user_uid}, home=${user_home}, shell=${user_shell}）。" >&2
     exit 1
   fi
   if ! getent group "${DEPLOY_USER}" >/dev/null 2>&1; then
@@ -128,7 +128,7 @@ fi
 install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "${OPT_ROOT}" "${OPT_ROOT}/releases"
 echo "[OK] ${DEPLOY_USER} と配置先を用意しました。"
 
-# 4. 実行ファイル、ユニット、API だけを操作できるルールを配置する。
+# 4. 実行ファイル、ユニット、API のユニットだけを操作できる polkit のルールを配置する。
 install -m 0755 -o root -g root -- "${SRC_BIN}" /usr/local/bin/portfolio-deploy
 install -m 0644 -o root -g root -- "${SCRIPT_DIR}/${SERVICE}" "${SCRIPT_DIR}/${TIMER}" "${UNIT_DIR}/"
 install -m 0644 -o root -g root -- "${SCRIPT_DIR}/${RULE}" "${RULE_DIR}/"

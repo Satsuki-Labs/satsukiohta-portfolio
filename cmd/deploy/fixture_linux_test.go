@@ -50,7 +50,7 @@ func setup(t *testing.T) *fixture {
 	if c.dsn == "" {
 		t.Fatal("テスト専用 DB の PORTFOLIO_TEST_DSN を指定してください")
 	}
-	// テスト名を含む一時パスでは、Unix ソケットの長さ制限を超えることがあります。
+	// テスト名を含む一時パスでは、Unix ソケットの長さ制限を超えることがある。
 	dir, err := os.MkdirTemp("", "deploy-")
 	must(t, err)
 	t.Cleanup(func() { must(t, os.RemoveAll(dir)) })
@@ -98,7 +98,7 @@ echo sent >> "$(dirname "$0")/heartbeats"
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		// 失敗でテストが中断しても、後続のケースに未完了の行を持ち越しません。
+		// 失敗でテストが中断しても、後続のケースに未完了の行を持ち越さない。
 		tag, err := db.Exec(ctx, "INSERT INTO deploys(event,started_deploy_id) SELECT 'failed',s.deploy_id"+unfinished+" AND s.deploy_id>$1", f.firstID)
 		if err != nil || tag.RowsAffected() != 0 {
 			t.Errorf("未完了の開始行: %d 件 (%v)", tag.RowsAffected(), err)
@@ -134,7 +134,7 @@ func (f *fixture) servePages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fixture) serveAPI(w http.ResponseWriter, r *http.Request) {
-	// 再起動されるまでは、前に起動したバージョンのまま応答します。
+	// 再起動されるまでは、前に起動したバージョンのまま応答する。
 	target, err := f.running()
 	if err != nil || r.Method != "GET" || r.URL.Path != "/api/health" {
 		http.NotFound(w, r)
@@ -211,7 +211,7 @@ func (f *fixture) publish(n int, defect string) {
 			add("empty/", "", tar.TypeDir)
 		}
 	case "expanded", "download":
-		// 単体のファイルは上限内でも、先に入れたファイルとの合計が上限を超えます。
+		// 単体のファイルは上限内でも、先に入れたファイルとの合計が上限を超える。
 		size := maxExpanded
 		if defect == "download" {
 			size = maxDownload

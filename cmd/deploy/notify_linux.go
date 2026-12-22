@@ -18,7 +18,7 @@ func (j *job) sendNotifications(ctx context.Context) error {
 	if !j.unavailable || j.state == nil || j.state.Alerted {
 		return err
 	}
-	// 終了行がない間も、復旧できないことは一度だけ知らせます。
+	// 終了の行がない間も、復旧できないことは 1 回だけ通知する。
 	var r result
 	if e := j.db.QueryRow(ctx, `SELECT new_version,COALESCE(previous_version,''),now()
  FROM deploys WHERE deploy_id=$1`, j.state.ID).Scan(&r.sha, &r.previous, &r.at); e != nil {

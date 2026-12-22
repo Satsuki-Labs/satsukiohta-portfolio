@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）の通知・死活監視設定手順
 
-本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。
+本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。5 分おきの[デプロイジョブ](../deploy/README.md)も、同じ送信スクリプトを使います。
 
 - **Slack 通知**：本番 VM は IPv6 のみのため、自分の Cloudflare Worker（`portfolio-slack-relay`）に送り、Worker が Slack の Incoming Webhook に中継します。Slack 中継 Worker への送信処理および接続先情報の参照は `portfolio-notify.sh` のみに集約しています。
 - **死活監視（Healthchecks.io）**：通知不要な回、または Slack 送信に成功した回のみ ping（HTTP GET）を送信します。Slack 送信に失敗した回は ping を送らないため、Healthchecks.io 側でタイムアウト（未着）として検知できます。
@@ -83,7 +83,7 @@
    sudo ~/server/notify/put-credential.sh hc-ping-cert-check
    ```
 
-   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。
+   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。`hc-ping-deploy` は[デプロイジョブの準備](../deploy/README.md#準備)で登録するため、この時点では「なし」で構いません。
 
    ```bash
    sudo ~/server/notify/put-credential.sh --list

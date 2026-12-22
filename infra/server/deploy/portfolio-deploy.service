@@ -10,7 +10,7 @@ User=portfolio_deploy
 Group=portfolio_deploy
 ExecStart=/usr/local/bin/portfolio-deploy
 TimeoutStartSec=600
-# 停止時の SIGTERM は本体だけに送る。子の systemctl が先に落ちて、動作確認の失敗と誤認するのを防ぐ。
+# 停止時の SIGTERM はメインプロセスだけに送る。子プロセスの systemctl が先に終了して、起動確認の失敗と誤認するのを防ぐ。
 KillMode=mixed
 # 値はコマンドラインに渡さず、通知スクリプトだけが読み込む。
 LoadCredential=slack-relay-url

@@ -22,7 +22,8 @@ const unfinished = `
  WHERE s.event='started'
  AND NOT EXISTS (SELECT 1 FROM deploys e WHERE e.started_deploy_id=s.deploy_id)`
 
-// 修正版を配置できる段階まで、復旧中の started は残します。
+// 未完了の開始の行は、次のデプロイの開始を記録するときに、同じトランザクションで failed にする。
+// 先に failed にすると、ダウンロードや照合に失敗したときに復旧を続けられない。
 func (j *job) begin(ctx context.Context, s *deployState) error {
 	var previous *string
 	if s.Previous != nil {
@@ -106,9 +107,9 @@ func (j *job) recover(ctx context.Context) error {
  EXISTS(SELECT 1 FROM deploys WHERE started_deploy_id=$1)`, s.ID).Scan(&started, &ended); err != nil {
 			return err
 		}
-		// DB だけを以前の状態に復元すると起こります。どちらが正しいか判断できないため、何も変えずに終了します。
+		// DB だけを以前の状態に復元すると起こる。どちらが正しいか判断できないため、何も変えずに終了する。
 		if !started {
-			return errors.New("deploy-state.json に対応する開始の記録が DB にありません。README の「DB だけを復元した場合」に従って確認してください")
+			return errors.New("deploy-state.json に対応する開始の行が deploys テーブルにありません。infra/server/deploy/README.md の「DB だけを復元した場合」に従って確認してください")
 		}
 		if !ended {
 			target := j.releasePath(s.Target)
@@ -133,8 +134,8 @@ func (j *job) recover(ctx context.Context) error {
 	if !interrupted {
 		return j.clear()
 	}
-	// ここに残るのは、切り替え前に中断したデプロイです。復旧待ちの間に始めたものなら、API が止まっているか、
-	// 別のバージョンのまま残っていることがあります。応答だけではバージョンを区別できないため、必ず再起動します。
+	// ここに残るのは、切り替え前に中断したデプロイ。復旧待ちの間に始めたものなら、API が止まっているか、
+	// 別のバージョンのまま残っていることがある。応答だけではバージョンを区別できないため、必ず再起動する。
 	event := "failed"
 	if current != nil {
 		ready, err := j.restartCurrent(ctx)
@@ -145,7 +146,7 @@ func (j *job) recover(ctx context.Context) error {
 			j.stalled = true
 			return nil
 		}
-		// 前のバージョンの起動を確かめたので、復旧したことが通知される rolled_back にします。
+		// 前のバージョンの起動を確かめたので、復旧したことが通知される rolled_back にする。
 		event = "rolled_back"
 	}
 	if err := syncPath(j.root); err != nil {
@@ -154,7 +155,7 @@ func (j *job) recover(ctx context.Context) error {
 	if _, err := j.db.Exec(ctx, "INSERT INTO deploys(event,started_deploy_id) SELECT $1,s.deploy_id"+unfinished, event); err != nil {
 		return err
 	}
-	log.Printf("中断したデプロイを片付けました (%s)", event)
+	log.Printf("中断したデプロイを終了扱いにしました (%s)", event)
 	return j.clear()
 }
 
@@ -218,7 +219,7 @@ func (j *job) resume(ctx context.Context) (string, error) {
 
 func (j *job) finish(ctx context.Context, event string) error {
 	s := j.state
-	// 終了の記録だけが電源断後に残らないよう、先にリンクを永続化します。
+	// 終了の記録だけが電源断後に残らないよう、先にリンクを永続化する。
 	if err := syncPath(j.root); err != nil {
 		return err
 	}
@@ -229,10 +230,10 @@ func (j *job) finish(ctx context.Context, event string) error {
 	if err := j.clear(); err != nil {
 		return err
 	}
-	// 手動で戻す先を消さないよう、整理は自動の実行だけで行います。
+	// 手動で戻す先を消さないよう、古いバージョンの削除は自動の実行だけで行う。
 	if event == "succeeded" && !s.Manual && !j.manual {
 		if err := j.prune(ctx); err != nil {
-			log.Printf("古いバージョンの整理に失敗しました: %v", err)
+			log.Printf("古いバージョンの削除に失敗しました: %v", err)
 		}
 	}
 	return nil
@@ -275,15 +276,15 @@ func (j *job) command(ctx context.Context, body, path string, args ...string) er
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-var errStopping = errors.New("VM の停止中のため、次の回に続けます")
+var errStopping = errors.New("VM の停止中のため、次回の実行で再開します")
 
 func (j *job) restart(ctx context.Context) error {
 	err := j.tryRestart(ctx)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	// VM の停止が始まると API の再起動は拒否されます。リリースの不具合とは区別します。
-	// 稼働中でも degraded などでは終了コードが 0 にならないため、出力だけで判断します。
+	// VM の停止が始まると API の再起動は拒否される。リリースの不具合とは区別する。
+	// 稼働中でも degraded などでは終了コードが 0 にならないため、出力だけで判断する。
 	out, _ := exec.CommandContext(ctx, j.systemctl, "is-system-running").Output()
 	switch strings.TrimSpace(string(out)) {
 	case "", "stopping", "offline", "unknown":

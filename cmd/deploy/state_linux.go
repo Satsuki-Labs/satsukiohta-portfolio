@@ -59,7 +59,7 @@ func (j *job) current() (*string, error) {
 }
 
 func (j *job) switchLink(target string) error {
-	// 同じファイルシステムの中で一時リンクを作り、current を一度に置き換えます。
+	// 同じファイルシステムの中で一時リンクを作り、current をアトミックに置き換える。
 	tmp, err := os.MkdirTemp(j.releasePath(""), ".tmp-")
 	if err != nil {
 		return err
@@ -161,7 +161,7 @@ func isBool(raw json.RawMessage) bool {
 	return bytes.Equal(raw, []byte("true")) || bytes.Equal(raw, []byte("false"))
 }
 
-// 両方のファイルを読めることを確かめるまでは、通知位置も配置も変えません。
+// 両方のファイルを読めることを確かめるまでは、notified-id も配置も変えない。
 func (j *job) loadState(ctx context.Context) error {
 	b, err := os.ReadFile(j.statePath())
 	if err == nil {

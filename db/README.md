@@ -68,7 +68,7 @@ sudo ~/db/migrate.sh --step
 カラム、制約、権限の定義は `migrations/0002`〜`0004` の SQL にあります。
 
 - 1 回のデプロイを、開始（`started`）と終了（`succeeded`・`failed`・`rolled_back`）の別々の行として追加します。終了の行は、対応する開始の行の `deploy_id` を `started_deploy_id` に持ちます。1 つの開始の行に対する終了の行は 1 つまでです。
-- バージョン（40 桁の小文字 16 進 SHA）は開始の行だけが持ちます。`new_version` は必須で、`previous_version` は初回デプロイのときに NULL になります。
+- バージョン（40 桁の小文字 16 進 SHA）は開始の行だけが持ちます。`new_version` は必須で、`previous_version` は、初回デプロイのときと、前のバージョンが `manual-` で始まる（以前の `apply-api.sh` で配置した）ときに NULL になります。
 - `deploy_id` と `occurred_at` は DB が設定します。`portfolio_deploy` は行の参照と追加だけ、`portfolio_api` は参照だけができます。
 
 データベース `portfolio` からは `PUBLIC` の権限（`CONNECT`・`TEMPORARY` を含む）をすべて外しており、`portfolio_deploy` と `portfolio_api` には `CONNECT` のみを与えています。そのため、どちらのロールも通常のテーブル・一時テーブルを作成できません。
