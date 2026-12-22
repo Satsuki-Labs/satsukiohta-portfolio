@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本番 VM から Slack 中継 Worker へ 1 通の通知を送る（systemd サービスから実行）。
-# 送り先（URL と鍵）を知っているのはこのスクリプトだけにする。
+# 送信先の情報（URL と認証キー）を扱うのはこのスクリプトだけにする。
 # 秘密の値は $CREDENTIALS_DIRECTORY から読み、引数・環境変数・出力に出さない。
 set -euo pipefail
 umask 077

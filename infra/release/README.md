@@ -21,7 +21,7 @@ R2 の `portfolio-dist` バケットに置くオブジェクトの名前は次�
 
 アップロード後に `versions/` の古いバージョンを削除します。新しいほうから 5 バージョンと `latest` が指すバージョンを残し、それ以外を削除します。
 
-## 準備（初回と API トークンの再発行時）
+## 準備（初回）
 
 1. Terraform でバケット `portfolio-dist` を作成します（[`../terraform/prod/README.md`](../terraform/prod/README.md) を参照してください）。
 2. GitHub リポジトリの設定で Environment `release` を作成し、デプロイできるブランチを `main` だけに制限します。
@@ -42,9 +42,9 @@ Access Key ID と Secret Access Key は、GitHub に登録したあとはどこ�
 
 ## API トークンを再発行するとき
 
-新しい Account API token を作成し、上の `gh secret set` で `R2_ACCESS_KEY_ID` と `R2_SECRET_ACCESS_KEY` を更新してから、古いトークンを Cloudflare ダッシュボードで削除します。
+「準備（初回）」と同じ権限とバケットの設定で新しい Account API token を作成し、上の `gh secret set` で `R2_ACCESS_KEY_ID` と `R2_SECRET_ACCESS_KEY` を更新してから、古いトークンを Cloudflare ダッシュボードで削除します。
 
-## 手元で検証する方法
+## ローカルで検証する方法
 
 ダウンロードしたアーカイブと bundle に対して、次のコマンドで署名を検証できます。特定の commit に絞る場合は `--source-digest` を追加してください。
 
@@ -59,7 +59,7 @@ gh attestation verify "$ARCHIVE" \
   --deny-self-hosted-runners
 ```
 
-## 手元でビルドする方法
+## ローカルでビルドする方法
 
 Linux 環境で次を実行すると、`dist/` にアーカイブを作成します（Windows の Git Bash では動作未確認）。
 

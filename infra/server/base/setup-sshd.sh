@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # sshd を鍵認証のみ・指定ユーザーのみに絞る設定を適用する。
-# 自動ロールバック（10分）を仕込んでから ssh.service を再起動する。sudo で実行する。
+# 自動ロールバック（10分）を設定してから ssh.service を再起動する。sudo で実行する。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then

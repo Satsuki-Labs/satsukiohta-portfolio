@@ -1,4 +1,4 @@
--- DB portfolio と基本ロールを作成する（何度流しても同じ結果になる）。
+-- DB portfolio と基本ロールを作成する（何度実行しても同じ結果になる）。
 -- 実行方法: postgres ロールで DB postgres に接続して実行する（BEGIN / COMMIT は書かない）。
 --
 -- - 認証は Unix ソケットの peer 認証のみとし、ロールにパスワードは付けない。
@@ -7,7 +7,7 @@
 
 DO $$
 BEGIN
-  -- すべての表の持ち主（ログイン不可）
+  -- すべてのテーブルの所有者（ログイン不可）
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_owner') THEN
     CREATE ROLE portfolio_owner
       NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;

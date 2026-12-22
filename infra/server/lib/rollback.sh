@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 設定変更時に一時タイマーで自動ロールバックを仕込むためのライブラリ。
+# 設定変更時に一時タイマーで自動ロールバックを設定するためのライブラリ。
 # ほかのスクリプトから source で読み込んで使う。
 set -euo pipefail
 
@@ -39,7 +39,7 @@ assert_rollback_not_active() {
   fi
 }
 
-# Usage: arm_rollback <名前> <秒> <戻す命令のファイル>
+# Usage: arm_rollback <名前> <秒> <ロールバックスクリプト>
 arm_rollback() {
   if [[ $# -ne 3 ]]; then
     echo "Usage: arm_rollback <name> <seconds> <rollback-script-file>" >&2

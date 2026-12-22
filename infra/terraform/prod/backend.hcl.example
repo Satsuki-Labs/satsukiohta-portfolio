@@ -1,5 +1,5 @@
-# backend.hcl の見本。同じフォルダに backend.hcl として写し、<account_id> を
-# Cloudflare のアカウントID に替える。backend.hcl は公開のリポジトリに入れない。
+# backend.hcl の見本。同じディレクトリに backend.hcl としてコピーし、<account_id> を
+# Cloudflare のアカウント ID に書き換える。backend.hcl は公開リポジトリに含めない。
 endpoints = {
   s3 = "https://<account_id>.r2.cloudflarestorage.com"
 }

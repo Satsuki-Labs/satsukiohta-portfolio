@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# arm_rollback で仕込んだ自動ロールバックのタイマーを止めて変更を確定する。
+# arm_rollback で設定した自動ロールバックのタイマーを止めて変更を確定する。
 set -euo pipefail
 
 if [[ "${EUID}" -ne 0 ]]; then

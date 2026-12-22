@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）に Nginx の設定・仮ページ・logrotate・証明書期限の見張りを配置して反映する。
-# 何度動かしても同じ結果になる。前提を満たさないときは何も変えずに止まる。
+# 本番 VM（portfolio-web）に Nginx の設定・仮ページ・logrotate・証明書の有効期限の監視を配置して反映する。
+# 何度実行しても同じ結果になる。前提を満たさないときは何も変更せずに終了する。
 # 配置または nginx -t が失敗したら、動かす直前の状態に戻す。sudo で実行する。
 set -euo pipefail
 
@@ -43,7 +43,7 @@ MIN_NGINX_VER="1.24.0-2ubuntu7.21"
 SET_NAME="cloudflare-v6"
 INITIAL_BACKUP_DIR="/var/lib/portfolio/nginx-backup"
 
-# 0. 前提を確認する（どれか違えば何も変えずに止まる）。
+# 0. 前提を確認する（1 つでも満たさなければ何も変更せずに終了する）。
 for cmd in nginx dpkg-query dpkg openssl ipset systemctl ss; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
@@ -86,7 +86,7 @@ for required_file in "${ORIGIN_CRT}" "${ORIGIN_KEY}" "${AOP_CA_CRT}" "${AOP_CLIE
   fi
 done
 
-# 証明書と鍵が組であることを公開鍵の一致で確かめる（ECDSA・RSA の両対応）。
+# 証明書と鍵が対になっていることを公開鍵の一致で確認する（ECDSA・RSA の両対応）。
 if ! crt_pub="$(openssl x509 -in "${ORIGIN_CRT}" -pubkey -noout 2>/dev/null)"; then
   echo "Error: ${ORIGIN_CRT} から公開鍵を読み取れません。何も変えずに終了します。" >&2
   exit 1
@@ -121,7 +121,7 @@ if (( ipset_count < 1 )); then
   exit 1
 fi
 
-# 1. 初回バックアップ（まだないときだけ）と、今回の一時控えを作成する。
+# 1. 初回バックアップ（まだないときだけ）と、今回の一時バックアップを作成する。
 if [[ ! -e "${INITIAL_BACKUP_DIR}" ]]; then
   install -d -m 0755 -o root -g root /var/lib/portfolio
   init_tmp="$(mktemp -d /var/lib/portfolio/.nginx-backup.tmp.XXXXXX)"
@@ -202,7 +202,7 @@ rollback_prev() {
   restore_dir_tree "/var/www/portfolio-placeholder" "portfolio-placeholder"
 }
 
-# 2. ファイルを配置する。3. nginx -t を行う。失敗したら一時控えから直前の状態に戻す。
+# 2. ファイルを配置する。3. nginx -t を行う。失敗したら一時バックアップから直前の状態に戻す。
 verify_tmp="${tmp_dir}/verify-client.conf"
 {
   echo "# apply-nginx.sh が生成したファイル。手で編集しないこと。"
@@ -230,7 +230,7 @@ if ! deploy_and_test; then
 fi
 echo
 
-# 4. 証明書の見張りを配置し、Nginx とタイマーを反映する。
+# 4. 証明書の有効期限の監視を配置し、Nginx とタイマーを反映する。
 echo "=== 証明書の見張りの配置と systemd 反映 ==="
 install -d -m 0755 -o root -g root /usr/local/sbin /etc/systemd/system
 install -m 0755 -o root -g root "${SRC_CERT_SH}" /usr/local/sbin/portfolio-cert-check.sh
@@ -397,7 +397,7 @@ else
   fi
 fi
 
-# 5-5. 証明書の見張りタイマーが active
+# 5-5. 証明書の有効期限の監視のタイマーが active
 cert_timer_state="$(systemctl is-active portfolio-cert-check.timer 2>/dev/null || true)"
 if [[ "${cert_timer_state}" == "active" ]]; then
   report_ok "portfolio-cert-check.timer" "active"

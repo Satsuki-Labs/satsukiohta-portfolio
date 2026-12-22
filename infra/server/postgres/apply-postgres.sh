@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 本番 VM（portfolio-web）の PostgreSQL 16 設定（portfolio.conf・pg_hba.conf・pg_ident.conf）と、
 # systemd の drop-in（portfolio-oom.conf）を配置して反映する。
-# 何度動かしても同じ結果になる。前提を満たさないときは何も変えずに止まる。
+# 何度実行しても同じ結果になる。前提を満たさないときは何も変更せずに終了する。
 # 配置・事前検証・再起動のいずれかが失敗したら、動かす直前の状態に戻す。sudo で実行する。
 set -euo pipefail
 
@@ -42,12 +42,12 @@ PG_SOCKET="/var/run/postgresql/.s.PGSQL.5432"
 STATE_DIR="/var/lib/portfolio"
 INITIAL_BACKUP_DIR="${STATE_DIR}/postgres-backup"
 
-# Ubuntu の版番号を 1 行で書くと公開チェックの IPv4 検出に誤認されるため分けて組み立てる。
+# Ubuntu のバージョン番号を 1 行で書くと公開チェックの IPv4 検出に誤認されるため分けて組み立てる。
 MIN_PG_UPSTREAM="16.16-0ubuntu0"
 MIN_PG_UBUNTU="24.04.1"
 MIN_PG_VER="${MIN_PG_UPSTREAM}.${MIN_PG_UBUNTU}"
 
-# 0. 前提を確認する（どれか違えば何も変えずに止まる）。
+# 0. 前提を確認する（1 つでも満たさなければ何も変更せずに終了する）。
 for cmd in dpkg-query dpkg systemctl runuser psql ss install free mktemp cp rm rmdir mv awk; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
@@ -110,7 +110,7 @@ if [[ ! -d "${STATE_DIR}" ]]; then
   exit 1
 fi
 
-# 1. 初回バックアップ（まだないときだけ）と、今回の一時控えを作成する。
+# 1. 初回バックアップ（まだないときだけ）と、今回の一時バックアップを作成する。
 init_tmp=""
 tmp_dir=""
 save_dir=""
@@ -227,7 +227,7 @@ save_file "${DST_PG_IDENT}" "pg_ident.conf"
 save_file "${DST_PORTFOLIO_CONF}" "portfolio.conf"
 save_file "${DST_DROPIN}" "portfolio-oom.conf"
 
-# 2. 設定ファイル 3 つと drop-in を配置する。途中で失敗したら直前の形に戻して終わる。
+# 2. 設定ファイル 3 つと drop-in を配置する。途中で失敗したら直前の状態に戻して終了する。
 deploy_files() {
   install -m 0644 -o postgres -g postgres -- "${SRC_PORTFOLIO_CONF}" "${DST_PORTFOLIO_CONF}" || return 1
   install -m 0640 -o postgres -g postgres -- "${SRC_PG_HBA}" "${DST_PG_HBA}" || return 1
@@ -316,7 +316,7 @@ else
   report_ng "OOMPolicy" "期待値='continue' 実際='${oom_policy:-不明}'"
 fi
 
-# 5-2. ss -ltnH に 5432 番の待ち受けがない
+# 5-2. ss -ltnH に TCP 5432 の待ち受けがない
 ss_out=""
 ss_rc=0
 ss_out="$(ss -ltnH 2>/dev/null)" || ss_rc=$?

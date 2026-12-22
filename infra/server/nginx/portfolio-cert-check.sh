@@ -103,7 +103,7 @@ done
 
 printf 'portfolio-cert-check: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 
-# TODO: Slack への通知と Healthchecks.io への合図をここに足す。
+# Slack への通知と Healthchecks.io への ping は portfolio-run-report.sh が行う。
 
 if (( ng_count > 0 )); then
   exit 1

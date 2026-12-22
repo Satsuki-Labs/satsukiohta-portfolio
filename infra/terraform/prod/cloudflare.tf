@@ -1,6 +1,6 @@
 # satsukiohta.dev（ゾーンの頂点）を Cloudflare のプロキシ経由で Oracle の VM に向ける A レコード。
-# サイト公開時にこのレコードを消し、本番の固定 IPv6 を指す AAAA レコードに替える。
-# Cloudflare provider v5 では name = "@" だと state が揺れて毎回差分が出る報告があるため、ドメイン名で書く。
+# サイト公開時にこのレコードを削除し、本番の固定 IPv6 を指す AAAA レコードに置き換える。
+# Cloudflare provider v5 では name = "@" だと plan のたびに差分が出るという報告があるため、ドメイン名で書く。
 resource "cloudflare_dns_record" "root_a" {
   zone_id = var.cloudflare_zone_id
   name    = "satsukiohta.dev"
@@ -18,7 +18,7 @@ resource "cloudflare_zone_setting" "ssl" {
 }
 
 # 公開前の疎通確認用サブドメイン（check.satsukiohta.dev）を本番の固定 IPv6 に向ける AAAA レコード。
-# サイト公開時に satsukiohta.dev に AAAA レコードを置いたら、このレコードは消す。
+# サイト公開時に satsukiohta.dev に AAAA レコードを追加したら、このレコードは削除する。
 resource "cloudflare_dns_record" "check_aaaa" {
   zone_id = var.cloudflare_zone_id
   name    = "check.satsukiohta.dev"
@@ -29,14 +29,14 @@ resource "cloudflare_dns_record" "check_aaaa" {
 }
 
 # Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする。
-# 証明書と秘密鍵は state に入れないため Terraform では持たず、管理画面から手動でアップロードする。
+# 証明書と秘密鍵は state に入れないため Terraform では管理せず、管理画面から手動でアップロードする。
 resource "cloudflare_authenticated_origin_pulls_settings" "zone" {
   zone_id = var.cloudflare_zone_id
   enabled = true
 }
 
-# Cloudflare のキャッシュの決まり（Cache Rules）。
-# 合った決まりは全部が順に当たり、同じ設定は最後に合った決まりの値が効くため、
+# Cache Rules。
+# 条件に一致したルールは順にすべて適用され、同じ設定は最後に一致したルールの値が有効になるため、
 # 全体のキャッシュ設定を先に書き、キャッシュしない API の例外を後に書く（順番を入れ替えない）。
 resource "cloudflare_ruleset" "cache" {
   zone_id = var.cloudflare_zone_id

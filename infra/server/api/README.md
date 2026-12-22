@@ -1,9 +1,9 @@
 # 本番 VM（portfolio-web）の Portfolio API 配置手順
 
-本番の VM（`portfolio-web`、メモリ 1GB）で、Go で実装した API サーバー（`portfolio-api`）を専用の OS ユーザーと systemd のサンドボックスの下で稼働させるためのファイルと手順です。IP アドレス、管理用ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
+Go で実装した API サーバー（`portfolio-api`）を、本番の VM（`portfolio-web`、メモリ 1GB）で動かすためのファイルと手順です。IP アドレス、管理用ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
 
 - TCP では待ち受けず、Unix ドメインソケット（`/run/portfolio-api/api.sock`）のみで待ち受けます。
-- 専用のシステムユーザー（`portfolio_api`）と `PrivateNetwork=yes` を含む systemd サンドボックスの下で動かします。
+- 専用のシステムユーザー（`portfolio_api`）と `PrivateNetwork=yes` を含む systemd のハードニング設定の下で動かします。
 - PostgreSQL には Unix ドメインソケットと peer 認証で接続し、パスワードやトークンなどのシークレットを使いません。
 - `apply-api.sh` は、最初に `hostname -s` が `portfolio-web` であることと root であることを確認し、前提を満たさない場合は何も変更せずに終了します。ユニットの検証や起動確認に失敗した場合、または途中で中断された場合は、ユニットファイルと `current` のリンク先を動かす直前の状態へ自動で戻します（作成した OS ユーザーと `/opt/portfolio/releases/` の下のディレクトリは残します）。
 
@@ -49,7 +49,7 @@ $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'; go build -trimpath
 
 [`../base/README.md`](../base/README.md) の手順 1 と同じ方法で、`infra/server/` を VM の `~/` にコピーします。
 
-Windows からコピーすると実行権限が付かないことがあるため、VM に SSH で入ったあと実行権限を付けます。
+リポジトリのスクリプトは実行権限なしで管理しているため、VM に SSH でログインして実行権限を付けます。
 
 ```bash
 chmod +x ~/server/api/*.sh ~/server/api/portfolio-api
@@ -57,7 +57,7 @@ chmod +x ~/server/api/*.sh ~/server/api/portfolio-api
 
 ### 3. API を配置して起動する（VM）
 
-`sudo` で `apply-api.sh` を実行します。何度動かしても同じ結果になります。
+`sudo` で `apply-api.sh` を実行します。何度実行しても同じ結果になります。
 
 ```bash
 sudo ~/server/api/apply-api.sh

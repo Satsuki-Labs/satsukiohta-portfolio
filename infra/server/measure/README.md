@@ -1,6 +1,6 @@
 # メモリ測定スクリプト
 
-メモリ 1GB の VM に、OS と出来合いの部品（PostgreSQL 16、Nginx、Tailscale）を入れた状態で、アプリに使えるメモリがどれだけ残るかを測るためのスクリプト群です。
+メモリ 1GB の VM に、OS とミドルウェア（PostgreSQL 16、Nginx、Tailscale）を入れた状態で、アプリに使えるメモリがどれだけ残るかを測定するためのスクリプト群です。
 
 ## ファイル一覧
 
@@ -27,10 +27,10 @@ chmod +x setup-measure-vm.sh warm-up.sh measure-memory.sh
 # 状態 A（何も入れていない状態）を測る（起動から 5 分待機後）
 sudo ./measure-memory.sh > state-a.txt
 
-# 部品を導入・設定する
+# ミドルウェアを導入・設定する
 sudo ./setup-measure-vm.sh
 
-# 状態 B（部品を入れて何もしていない状態）を測る（5 分待機後）
+# 状態 B（ミドルウェアを入れて何もしていない状態）を測る（5 分待機後）
 sudo ./measure-memory.sh > state-b.txt
 
 # 軽く動かす
@@ -40,11 +40,11 @@ sudo ./warm-up.sh
 sudo ./measure-memory.sh > state-c.txt
 ```
 
-### 2. 本番の VM での測定（状態 A のみ）
+### 2. 本番の VM での測定
 
 本番の VM では `measure-memory.sh` だけを実行してください。
 
 ```bash
 chmod +x measure-memory.sh
-sudo ./measure-memory.sh > prod-state-a.txt
+sudo ./measure-memory.sh > prod-memory.txt
 ```

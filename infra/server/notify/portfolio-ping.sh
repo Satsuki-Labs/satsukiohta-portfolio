@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Healthchecks.io へ合図（GET）を 1 回送る（systemd サービスから実行）。
-# 秘密の値（合図の URL）は $CREDENTIALS_DIRECTORY から読み、引数・環境変数・出力に出さない。
+# Healthchecks.io へ ping（GET）を 1 回送る（systemd サービスから実行）。
+# 秘密の値（Ping URL）は $CREDENTIALS_DIRECTORY から読み、引数・環境変数・出力に出さない。
 set -euo pipefail
 umask 077
 
