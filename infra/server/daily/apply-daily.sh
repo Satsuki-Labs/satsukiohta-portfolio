@@ -25,6 +25,7 @@ DAILY_USER="portfolio_daily"
 SERVICE="portfolio-daily@auto.service"
 TEMPLATE="portfolio-daily@.service"
 ENV_FILE="/etc/portfolio/daily.env"
+SETTINGS=(UPTIMEROBOT_MONITOR_ID RESOURCE_USAGE_START_DATE KERNEL_LOG_START_DATE NGINX_LOG_START_DATE)
 TIMER="portfolio-daily.timer"
 UNIT_DIR="/etc/systemd/system"
 
@@ -56,6 +57,24 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
+# 同じ設定が複数あれば、systemd と同じく最後の値を使う。
+setting() {
+  sed -n "s/^$1=//p" "${ENV_FILE}" | tail -n 1
+}
+
+valid_setting() {
+  local value
+  value="$(setting "$1")"
+  if [[ "${value}" == "none" ]]; then
+    return 0
+  fi
+  if [[ "$1" == "UPTIMEROBOT_MONITOR_ID" ]]; then
+    [[ "${value}" =~ ^[0-9]+$ ]]
+  else
+    [[ "${value}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$(date -d "${value}" +%F 2>/dev/null)" == "${value}" ]]
+  fi
+}
+
 query() {
   runuser -u postgres -- psql -X -At -v ON_ERROR_STOP=1 -d portfolio -c "$1"
 }
@@ -68,6 +87,26 @@ fi
 if [[ ! -f "${ENV_FILE}" && ( -e "${UNIT_DIR}/${TIMER}" || -L "${UNIT_DIR}/${TIMER}" ) ]]; then
   echo "[NG] ${ENV_FILE} がありません。設定を復元してから再実行してください。" >&2
   exit 1
+fi
+if [[ -f "${ENV_FILE}" ]]; then
+  missing=()
+  settings_ok=1
+  for name in "${SETTINGS[@]}"; do
+    if ! grep -q "^${name}=" "${ENV_FILE}"; then
+      missing+=("${name}=none")
+      settings_ok=0
+    elif ! valid_setting "${name}"; then
+      echo "[NG] ${ENV_FILE} の ${name} の形式が正しくありません。" >&2
+      settings_ok=0
+    fi
+  done
+  if (( ${#missing[@]} > 0 )); then
+    echo "[NG] ${ENV_FILE} に次の行を足してから再実行してください。" >&2
+    printf '%s\n' "${missing[@]}" >&2
+  fi
+  if (( ! settings_ok )); then
+    exit 1
+  fi
 fi
 
 # 1. 定期実行を止め、実行中のジョブがあれば完了を待つ。
@@ -100,6 +139,12 @@ for file in "${BIN}" /usr/local/sbin/portfolio-notify.sh /usr/local/sbin/portfol
     exit 1
   fi
 done
+for dir in /var/log/nginx /var/log/journal; do
+  if [[ ! -d "${dir}" ]]; then
+    echo "[NG] ${dir} がありません。" >&2
+    exit 1
+  fi
+done
 for name in slack-relay-url slack-relay-key hc-ping-daily uptimerobot-api-key; do
   if [[ ! -f "/etc/credstore/${name}" || -L "/etc/credstore/${name}" ]]; then
     echo "[NG] /etc/credstore/${name} が通常ファイルとして存在しません。" >&2
@@ -111,10 +156,6 @@ applied="$(query "SELECT count(*) FROM schema_migrations WHERE (migration_number
   (14, '0014_create_response_time_samples.sql'), (15, '0015_create_daily_availability.sql'))")"
 if [[ "${applied}" != "4" ]]; then
   echo "[NG] マイグレーション 0012〜0015 を確認できません。" >&2
-  exit 1
-fi
-if [[ -f "${ENV_FILE}" ]] && ! grep -Eqx 'UPTIMEROBOT_MONITOR_ID=(none|[0-9]+)' "${ENV_FILE}"; then
-  echo "[NG] ${ENV_FILE} の UPTIMEROBOT_MONITOR_ID を確認してください。" >&2
   exit 1
 fi
 echo "[OK] 配置元と VM の前提を確認しました。"
@@ -141,15 +182,23 @@ if [[ ! -e "${ENV_FILE}" ]]; then
   if [[ ! -d /etc/portfolio ]]; then
     install -d -m 0755 -o root -g root /etc/portfolio
   fi
-  (set -C; printf '%s\n' 'UPTIMEROBOT_MONITOR_ID=none' > "${ENV_FILE}")
+  (set -C; printf '%s=none\n' "${SETTINGS[@]}" > "${ENV_FILE}")
   chown root:root "${ENV_FILE}"
   chmod 0644 "${ENV_FILE}"
 fi
-if grep -qx 'UPTIMEROBOT_MONITOR_ID=none' "${ENV_FILE}"; then
-  echo "[OK] UptimeRobot の取り込みは無効です。"
-else
-  echo "[OK] UptimeRobot の取り込みは有効です。"
-fi
+for name in "${SETTINGS[@]}"; do
+  case "${name}" in
+    UPTIMEROBOT_MONITOR_ID) label="UptimeRobot の取り込み" ;;
+    RESOURCE_USAGE_START_DATE) label="使用率の集計" ;;
+    KERNEL_LOG_START_DATE) label="iptables のログの取り込み" ;;
+    NGINX_LOG_START_DATE) label="Nginx のログの取り込み" ;;
+  esac
+  if [[ "$(setting "${name}")" == "none" ]]; then
+    echo "[OK] ${label}は無効です。"
+  else
+    echo "[OK] ${label}は有効です。"
+  fi
+done
 
 install -m 0644 -o root -g root -- "${SCRIPT_DIR}/${TEMPLATE}" "${SCRIPT_DIR}/${TIMER}" "${UNIT_DIR}/"
 systemd-analyze verify "${UNIT_DIR}/${TEMPLATE}" "${UNIT_DIR}/${TIMER}"

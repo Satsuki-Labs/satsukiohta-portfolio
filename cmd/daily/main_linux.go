@@ -24,27 +24,37 @@ const day = 24 * time.Hour
 type config struct {
 	dsn, exe, credentials, notify, ping                               string
 	api, monitorURL, monitorID, startDate                             string
+	resourceUsageStart, kernelLogStart, nginxLogStart                 string
+	nginxLogs, journalctl                                             string
 	timeout, dbTimeout, retry, requestTimeout, sendTimeout, killGrace time.Duration
+	logTimeout, manualLogTimeout                                      time.Duration
 	now                                                               func(context.Context, *pgx.Conn) (time.Time, error)
 }
 
 func defaults() config {
 	return config{
-		dsn:            "host=/var/run/postgresql dbname=portfolio user=portfolio_daily",
-		exe:            "/proc/self/exe",
-		credentials:    os.Getenv("CREDENTIALS_DIRECTORY"),
-		notify:         "/usr/local/sbin/portfolio-notify.sh",
-		ping:           "/usr/local/sbin/portfolio-ping.sh",
-		api:            "https://api.uptimerobot.com/v3",
-		monitorURL:     "https://satsukiohta.dev/api/health",
-		monitorID:      os.Getenv("UPTIMEROBOT_MONITOR_ID"),
-		startDate:      os.Getenv("UPTIMEROBOT_START_DATE"),
-		timeout:        8 * time.Minute,
-		dbTimeout:      10 * time.Second,
-		retry:          time.Second,
-		requestTimeout: 30 * time.Second,
-		sendTimeout:    time.Minute,
-		killGrace:      3 * time.Second,
+		dsn:                "host=/var/run/postgresql dbname=portfolio user=portfolio_daily",
+		exe:                "/proc/self/exe",
+		credentials:        os.Getenv("CREDENTIALS_DIRECTORY"),
+		notify:             "/usr/local/sbin/portfolio-notify.sh",
+		ping:               "/usr/local/sbin/portfolio-ping.sh",
+		api:                "https://api.uptimerobot.com/v3",
+		monitorURL:         "https://satsukiohta.dev/api/health",
+		monitorID:          os.Getenv("UPTIMEROBOT_MONITOR_ID"),
+		startDate:          os.Getenv("UPTIMEROBOT_START_DATE"),
+		resourceUsageStart: os.Getenv("RESOURCE_USAGE_START_DATE"),
+		kernelLogStart:     os.Getenv("KERNEL_LOG_START_DATE"),
+		nginxLogStart:      os.Getenv("NGINX_LOG_START_DATE"),
+		nginxLogs:          "/var/log/nginx",
+		journalctl:         "/usr/bin/journalctl",
+		timeout:            8 * time.Minute,
+		dbTimeout:          10 * time.Second,
+		retry:              time.Second,
+		requestTimeout:     30 * time.Second,
+		sendTimeout:        time.Minute,
+		killGrace:          3 * time.Second,
+		logTimeout:         2 * time.Minute,
+		manualLogTimeout:   3 * time.Minute,
 		now: func(ctx context.Context, db *pgx.Conn) (time.Time, error) {
 			var now time.Time
 			err := db.QueryRow(ctx, "SELECT now()").Scan(&now)
@@ -62,6 +72,18 @@ func parseDate(s string) (time.Time, error) {
 	d, err := time.ParseInLocation(time.DateOnly, s, jst)
 	if err != nil || d.Year() < 1 {
 		return time.Time{}, errors.New("日付の形式が不正です")
+	}
+	return d, nil
+}
+
+// startDate は、処理を無効にする none のとき、ゼロ値を返す。
+func startDate(name, value string) (time.Time, error) {
+	if value == "none" {
+		return time.Time{}, nil
+	}
+	d, err := parseDate(value)
+	if err != nil {
+		return d, fmt.Errorf("%s が不正です", name)
 	}
 	return d, nil
 }
@@ -118,6 +140,20 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 		return errors.New("VERSION が不正です")
 	}
 
+	usageStart, err := startDate("RESOURCE_USAGE_START_DATE", c.resourceUsageStart)
+	if err != nil {
+		return err
+	}
+	kernelStart, err := startDate("KERNEL_LOG_START_DATE", c.kernelLogStart)
+	if err != nil {
+		return err
+	}
+	nginxStart, err := startDate("NGINX_LOG_START_DATE", c.nginxLogStart)
+	if err != nil {
+		return err
+	}
+	manual := !target.IsZero()
+
 	var tasks []task
 	var u *uptimeRobot
 	if c.monitorID != "none" {
@@ -128,6 +164,20 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 		}
 		u = newUptimeRobot(c, id, start)
 		tasks = append(tasks, task{uptimeRobotTask, start, u.collect})
+	}
+	if !usageStart.IsZero() {
+		tasks = append(tasks, task{resourceUsageTask, usageStart, collectResourceUsage})
+	}
+	logTimeout := c.logTimeout
+	if manual {
+		logTimeout = c.manualLogTimeout
+	}
+	if !kernelStart.IsZero() {
+		tasks = append(tasks, logTask(kernelTask, kernelStart, logTimeout, c.countKernel))
+	}
+	// 外部からのアクセスで大きくなる Nginx のログは最後に読む。
+	if !nginxStart.IsZero() {
+		tasks = append(tasks, logTask(nginxTask, nginxStart, logTimeout, c.countNginx))
 	}
 	tasks = append(tasks, additional...)
 	if err := b.connect(ctx); err != nil {
@@ -140,7 +190,6 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	}
 	b.now = now.In(jst)
 	b.today = time.Date(b.now.Year(), b.now.Month(), b.now.Day(), 0, 0, 0, 0, jst)
-	manual := !target.IsZero()
 	if manual {
 		if target.Before(b.today.Add(-30*day)) || !target.Before(b.today) ||
 			target.Equal(b.today.Add(-day)) && b.now.Hour() < 7 {
@@ -187,6 +236,11 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	}
 	if u != nil {
 		if err := b.finishSamples(ctx, u); err != nil {
+			return err
+		}
+	}
+	if !usageStart.IsZero() {
+		if err := b.deleteResourceUsageSamples(ctx); err != nil {
 			return err
 		}
 	}

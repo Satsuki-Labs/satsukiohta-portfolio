@@ -1,20 +1,30 @@
 # 日次ジョブ
 
-`portfolio-daily.timer` が毎朝 7:00、8:00、9:00、10:00（JST）に `portfolio-daily@auto.service` を起動します。専用ユーザー `portfolio_daily` で UptimeRobot API v3 から応答時間と障害の記録を取得し、PostgreSQL に日ごとの確定値を保存します。停止中に時刻を過ぎた場合は、起動後に 1 回実行します。
+`portfolio-daily.timer` が毎朝 7:00、8:00、9:00、10:00（JST）に `portfolio-daily@auto.service` を起動します。専用ユーザー `portfolio_daily` で次の 4 つを日ごとに集計し、PostgreSQL に確定値を保存します。停止中に時刻を過ぎた場合は、起動後に 1 回実行します。
+
+| 処理 | 集計するもの | 保存先 |
+|---|---|---|
+| `uptimerobot` | UptimeRobot API v3 から取得した応答時間と障害の記録 | `daily_availability`、`outage_events` |
+| `resource_usage` | 1 分ごとの使用率とロードアベレージ | `daily_resource_usage` |
+| `kernel_log` | journal に記録された、iptables が拒否したパケット | `server_block_counts` |
+| `nginx_access_log` | Nginx のアクセスログの処理時間、mTLS の拒否、レート制限の拒否 | `nginx_request_duration_counts`、`server_block_counts` |
 
 ## 処理の流れ
 
 1. 実行中のリリースの `VERSION` を読み、DB のアドバイザリーロックで自動実行と手動実行の重複を防ぎます。対象日の判定には起動時の DB 時刻を使います。
-2. 監視先が `https://satsukiohta.dev/api/health` と一致することを確認します。直近 24 時間の応答時間のうち、開始日以降かつ 23 時間 55 分前より新しい計測値だけを追加します。古い値は間引かれているため、後日の再取り込みでは補えません。
-3. 7:00 以降は、開始日以降の直近 7 日間（前日まで）から成功済みの日を除き、古い順に処理します。ダウンと復旧を別々に記録し、その日の 0:00 から翌日 0:00 までに重なる停止時間を集計します。複数の障害の期間が重なる部分は 1 回だけ数え、未復旧ならその日の終わりまでを含めます。
-4. 停止秒数、応答時間の平均と p95、実際の件数と想定件数（5 分間隔で 288 件）を、成功履歴と同じトランザクションで保存します。計測値がない場合は平均と p95 を NULL にします。停止も計測値もない日は API で計測の有無を確認し、未計測なら確定しません。失敗した日は理由を記録して、ほかの日に進みます。
-5. 30 日を過ぎた応答時間のうち、確定値がある日の分だけを削除します。10:00 以降は失敗した日と自動取り込みの期限を過ぎた未処理日をまとめて Slack に通知します。応答時間を取得できず、当日の値が 1 件も保存されていない場合も通知します。開始日当日のように対象日がない日でも、取得の失敗を検知するためです。期限切れの通知に成功した日は `expired` を記録し、次回の通知から除外します。
-6. 通知が不要か、通知に成功した場合に Healthchecks.io にハートビートを送ります。取り込みに失敗した日があっても、失敗の履歴を記録できれば正常終了します。DB 接続、ロック、設定、履歴の保存、生データの削除、通知のいずれかに失敗するとハートビートを送らず異常終了します。
+2. UptimeRobot の監視先が `https://satsukiohta.dev/api/health` と一致することを確認します。直近 24 時間の応答時間のうち、開始日以降かつ 23 時間 55 分前より新しい計測値だけを追加します。古い値は間引かれているため、後日の再取り込みでは補えません。
+3. 7:00 以降は、上の表の順に、処理ごとの開始日以降の直近 7 日間（前日まで）から成功済みの日を除き、古い順に処理します。確定値は成功履歴と同じトランザクションで保存します。失敗した日は理由を記録して、ほかの日とほかの処理に進みます。
+4. `uptimerobot` では、ダウンと復旧を別々に記録し、その日の 0:00 から翌日 0:00 までに重なる停止時間を集計します。複数の障害の期間が重なる部分は 1 回だけ数え、未復旧ならその日の終わりまでを含めます。停止秒数、応答時間の平均と p95、実際の件数と想定件数（5 分間隔で 288 件）を保存します。計測値がない場合は平均と p95 を NULL にします。停止も計測値もない日は API で計測の有無を確認し、未計測なら確定しません。
+5. `kernel_log` と `nginx_access_log` では、ログを 1 行ずつ読んで件数だけを数えます。読み取りの上限は、処理ごとに全対象日の合計で 2 分（手動実行では 3 分）です。対象日より前の記録が残っていない日は、ログが失われた可能性があるため確定しません。形式に合わない行は 1 日 10 行まで無視し、行数だけを journal に残します。0 件の項目の行は作りません。
+6. 30 日を過ぎた応答時間と使用率の生データのうち、確定値がある日の分だけを削除します。`none` にした処理の生データは削除しません。
+7. 10:00 以降は失敗した日と自動取り込みの期限を過ぎた未処理日をまとめて Slack に通知します。応答時間を取得できず、当日の値が 1 件も保存されていない場合も通知します。開始日当日のように対象日がない日でも、取得の失敗を検知するためです。期限切れの通知に成功した日は `expired` を記録し、次回の通知から除外します。
+8. 通知が不要か、通知に成功した場合に Healthchecks.io にハートビートを送ります。取り込みに失敗した日があっても、失敗の履歴を記録できれば正常終了します。DB 接続、ロック、設定、履歴の保存、生データの削除、通知のいずれかに失敗するとハートビートを送らず異常終了します。
 
 ## 準備
 
 - [DB マイグレーション](../../../db/README.md)を 0015 まで適用してから、`bin/portfolio-daily` を含む[リリース](../../release/README.md)をデプロイします。
 - [通知の設定](../notify/README.md)を済ませ、`portfolio-notify.sh` と `portfolio-ping.sh`、`slack-relay-url` と `slack-relay-key` を用意します。
+- [Nginx](../nginx/README.md) を適用し、journal を `/var/log/journal` に保存している状態にします。どちらかのログのディレクトリがないと、ユニットは起動しません。
 - Healthchecks.io に `portfolio-web daily` を作成します。スケジュールは Cron `0 10 * * *`、タイムゾーンは `Asia/Tokyo`、Grace は 1 時間です。10:00 の実行が完了しなければ 11:00 ごろに検知します。
 - UptimeRobot API v3 の Read-only キーを用意します。アカウント内のすべてのモニターを参照できるため、コマンドラインや設定ファイルに書かず、次のコマンドの入力待ちで貼り付けます。
 
@@ -36,7 +46,18 @@ sudo bash ~/server/daily/apply-daily.sh
 
 既存のタイマーを停止し、日付指定を含めた全インスタンスの終了を待ちます。前提を確認してからユーザーとユニットを用意し、`auto` が 1 回正常終了したらタイマーを有効にします。適用中は手動実行を開始しないでください。
 
-初回に `/etc/portfolio/daily.env` がなければ、`UPTIMEROBOT_MONITOR_ID=none` だけを書いたファイルを `root:root 0644` で作成します。この状態では API に接続せず、取り込み履歴や計測値を追加せずにハートビートを送ります。既存の設定は維持します。タイマーの配置後に `daily.env` がなくなっている場合、`apply-daily.sh` は何も変更せずエラーで終了します。設定を復元してから再実行してください。
+初回に `/etc/portfolio/daily.env` がなければ、次の 4 行を書いたファイルを `root:root 0644` で作成します。この状態では API に接続せず、ログも読まず、取り込み履歴や計測値を追加せずにハートビートを送ります。
+
+```ini
+UPTIMEROBOT_MONITOR_ID=none
+RESOURCE_USAGE_START_DATE=none
+KERNEL_LOG_START_DATE=none
+NGINX_LOG_START_DATE=none
+```
+
+既存のファイルには書き込みません。4 つの設定に不足や形式の誤りがあれば、足す行か設定名を表示し、何も変更せずエラーで終了します。`UPTIMEROBOT_MONITOR_ID` だけを設定している環境では、先に残りの 3 行を足してから、新しいバージョンをデプロイします。設定がないと、`portfolio-daily` は何も実行せず異常終了します。以前のバージョンはこの 3 行を無視します。
+
+タイマーの配置後に `daily.env` がなくなっている場合、`apply-daily.sh` は何も変更せずエラーで終了します。設定を復元してから再実行してください。
 
 ## モニターの設定
 
@@ -64,7 +85,19 @@ UPTIMEROBOT_START_DATE=2001-01-19
 sudo -u postgres psql -X -d portfolio -c "SELECT d.incident_id, d.occurred_at FROM outage_events d LEFT JOIN outage_events r ON r.down_event_id = d.outage_event_id WHERE d.event = 'down' AND r.outage_event_id IS NULL"
 ```
 
-設定は次の起動から反映されます。取り込みだけを無効にするには、ファイルを `UPTIMEROBOT_MONITOR_ID=none` の 1 行に戻します。
+## 使用率とログの開始日
+
+DB のバックアップからリストアできることを確認してから、`/etc/portfolio/daily.env` に処理ごとの開始日（JST）を書きます。
+
+| 設定 | 処理 | 開始日 |
+|---|---|---|
+| `RESOURCE_USAGE_START_DATE` | `resource_usage` | 1 日分の生データがそろう最初の日 |
+| `KERNEL_LOG_START_DATE` | `kernel_log` | 1 日分のログがそろう最初の日 |
+| `NGINX_LOG_START_DATE` | `nginx_access_log` | 公開した日の翌日 |
+
+開始日が 7 日より前の場合、7 日前より古い日は自動では取り込まれません。[手動の取り込み](#手動の取り込み)の手順でまとめて取り込みます。
+
+設定は次の起動から反映されます。一部の取り込みを止めるには、止めたい処理の値を `none` にします。UptimeRobot は `UPTIMEROBOT_MONITOR_ID` を `none` にします。
 
 ## 動作の確認
 
@@ -72,9 +105,12 @@ sudo -u postgres psql -X -d portfolio -c "SELECT d.incident_id, d.occurred_at FR
 systemctl list-timers portfolio-daily.timer
 sudo journalctl -u portfolio-daily@auto.service -n 50 --no-pager
 sudo -u postgres psql -X -d portfolio -c "SELECT * FROM daily_availability ORDER BY target_date DESC LIMIT 7"
+sudo -u postgres psql -X -d portfolio -c "SELECT * FROM daily_resource_usage ORDER BY target_date DESC LIMIT 7"
+sudo -u postgres psql -X -d portfolio -c "SELECT * FROM server_block_counts ORDER BY target_date DESC, defense_layer, destination_port_group LIMIT 30"
+sudo -u postgres psql -X -d portfolio -c "SELECT * FROM nginx_request_duration_counts ORDER BY target_date DESC, duration_from_ms LIMIT 30"
 ```
 
-次回の起動時刻と Healthchecks.io の最終受信時刻を確認します。開始日当日は応答時間だけが保存され、最初の確定値は翌日 7:00 以降に作られます。停止秒数を UptimeRobot の同じ日付の記録と照合します。
+次回の起動時刻と Healthchecks.io の最終受信時刻を確認します。開始日当日は応答時間だけが保存され、最初の確定値は翌日 7:00 以降に作られます。ブロックやリクエストが 0 件の日は件数の行がないため、`daily_job_runs` の `succeeded` の行で取り込みの成功を確認します。停止秒数を UptimeRobot の同じ日付の記録と照合します。
 
 ## 手動の取り込み
 
@@ -86,19 +122,46 @@ sudo systemctl start "portfolio-daily@${target}.service"
 sudo journalctl -u "portfolio-daily@${target}.service" -n 50 --no-pager
 ```
 
-開始日以降で、30 日前から前日までを指定できます。前日分は 7:00 以降に実行します。成功済みの日はスキップします。手動実行は Slack 通知もハートビートも送らず、失敗すると終了コード 1 を返します。失敗したユニットは、毎朝の[日次ヘルスチェック](../updates/README.md)で通知されます。原因を確認した後、`sudo systemctl reset-failed "portfolio-daily@${target}.service"` で失敗の状態を解除します。
+過ぎた日をまとめて取り込むときは、最も古い日と最も新しい日を指定し、1 日ずつ順に実行します。次は 20 日前から 8 日前までの例です。
+
+```bash
+for i in $(seq 20 -1 8); do
+  target="$(TZ=Asia/Tokyo date -d "${i} days ago" +%F)"
+  sudo systemctl start "portfolio-daily@${target}.service" || echo "失敗: ${target}"
+done
+```
+
+指定した日に有効な処理をすべて実行します。開始日以降で、30 日前から前日までを指定できます。Nginx のログは 28 日で削除されるため、`nginx_access_log` を取り込めるのは対象日の 27 日後までです。前日分は 7:00 以降に実行します。成功済みの日はスキップします。手動実行は Slack 通知もハートビートも送らず、失敗すると終了コード 1 を返します。失敗したユニットは、毎朝の[日次ヘルスチェック](../updates/README.md)で通知されます。原因を確認した後、`sudo systemctl reset-failed "portfolio-daily@${target}.service"` で失敗の状態を解除します。
 
 ## 取り込めなかったとき
 
 ```bash
-sudo -u postgres psql -X -d portfolio -c "SELECT target_date, event, failure_reason, occurred_at, job_version FROM daily_job_runs WHERE task='uptimerobot' ORDER BY daily_job_run_id DESC LIMIT 30"
+sudo -u postgres psql -X -d portfolio -c "SELECT task, target_date, event, failure_reason, occurred_at, job_version FROM daily_job_runs ORDER BY daily_job_run_id DESC LIMIT 100"
 sudo journalctl -u 'portfolio-daily@*.service' --since yesterday --no-pager
 ```
 
 - `wrong_monitor` は監視先 URL とモニター ID、`not_measured` は対象日の監視状態と開始日を確認します。
 - `credential_error` と `unauthorized` はキーの配置と権限を確認します。`rate_limited` は次の試行を待ちます。`timeout`、`network_error`、`http_error`、`invalid_response` は journal で通信エラー、HTTP ステータス、応答形式を確認します。
+- `log_missing` は、対象日より前の記録がログに残っていません。保持期間を過ぎたか、ログの削除や VM の再作成で失われています。`/var/log/nginx` のファイルの日時か、下のコマンドで journal の最も古い記録を確認します。残っていない日は取り込めません。
+- `invalid_log` は、形式に合わない行が 1 日に 10 行を超えています。Nginx なら、`nginx.conf` の `log_format` が変わっていないかを確認します。
+- `log_error` は、ログを読めない、`journalctl` が失敗したか警告を出した、読み取り中にローテーションが続いた、のどれかです。journal のエラーを確認します。ローテーション中なら次の試行を待ちます。権限のエラーなら、ユニットの `SupplementaryGroups=adm` とログのグループを確認します。`journalctl` の警告なら、下の「journal のファイルが壊れたとき」の手順で直します。
+- ログの処理の `timeout` は、読み取りが上限を過ぎています。ログの大きさを確認し、手動で 1 日ずつ取り込みます。
 - `db_error` か `internal_error` の場合と、開始の履歴だけが残っている場合は、同じ時刻の PostgreSQL とサービスのログを調べます。`expired` の日は、自動取り込みの対象外です。原因を解消してから手動で取り込みます。
 - 復旧の行がないダウンが UptimeRobot の記録から消えた場合は、`invalid_response` が続きます。復旧した時刻を確認し、DB のオーナー権限で `outage_events` に `recovered` の行を 1 件追加してから取り込みます。
+
+```bash
+sudo ls -l --time-style=long-iso /var/log/nginx/
+sudo journalctl --quiet --no-pager --lines=+1 _TRANSPORT=kernel
+sudo journalctl --verify
+```
+
+### journal のファイルが壊れたとき
+
+壊れたファイルが `/var/log/journal` に残っている間は、`kernel_log` の失敗が続きます。先にファイルを移動すると、失われた分を除いた件数が確定するため、次の順に進めます。
+
+1. `sudo journalctl --verify` で壊れたファイルを特定し、`sudo journalctl --header --file=<ファイル>` で記録の期間を調べます。
+2. `/etc/portfolio/daily.env` の `KERNEL_LOG_START_DATE` を、その期間の最後の日の翌日に変えます。それより前の未処理の日は、壊れていない日も含めて取り込まれなくなります。期間がわからなければ、今日の翌日にします。
+3. 壊れたファイルを `/var/log/journal` の外に移します。
 
 ## 止め方
 
