@@ -36,6 +36,7 @@
 | `hc-ping-metrics` | [使用率の取得](../metrics/README.md) 用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-metrics.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 | `hc-ping-daily` | [日次ジョブ](../daily/README.md) 用の Healthchecks.io Ping URL | VM（`portfolio-daily@.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 | `uptimerobot-api-key` | UptimeRobot API v3 の Read-only キー（英数字とハイフンのみで 20 文字以上） | VM（`portfolio-daily@.service`） | 紛失時は再発行して配置し直す |
+| `cloudflare-api-token` | Cloudflare の API トークン。このサイトのゾーンの Analytics の読み取りだけを許可したもの | VM（`portfolio-daily@.service`） | 値は作成時にしか表示されない。紛失時は作り直して配置し直す |
 
 ## 前提
 

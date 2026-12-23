@@ -26,10 +26,11 @@ ALLOWED_NAMES=(
   "uptimerobot-api-key"
   "hc-ping-backup"
   "backup-write-url"
+  "cloudflare-api-token"
 )
 
 if [[ $# -ne 1 ]]; then
-  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url のいずれか）。" >&2
+  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token のいずれか）。" >&2
   exit 2
 fi
 
@@ -63,7 +64,7 @@ for name in "${ALLOWED_NAMES[@]}"; do
 done
 
 if (( ! valid_name )); then
-  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url のみ）。" >&2
+  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token のみ）。" >&2
   exit 2
 fi
 
@@ -124,6 +125,13 @@ case "${cred_name}" in
   uptimerobot-api-key)
     if [[ ! "${trimmed}" =~ ^[A-Za-z0-9-]{20,}$ ]]; then
       echo "put-credential: uptimerobot-api-key は 20 文字以上の英数字とハイフンだけで指定してください。何も変更せず終了します。" >&2
+      exit 1
+    fi
+    ;;
+  cloudflare-api-token)
+    # 先頭の種類の表示（cfut_ か cfat_）が 1 つだけあることを確かめ、2 回の貼り付けにも気づけるようにする。
+    if [[ ! "${trimmed}" =~ ^cf(ut|at)_[A-Za-z0-9_-]{41,}$ || "${trimmed:5}" == *cfut_* || "${trimmed:5}" == *cfat_* ]]; then
+      echo "put-credential: cloudflare-api-token は cfut_ か cfat_ で始まる API トークン 1 つだけである必要があります（2 回貼り付けていないかも確認してください）。何も変更せず終了します。" >&2
       exit 1
     fi
     ;;
