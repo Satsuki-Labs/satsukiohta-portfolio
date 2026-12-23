@@ -154,7 +154,7 @@ shopt -u nullglob
 backup_expiry_file="${EXPIRES_DIR}/backup-write-url"
 if [[ -e "${BACKUP_TIMER}" ]] && [[ ! -f "${backup_expiry_file}" || -L "${backup_expiry_file}" ]]; then
   ng_count=$((ng_count + 1))
-  printf 'portfolio-cert-check: [NG] %s: ファイルが存在しない\n' "${backup_expiry_file}"
+  printf 'portfolio-cert-check: [NG] %s: 期限の日付のファイルが存在しない\n' "${backup_expiry_file}"
 fi
 
 printf 'portfolio-cert-check: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"

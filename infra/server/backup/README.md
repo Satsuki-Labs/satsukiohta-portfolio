@@ -109,6 +109,7 @@ sudo journalctl -u portfolio-backup.service -n 50 --no-pager
 | `[NG] 送信: HTTP 401`、`403`、`404` | URL の期限が切れていないか、削除されていないか。直らなければ [URL を作り直す](#url-の作成と作り直し) |
 | `[NG] 送信: HTTP` のほかの番号 | Oracle の障害、[容量の上限](#容量を埋められたとき)、リクエスト数の無料枠 |
 | `[NG] 送信: curl の終了コード` | VM からの IPv6 の通信。`28` はタイムアウト |
+| 有効期限の監視（`portfolio-cert-check.service`）の `[NG]` `backup-write-url` | `/etc/portfolio/expires.d/backup-write-url` に期限の日付が 1 行だけあるか。期限切れなら [URL を作り直す](#url-の作成と作り直し) |
 | `portfolio-run-report:` で始まる行 | バックアップではなく、通知の失敗。[通知の README](../notify/README.md) を参照する |
 
 ## URL の作成と作り直し
