@@ -4,7 +4,7 @@
 
 - TCP では待ち受けず（`listen_addresses = ''`）、ローカルの Unix ソケット（`/var/run/postgresql/.s.PGSQL.5432`）のみで接続を受けます。
 - DB ロールにパスワードは付けず、`pg_hba.conf` と `pg_ident.conf` による peer 認証とユーザー対応表（map `portfolio`）で、許可した Linux ユーザーと DB ロールの組だけを通します。
-- `apply-postgres.sh` は、最初に `hostname -s` が `portfolio-web` であることと root であることを確認し、前提を満たさない場合は何も変更せずに終了します。配置・検証・再起動に失敗した場合は、動かす直前の状態へ自動で戻します。
+- `apply-postgres.sh` は、最初に `hostname -s` が `portfolio-web` であることと root であることを確認し、前提を満たさない場合は何も変更せずに終了します。配置・事前検証・再起動・リロードに失敗した場合は、動かす直前の状態へ自動で戻します。
 
 ## ファイル一覧
 
@@ -12,7 +12,7 @@
 - `pg_hba.conf`：認証設定（`/etc/postgresql/16/main/pg_hba.conf` を置き換え）
 - `pg_ident.conf`：peer 認証の Linux ユーザー・DB ロール対応表（`/etc/postgresql/16/main/pg_ident.conf` を置き換え）
 - `portfolio-oom.conf`：`postgresql@16-main.service` の systemd drop-in（`/etc/systemd/system/postgresql@16-main.service.d/portfolio-oom.conf` に配置。1 つのプロセスがメモリ不足で強制終了されても、サービス全体を止めない）
-- `apply-postgres.sh`：前提確認・バックアップ・4 ファイルの配置・事前検証・再起動・反映確認を行うスクリプト
+- `apply-postgres.sh`：前提確認・バックアップ・4 ファイルの配置・事前検証・変更内容に応じた反映・結果の確認を行うスクリプト
 
 ## 設定値の一覧（`portfolio.conf`）
 
@@ -59,7 +59,13 @@ sudo apt-get install -y --no-install-recommends postgresql-16
 
 ### 3. `apply-postgres.sh` を実行する（VM）
 
-`sudo` で実行します。何度実行しても同じ結果になります。反映のために `postgresql@16-main.service` が再起動するため、数秒間は DB に接続できません。
+`sudo` で実行します。何度実行しても同じ結果になります。配置前に 4 ファイルの内容を比較し、変更に応じて次のように反映します。配置先にファイルがない場合も変更に含めます。
+
+- `portfolio.conf` または `portfolio-oom.conf` が変わった場合は `postgresql@16-main.service` を再起動します。既存の接続が切れ、数秒間は DB に接続できません。
+- `pg_hba.conf` と `pg_ident.conf` の片方または両方だけが変わった場合は、接続を維持したままリロードします。`pg_conf_load_time()` が進むまで最大 10 秒待ちます。
+- 変更がない場合は再起動もリロードもしません。
+
+いずれの場合も配置後に認証設定を検証し、誤りがあれば反映前にファイルを元に戻します。
 
 ```bash
 sudo ~/server/postgres/apply-postgres.sh
@@ -78,8 +84,7 @@ sudo ~/db/migrate.sh --step
 
 ## 未実装の項目
 
-- `deploys`・`schema_migrations` 以外のテーブルと処理用ロール、バックアップ用ロール
-- 日次ヘルスチェックが DB を読むための `pg_ident.conf` の行
+- 日次集計用のテーブルとバックアップ用ロール
 - PostgreSQL の systemd ユニットに対するメモリ上限の設定
 
 ## 戻し方

@@ -64,6 +64,7 @@ jobs:
           # リポジトリのスクリプトは実行権限なしで管理しているため、bash で呼ぶ。
           sudo bash db/migrate.sh
           sudo bash db/tests/test-deploys.sh
+          sudo bash db/tests/test-visitors-usage.sh
 
       - name: Create API and deploy users
         run: |

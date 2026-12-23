@@ -228,12 +228,15 @@ for p_num in "${pending_nums[@]}"; do
   fi
 
   printf '=== 適用中: %s ===\n' "${base}"
+  # ロックを待つ間、そのテーブルを使う API も待たされるため、待ち時間を制限する。
   if ! run_psql --single-transaction -d portfolio \
+    -c "SET LOCAL lock_timeout = '5s'" \
     -c "SET ROLE portfolio_owner" \
     -f - \
     -c "INSERT INTO public.schema_migrations (migration_number, file_name) VALUES (${p_num}, '${base}');" \
     < "${sql_path}"; then
     echo "Error: ${base} の適用に失敗しました（この番号は巻き戻されました）。以降の番号は流しません。" >&2
+    echo "ロック待ちが 5 秒に達して停止した場合は、もう一度実行すると続きから適用します。" >&2
     exit 1
   fi
   newly_applied+=("${p_num}")

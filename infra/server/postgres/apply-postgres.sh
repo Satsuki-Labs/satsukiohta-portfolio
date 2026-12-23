@@ -2,7 +2,7 @@
 # 本番 VM（portfolio-web）の PostgreSQL 16 設定（portfolio.conf・pg_hba.conf・pg_ident.conf）と、
 # systemd の drop-in（portfolio-oom.conf）を配置して反映する。
 # 何度実行しても同じ結果になる。前提を満たさないときは何も変更せずに終了する。
-# 配置・事前検証・再起動のいずれかが失敗したら、動かす直前の状態に戻す。sudo で実行する。
+# 配置・事前検証・再起動・リロードのいずれかが失敗したら、動かす直前の状態に戻す。sudo で実行する。
 set -euo pipefail
 
 if [[ "$(hostname -s 2>/dev/null || true)" != "portfolio-web" ]]; then
@@ -48,7 +48,7 @@ MIN_PG_UBUNTU="24.04.1"
 MIN_PG_VER="${MIN_PG_UPSTREAM}.${MIN_PG_UBUNTU}"
 
 # 0. 前提を確認する（1 つでも満たさなければ何も変更せずに終了する）。
-for cmd in dpkg-query dpkg systemctl runuser psql ss install free mktemp cp rm rmdir mv awk; do
+for cmd in dpkg-query dpkg systemctl runuser psql ss install free mktemp cp rm rmdir mv awk cmp sleep timeout; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
     exit 1
@@ -115,7 +115,7 @@ init_tmp=""
 tmp_dir=""
 save_dir=""
 need_restore=0
-need_restart_on_restore=0
+restore_action=none
 
 restore_file() {
   local dst="$1"
@@ -172,11 +172,15 @@ cleanup() {
     if ! restore_prev; then
       echo "Warning: 一部の設定ファイルの復元に失敗しました。" >&2
     fi
-    if [[ "${need_restart_on_restore}" -eq 1 ]]; then
+    if [[ "${restore_action}" == restart ]]; then
       local restore_restart_rc=0
       systemctl restart "${PG_SERVICE}" || restore_restart_rc=$?
       if [[ "${restore_restart_rc}" -ne 0 ]] || ! wait_pg_ready; then
         echo "Error: 戻した後の ${PG_SERVICE} に接続できません。PostgreSQL が停止している可能性があります。journalctl -u ${PG_SERVICE} を確認してください。" >&2
+      fi
+    elif [[ "${restore_action}" == reload ]]; then
+      if ! systemctl reload "${PG_SERVICE}"; then
+        echo "Error: 復元した設定のリロードに失敗しました。" >&2
       fi
     fi
   fi
@@ -237,6 +241,20 @@ deploy_files() {
   systemctl daemon-reload || return 1
 }
 
+# 配置先がない場合も変更として扱う。両方に差分があれば再起動を優先する。
+action=none
+if ! cmp -s "${SRC_PG_HBA}" "${DST_PG_HBA}" || ! cmp -s "${SRC_PG_IDENT}" "${DST_PG_IDENT}"; then
+  action=reload
+fi
+if ! cmp -s "${SRC_PORTFOLIO_CONF}" "${DST_PORTFOLIO_CONF}" || ! cmp -s "${SRC_DROPIN}" "${DST_DROPIN}"; then
+  action=restart
+fi
+case "${action}" in
+  restart) echo "portfolio.conf または portfolio-oom.conf に変更があるため、PostgreSQL を再起動します。" ;;
+  reload)  echo "認証設定だけに変更があるため、PostgreSQL をリロードします。" ;;
+  none)    echo "設定に変更がないため、PostgreSQL の再起動もリロードもしません。" ;;
+esac
+
 echo "=== PostgreSQL 設定の配置 ==="
 need_restore=1
 if ! deploy_files; then
@@ -244,7 +262,7 @@ if ! deploy_files; then
   exit 1
 fi
 
-# 3. 再起動の前に pg_hba.conf と pg_ident.conf の誤りを検証する。
+# 3. 設定の反映前に pg_hba.conf と pg_ident.conf の誤りを検証する。
 #    pg_file_settings は再起動前の正しい値でも error となるためここでは見ない。
 hba_err_rc=0
 hba_err_count="$(runuser -u postgres -- psql -X -At -d postgres \
@@ -267,20 +285,34 @@ if [[ "${hba_err_rc}" -ne 0 || "${ident_err_rc}" -ne 0 || "${hba_err_count}" != 
   exit 1
 fi
 
-# 4. PostgreSQL を再起動し、active かつ psql で接続できることを確認する。
-#    パッケージのユニットは失敗時も終了コード 0 で返ることがあるため、接続まで待つ。
-echo "=== PostgreSQL の再起動 ==="
-need_restart_on_restore=1
-restart_rc=0
-systemctl restart "${PG_SERVICE}" || restart_rc=$?
+# 4. リロードは非同期なので、問い合わせ時間を含めて最大 10 秒待つ。
+wait_pg_reload() {
+  timeout 10 bash -s -- "SELECT pg_conf_load_time() > '$1'::timestamptz;" <<'BASH'
+while true; do
+  loaded="$(runuser -u postgres -- psql -X -At -d postgres -c "$1")" || exit 1
+  [[ "$loaded" == t ]] && exit 0
+  sleep 0.5
+done
+BASH
+}
 
-if [[ "${restart_rc}" -ne 0 ]] || ! wait_pg_ready; then
-  echo "Error: ${PG_SERVICE} の再起動または接続確認に失敗しました。" >&2
-  exit 1
+if [[ "${action}" == restart ]]; then
+  # ユニットが失敗時も終了コード 0 を返すことがあるため、接続まで待つ。
+  restore_action=restart
+  if ! systemctl restart "${PG_SERVICE}" || ! wait_pg_ready; then
+    echo "Error: ${PG_SERVICE} の再起動または接続確認に失敗しました。" >&2
+    exit 1
+  fi
+elif [[ "${action}" == reload ]]; then
+  before="$(runuser -u postgres -- psql -X -At -d postgres -c 'SELECT pg_conf_load_time();')"
+  restore_action=reload
+  if ! systemctl reload "${PG_SERVICE}" || ! wait_pg_reload "${before}"; then
+    echo "Error: ${PG_SERVICE} のリロードに失敗したか、10 秒以内に反映を確認できませんでした。" >&2
+    exit 1
+  fi
 fi
 
 need_restore=0
-need_restart_on_restore=0
 echo
 
 # 5. 反映結果を確認する（どれが失敗しても最後まで進む）。
