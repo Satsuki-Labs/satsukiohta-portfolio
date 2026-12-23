@@ -116,7 +116,7 @@ tmp_dir=""
 save_dir=""
 need_restore=0
 restore_action=none
-# 配置を始めてから反映が終わるまでの間だけ置く。残っていれば、前回は反映の前に中断している。
+# 配置の前に作り、反映結果の確認がすべて OK になったら消す。残っていれば、前回は途中で中断したか、確認で NG が出ている。
 PENDING_FILE="${STATE_DIR}/postgres-apply-pending"
 was_pending=0
 if [[ -e "${PENDING_FILE}" ]]; then
@@ -190,9 +190,10 @@ cleanup() {
         echo "Error: 戻した後の ${PG_SERVICE} に接続できません。PostgreSQL が停止している可能性があります。journalctl -u ${PG_SERVICE} を確認してください。" >&2
       fi
     elif [[ "${restore_action}" == reload ]]; then
-      if ! systemctl reload "${PG_SERVICE}"; then
+      before="$(runuser -u postgres -- psql -X -At -d postgres -c 'SELECT pg_conf_load_time();')"
+      if ! systemctl reload "${PG_SERVICE}" || ! wait_pg_reload "${before}"; then
         synced=0
-        echo "Error: 復元した設定のリロードに失敗しました。" >&2
+        echo "Error: 復元した設定のリロードに失敗したか、反映を確認できませんでした。" >&2
       fi
     fi
     # 前回から未反映だった場合、復元したファイルも未反映なので、再起動できたときだけ消す。
@@ -269,7 +270,7 @@ reason="portfolio.conf または portfolio-oom.conf に変更があるため"
 # ファイルが同じでも、動作中の PostgreSQL に反映されていないおそれがある。
 if [[ "${was_pending}" -eq 1 ]]; then
   action=restart
-  reason="前回の反映が完了していないため"
+  reason="前回の反映の完了を確認できていないため"
 fi
 case "${action}" in
   restart) echo "${reason}、PostgreSQL を再起動します。" ;;
@@ -338,7 +339,6 @@ elif [[ "${action}" == reload ]]; then
 fi
 
 need_restore=0
-rm -f -- "${PENDING_FILE}"
 echo
 
 # 5. 反映結果を確認する（どれが失敗しても最後まで進む）。
@@ -521,3 +521,4 @@ printf 'OK: %d / NG: %d\n' "${ok_count}" "${ng_count}"
 if (( ng_count > 0 )); then
   exit 1
 fi
+rm -f -- "${PENDING_FILE}"
