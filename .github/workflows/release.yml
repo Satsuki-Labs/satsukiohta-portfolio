@@ -56,6 +56,8 @@ jobs:
 
       - name: Show changes since the published release
         if: steps.check.outputs.latest == 'true'
+        # 差分を表示できなくても、ビルドを続けます。
+        continue-on-error: true
         env:
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}

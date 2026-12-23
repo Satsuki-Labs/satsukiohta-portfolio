@@ -33,11 +33,13 @@ Pages の公開元を GitHub Actions に設定し、Environment `github-pages` �
 
 ## 公開の承認と再実行
 
-Actions の実行ページで、`build` のジョブサマリーにあるリンクを開きます。公開中の `latest.json` に記載された commit から今回の commit までの差分を確認し、公開する場合は **Review deployments** で `github-pages` を承認します。30 日以内に承認しないとジョブは失敗します。
+Actions の実行ページで、`build` のジョブサマリーにあるリンクを開きます。公開中の `latest.json` に記載された commit から今回の commit までの差分を確認し、公開する場合は **Review deployments** で `github-pages` を承認します。リンクがない場合は、[公開中の `latest.json`](https://satsuki-labs.github.io/satsukiohta-portfolio/latest.json) の `commit` を調べ、`https://github.com/Satsuki-Labs/satsukiohta-portfolio/compare/<公開中の commit>...<今回の commit>` を開きます。30 日以内に承認しないとジョブは失敗します。
 
 拒否しても変更は `main` に残り、次のリリースに含まれます。公開したくない変更は revert してから、次のリリースを承認します。期限切れや拒否の後は、**Run workflow** で `main` を選び、最新の commit から実行し直します。この場合も承認が必要です。
 
-同じ実行をやり直すときは **Re-run all jobs** を選びます。古い実行の失敗したジョブだけを再実行すると、古いリリースは公開されませんが、新しいリリースの承認待ちが取り消されることがあります。その場合は、新しい方の実行で **Re-run all jobs** を選びます。
+上記のパスを変更していない commit を手動で公開した場合は、その前の実行も確認を通るため、承認すると公開中のリリース番号と `migration` が前の値に戻ります。ビルドするソースは同じなので、API の動作は変わりません。新しい番号を適用した VM が、前の番号に戻ることもありません。
+
+同じ実行をやり直すときは **Re-run all jobs** を選びます。古い実行の失敗したジョブだけを再実行すると、`main` に新しいリリースがあれば古い方は公開されませんが、新しいリリースの承認待ちが取り消されることがあります。その場合は、新しい方の実行で **Re-run all jobs** を選びます。
 
 ## ローカルでのビルド
 
