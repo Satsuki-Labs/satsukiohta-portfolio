@@ -23,7 +23,7 @@ cmd/metrics/         # 使用率を 1 分ごとに DB に保存するプログ�
 db/                  # PostgreSQL のロール・マイグレーション・権限と制約のテスト
 infra/
 ├── terraform/
-│   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、CPU のクォータ、Cloudflare の DNS・mTLS・キャッシュ・R2・Workers）
+│   ├── prod/        # 本番環境（VPC、ファイアウォール、VM、CPU のクォータ、Cloudflare の DNS・mTLS・キャッシュ・Workers）
 │   └── admin/       # 予算と、課金の自動停止（Cloud Run functions）
 ├── billing-guard/   # 課金を自動停止する関数（Python）とテスト
 ├── release/         # ビルドと GitHub Pages への公開（GitHub Actions から呼ぶ）
@@ -41,6 +41,7 @@ infra/
     ├── measure/     # メモリ測定用のスクリプト
     └── lib/         # 設定変更の自動ロールバック
 internal/api/        # API のハンドラー・ミドルウェア・結合テスト
+web/                 # サイトのソース（Astro）
 scripts/             # 秘密情報や IP アドレスの混入チェック（pre-commit と CI）
 ```
 

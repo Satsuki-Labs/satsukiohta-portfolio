@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）のデプロイジョブ
 
-`portfolio-deploy.timer` が毎時 02 分から 5 分おきに `portfolio-deploy.service` を起動します。[GitHub Pages に公開した](../../release/README.md) `latest.json` のリリース番号が、`/opt/portfolio/releases/` にある番号の最大より大きいときだけ、専用ユーザー `portfolio_deploy` が API を更新します。公開元は `https://satsuki-labs.github.io/satsukiohta-portfolio/` です。検証時は `PORTFOLIO_DEPLOY_BASE_URL` で HTTPS の公開元を変更できます。
+`portfolio-deploy.timer` が毎時 02 分から 5 分おきに `portfolio-deploy.service` を起動します。[GitHub Pages に公開した](../../release/README.md) `latest.json` のリリース番号が、`/opt/portfolio/releases/` にある番号の最大より大きいときだけ、専用ユーザー `portfolio_deploy` が API とサイトを更新します。公開元は `https://satsuki-labs.github.io/satsukiohta-portfolio/` です。検証時は `PORTFOLIO_DEPLOY_BASE_URL` で HTTPS の公開元を変更できます。
 
 `/opt/portfolio/` に置くもの：
 
@@ -8,22 +8,27 @@
 |---|---|
 | `releases/<番号>-<SHA>/` | デプロイジョブが配置したバージョン。番号はリリース番号、SHA は commit |
 | `releases/manual-…/` | デプロイジョブの導入前に、以前の `apply-api.sh` で配置したバージョン。デプロイジョブは削除しない |
-| `current` | 使用中のバージョンを指すシンボリックリンク |
+| `current` | 使用中のバージョンを指すシンボリックリンク。Nginx は `current/site/` のページを配信する |
+| `assets/_astro/` | CSS など、ファイル名に内容のハッシュが付くファイル。残っているバージョンの `site/_astro/` のファイルをまとめて置き、Nginx が `/_astro/` で配信する |
 | `deploy-state.json` | 進行中のデプロイの状態。`target` は適用するバージョン、`previous` は戻り先、`manual` は手動のロールバックなら `true`。デプロイが終わると削除する |
 | `notified-id` | Slack への通知を処理し終えた `deploys` の `deploy_id` |
 
 ## 処理の流れ
 
-1. DB の適用済みマイグレーションが足りていることを確認します。アーカイブをダウンロードし、サイズ、SHA-256、展開した `VERSION` の commit が `latest.json` と一致することを確認します。
-2. DB の `deploys` テーブルに開始の行を追加し、`deploy-state.json` を作成して、バージョンを配置します。`current` を切り替え、API の起動失敗回数をリセットして再起動します。polkit で許可する操作は `portfolio-api.service` の `reset-failed` と `restart` だけです。
-3. Unix ソケットから `/api/health` が 30 秒以内に 200 を返さなければ、前のバージョンに戻して再起動し、起動を確認します。
-4. 戻り先がない場合や、戻しても起動できない場合は復旧待ちとし、次回の実行で起動を再試行します。それでも起動せず、新しいリリースが公開されていれば、それを適用します。
-5. 成功とロールバックの結果、復旧できない状態を Slack に通知します。履歴に `failed` と記録したデプロイは通知しません。取得や照合など、適用前の失敗はログにだけ出力します。
-6. 適用前の失敗、復旧待ち、通知の失敗がある間は、Healthchecks.io へのハートビートを止めます。未送信の結果は次回の実行で再送します。
+1. Nginx の確認用ソケット（`/run/portfolio-nginx-check.sock`）の `/nginx-status` が 204 を返すことを確認します。返らなければ、中断したデプロイが残っていても、何も変えずにエラーで終了します。手動のロールバックでも同じです。
+2. DB の適用済みマイグレーションが足りていることを確認します。アーカイブをダウンロードし、サイズ、SHA-256、展開した `VERSION` の commit が `latest.json` と一致することと、`site/index.html` があることを確認します。
+3. `site/_astro/` のファイルを `assets/_astro/` に追加します。同じ名前のファイルは置き換えます。
+4. DB の `deploys` テーブルに開始の行を追加し、`deploy-state.json` を作成して、バージョンを配置します。`current` を切り替え、API の起動失敗回数をリセットして再起動します。polkit で許可する操作は `portfolio-api.service` の `reset-failed` と `restart` だけです。
+5. 30 秒以内に次の 2 つを確認できなければ、前のバージョンに戻して再起動し、同じ確認をします。ただし、VM か Nginx が停止しているときは、戻さずにエラーで終了し、次回以降の実行で再起動と確認をやり直します。
+   - API の Unix ソケットの `/api/health` が 200 を返す
+   - Nginx の確認用ソケットの `/` が 200 を返し、ページの `<meta name="commit">` が `VERSION` の commit と一致する（`site/` がないバージョンでは確認しない）
+6. 戻り先がない場合や、戻しても起動できない場合は復旧待ちとし、次回の実行で起動を再試行します。それでも起動せず、新しいリリースが公開されていれば、それを適用します。
+7. 成功とロールバックの結果、復旧できない状態を Slack に通知します。履歴に `failed` と記録したデプロイは通知しません。取得や照合など、適用前の失敗はログにだけ出力します。
+8. 適用前の失敗、復旧待ち、通知の失敗がある間は、Healthchecks.io へのハートビートを止めます。未送信の結果は次回の実行で再送します。
 
 途中で中断した場合は、次回の実行で `deploy-state.json` と DB の履歴を照合します。`current` の切り替え後なら続きから再開します。切り替え前なら、使用中のバージョンで API を再起動して起動を確認し、中断した分を終了扱いにして、最新のリリースを確認し直します。
 
-自動デプロイの成功後は、手動で戻した分も含め、最後に成功した日時が新しい順に 3 バージョンを残します。
+自動デプロイの成功後は、手動で戻した分も含め、最後に成功した日時が新しい順に 3 バージョンを残します。続けて、残ったどのバージョンも使わないファイルを `assets/_astro/` から削除します。
 
 ## 準備
 
@@ -45,7 +50,7 @@
 
 ## 反映
 
-VM を作り直した場合も、[API のユニット](../api/README.md)を先に配置します。
+デプロイジョブは Nginx の確認用ソケットを使うため、先に [Nginx の設定](../nginx/README.md)を反映します。VM を作り直した場合も、[API のユニット](../api/README.md)を先に配置します。
 
 ```bash
 sudo bash ~/server/api/apply-api.sh
@@ -82,6 +87,8 @@ sudo systemctl enable --now portfolio-deploy.timer
 
 デプロイジョブの変更を戻す場合は、手元の PC で以前の commit を checkout して実行ファイルをビルドし、`infra/server/` を VM にコピーし直してから、`apply-deploy.sh` を実行します。
 
+Nginx の設定を、確認用ソケットを追加する前に戻す場合は、デプロイジョブも同じ commit に戻します。Nginx だけを戻すと、デプロイジョブは何も適用せずエラーで終了します。先に上の手順で定期実行を止め、Nginx、デプロイジョブの順に戻します。戻している間は、リリースの公開を承認しません。戻したデプロイジョブは `assets/_astro/` にファイルを追加しないため、その間に適用したバージョンは、設定を新しくした後も CSS が 404 になります。その場合は、使用中のバージョンを指定して[手動のロールバック](#手動のロールバック)を実行すると、ファイルが追加されます。
+
 ## 手動のロールバック
 
 通常は main で変更を revert し、新しいバージョンとして公開します。この場合も[公開の承認](../../release/README.md#公開の承認と再実行)が必要です。急ぐ場合は VM で一覧を確認し、`<番号>-<SHA>` を実際のディレクトリ名に置き換えて実行します。
@@ -91,6 +98,8 @@ ls -la /opt/portfolio/releases/
 sudo -u portfolio_deploy /usr/local/bin/portfolio-deploy rollback '<番号>-<SHA>'
 readlink /opt/portfolio/current
 ```
+
+`bin/portfolio-metrics` を含まないバージョンに戻すと、使用率の取得が毎分失敗します。先に[使用率の取得を止めます](../metrics/README.md#止め方)。次の「`current` を手で切り替える場合」も同じです。
 
 定期実行とのロックを最大 60 秒待ちます。中断したデプロイが残っていれば、先に完了させるか、終了扱いにします。切り替え、再起動、起動確認、履歴の記録は自動のときと同じです。
 

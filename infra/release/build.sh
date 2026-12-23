@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 現在の commit の実行ファイルを再現可能な tar.gz にまとめる。
+# 現在の commit の実行ファイルとサイトの静的ファイルを、再現可能な tar.gz にまとめる。
+# 標準出力にはアーカイブのパスだけを出す。
 # 使い方: bash infra/release/build.sh dist
 set -euo pipefail
 export LC_ALL=C
@@ -63,6 +64,17 @@ for prog in "${PROGRAMS[@]}"; do
   chmod 0755 -- "${tmp_dir}/bin/portfolio-${prog}"
 done
 
+echo "ビルド中: web" >&2
+(
+  cd -- "${repo_root}/web"
+  export ASTRO_TELEMETRY_DISABLED=1 PORTFOLIO_COMMIT="$sha"
+  npm ci --ignore-scripts
+  npm run build
+) >&2
+cp -R -- "${repo_root}/web/dist" "${tmp_dir}/site"
+find "${tmp_dir}/site" -type d -exec chmod 0755 {} +
+find "${tmp_dir}/site" -type f -exec chmod 0644 {} +
+
 printf '%s\n' "$sha" > "${tmp_dir}/VERSION"
 chmod 0755 -- "${tmp_dir}/bin"
 chmod 0644 -- "${tmp_dir}/VERSION"
@@ -79,6 +91,6 @@ tar \
   --numeric-owner \
   --format=gnu \
   -C "$tmp_dir" \
-  -cf - VERSION bin | gzip -n -9 > "$archive_path"
+  -cf - VERSION bin site | gzip -n -9 > "$archive_path"
 
 printf '%s\n' "$archive_path"

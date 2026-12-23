@@ -67,6 +67,19 @@ func Test前回の値を使えないときは行を追加せずにハートビ�
 	}
 }
 
+func Test前回から30秒未満のときは行を追加せず次の実行で前回の値からの平均を追加する(t *testing.T) {
+	f := setup(t)
+	f.runOK()
+	f.tick(29, [8]uint64{200, 0, 0, 0})
+	f.runOK()
+	f.checkRows()
+	f.checkSent(0, 2)
+	f.tick(31, [8]uint64{50, 0, 0, 750})
+	f.runOK()
+	f.checkRows("25.00 75.00 50.00 1.25")
+	f.checkSent(0, 3)
+}
+
 func TestDBに接続できないときはハートビートを送らずに失敗しディスクの通知は送る(t *testing.T) {
 	f := setup(t)
 	f.runOK()

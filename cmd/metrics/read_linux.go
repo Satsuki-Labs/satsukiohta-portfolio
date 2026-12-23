@@ -11,7 +11,11 @@ import (
 	"syscall"
 )
 
-const maxAge = 90 // 秒
+// 前回からの時間がこの範囲にないと、1 分の平均とみなせない（秒）。
+const (
+	minAge = 30
+	maxAge = 90
+)
 
 type cpuTimes struct {
 	Total  uint64  `json:"total"`
@@ -80,6 +84,11 @@ func (c config) readCPU() (cpuTimes, error) {
 	}
 	t.Uptime, err = c.readFirst("uptime")
 	return t, err
+}
+
+// tooSoon は、適用や手動での実行により、前回から間もないときに true を返す。
+func tooSoon(prev *cpuTimes, now cpuTimes) bool {
+	return prev != nil && now.Uptime >= prev.Uptime && now.Uptime-prev.Uptime < minAge
 }
 
 // cpuPercent は、前回の値から 1 分の使用率を計算できないときに false を返す。

@@ -2,7 +2,7 @@
 
 本番の VM（`portfolio-web`）の中で、Google Cloud のファイアウォールに加えて `iptables`・`ip6tables`・`ipset` によりインバウンド通信を制限するためのファイルと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
 
-- インバウンドは既定で破棄し（`INPUT`・`FORWARD` は `DROP`）、アウトバウンドは制限しません（`OUTPUT` は `ACCEPT`）。
+- インバウンドは既定で破棄し（`INPUT`・`FORWARD` は `DROP`）、アウトバウンドはここでは制限しません（`OUTPUT` は `ACCEPT`）。本番のアウトバウンドは、VPC のファイアウォールルールで制限しています（[infra/terraform/prod](../../terraform/prod/README.md)）。
 - TCP 443 は、IPv6 で ipset `cloudflare-v6` に含まれる送信元からだけ受け付けます。
 - TCP 22 は、`tailscale0` からだけ受け付けます。
 - 人が実行するスクリプト（`apply-firewall.sh`・`update-cloudflare-ipset.sh`）は、最初に `hostname -s` が `portfolio-web` であることを確認し、異なる場合は何もせずに終了します。起動時にネットワーク設定より前で動く `portfolio-firewall.sh` は、その時点のホスト名が `localhost` のためホスト名を確認しません（配置時に `apply-firewall.sh` が確認します）。

@@ -55,7 +55,8 @@ func run(ctx context.Context, c config) error {
 
 	s, loadStateErr := c.loadState()
 	var saveErr, insertErr, alertErr error
-	if cpuErr == nil {
+	// 前回から間もないときは前回の値を残し、次の定期実行で 1 分の平均を計算できるようにする。
+	if cpuErr == nil && !tooSoon(s.CPU, cpu) {
 		percent, ok := cpuPercent(s.CPU, cpu)
 		s.CPU = &cpu
 		// 追加に失敗しても次の分から再開できるよう、DB に接続する前に保存する。

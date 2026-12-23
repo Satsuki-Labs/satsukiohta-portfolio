@@ -3,6 +3,7 @@
 `main` への push で次のいずれかが変わると、[release.yml](../../.github/workflows/release.yml) が動きます。
 
 - `cmd/api/**`、`cmd/metrics/**`、`internal/**`、`go.mod`、`go.sum`
+- `web/**`
 - `infra/release/*.sh`、`.github/workflows/release.yml`
 
 `main` を選んで手動で実行することもできます（[公開の承認と再実行](#公開の承認と再実行)）。
@@ -12,7 +13,7 @@
 1. `test` が [go.yml](../../.github/workflows/go.yml) を呼び、Go とリリース用スクリプトをテストします。
 2. `build` が最新の `main` を取得します。対象の commit より後に上記のパスを変更した commit があれば、古い実行を再実行してもビルドと公開をスキップします。変更が revert されていても同じです。
 3. `build` が公開中のリリースとの差分を確認できる URL をジョブサマリーに出力します。公開中の commit を取得できなくても、ビルドは続けます。
-4. `build.sh` が Linux amd64 用の `bin/portfolio-api`、`bin/portfolio-metrics` と、commit SHA を記した `VERSION` をアーカイブにまとめます。`make-site.sh` が公開用のディレクトリを作り、ワークフローがその中身を Pages 用の成果物としてアップロードします。保存期間は 30 日です。
+4. `build.sh` が Linux amd64 用の `bin/portfolio-api` と `bin/portfolio-metrics`、`web/` を Astro でビルドした `site/`、commit SHA を記した `VERSION` をアーカイブにまとめます。全ページの `<meta name="commit">` にも同じ SHA が入ります。`make-site.sh` が公開用のディレクトリを作り、ワークフローがその中身を Pages 用の成果物としてアップロードします。保存期間は 30 日です。
 5. `main` 以外のブランチで実行した場合、`deploy` はスキップされ、公開されません。`main` の場合は公開の承認を待ちます。承認後、`deploy` が最新の `main` を取得し、手順 2 と同じ確認をします。後続の commit が上記のパスを変更していれば、公開せずにジョブが失敗します。
 6. 確認が通ると、`deploy` が GitHub Pages のサイト全体を次の 2 ファイルで置き換えます。
 
@@ -43,7 +44,7 @@ Actions の実行ページで、`build` のジョブサマリーにあるリン�
 
 ## ローカルでのビルド
 
-完全な履歴があり、未コミットの変更がないリポジトリのルートで実行します。Linux で Bash、Git、Go（`go.mod` のバージョン）、GNU tar、gzip、GNU coreutils、GNU findutils を使います。
+完全な履歴があり、未コミットの変更がないリポジトリのルートで実行します。Linux で Bash、Git、Go（`go.mod` のバージョン）、Node.js（`web/.node-version` のバージョン）、GNU tar、gzip、GNU coreutils、GNU findutils を使います。
 
 ```bash
 out=$(mktemp -d)
@@ -52,4 +53,4 @@ bash infra/release/make-site.sh "$archive" "$out/site"
 cat "$out/site/latest.json"
 ```
 
-`publish.sh` と `select-old-versions.sh` は使っていません。R2 の配布用バケットと一緒に削除します。
+`build.sh` は `web/` で `npm ci --ignore-scripts` を実行するため、`web/node_modules/` は作り直されます。標準出力はアーカイブのパスだけで、ログは標準エラー出力に出ます。

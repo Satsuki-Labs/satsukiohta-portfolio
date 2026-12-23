@@ -29,22 +29,20 @@ scratch=$(mktemp -d)
 out1="${scratch}/out1"
 out2="${scratch}/out2"
 
-archive1_output=$(bash "$build_script" "$out1")
-archive1=$(printf '%s\n' "$archive1_output" | tail -n 1)
+archive1=$(bash "$build_script" "$out1")
 sleep 1
-archive2_output=$(bash "$build_script" "$out2")
-archive2=$(printf '%s\n' "$archive2_output" | tail -n 1)
+archive2=$(bash "$build_script" "$out2")
 
 expected_archive1="${out1}/portfolio-${head_sha}.tar.gz"
 expected_archive2="${out2}/portfolio-${head_sha}.tar.gz"
 
 if [[ $archive1 != "$expected_archive1" || ! -f $archive1 ]]; then
-  echo "1 回目の build.sh の出力パスが期待値と一致しません: ${archive1}" >&2
+  echo "1 回目の build.sh の標準出力が期待値と一致しません: ${archive1}" >&2
   exit 1
 fi
 
 if [[ $archive2 != "$expected_archive2" || ! -f $archive2 ]]; then
-  echo "2 回目の build.sh の出力パスが期待値と一致しません: ${archive2}" >&2
+  echo "2 回目の build.sh の標準出力が期待値と一致しません: ${archive2}" >&2
   exit 1
 fi
 
@@ -69,11 +67,11 @@ else
   record_fail "$label1" "2 つのアーカイブのバイト列が一致しない"
 fi
 
-# 2. アーカイブの中身は VERSION、bin/、bin/portfolio-api、bin/portfolio-metrics の 4 つだけで、VERSION は今の commit の SHA
+# 2. アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA
 cases=$((cases + 1))
-label2="アーカイブの中身は VERSION、bin/、bin/portfolio-api、bin/portfolio-metrics の 4 つだけで、VERSION は今の commit の SHA"
-entries=$(tar -tzf "$archive1")
-expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api\nbin/portfolio-metrics')
+label2="アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA"
+entries=$(tar -tzf "$archive1" | sed '/^site\/./d')
+expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api\nbin/portfolio-metrics\nsite/')
 
 tar_verbose=$(tar -tvzf "$archive1")
 detail_lines=()
@@ -82,7 +80,7 @@ while IFS= read -r line; do
 done <<< "$tar_verbose"
 
 perm_ok=1
-if (( ${#detail_lines[@]} != 4 )); then
+if (( ${#detail_lines[@]} < 5 )); then
   perm_ok=0
 else
   read -r mode0 _ _ _ _ name0 <<< "${detail_lines[0]}"
@@ -101,6 +99,12 @@ else
   if [[ $mode3 != '-rwxr-xr-x' || $name3 != 'bin/portfolio-metrics' ]]; then
     perm_ok=0
   fi
+  # site/ のファイル名はページの変更で変わるため、種類と権限だけを確かめる。
+  for line in "${detail_lines[@]:4}"; do
+    if [[ $line != '-rw-r--r-- '* && ! ( $line == 'drwxr-xr-x '* && $line == */ ) ]]; then
+      perm_ok=0
+    fi
+  done
 fi
 
 extract_dir="${scratch}/extract"
@@ -137,6 +141,18 @@ for name in portfolio-api portfolio-metrics; do
     record_fail "$label3" "ELF ヘッダーが期待値と一致しない (head=${elf_head_bytes[*]}, machine=${elf_machine_bytes[*]})"
   fi
 done
+
+# 4. ページに今の commit の SHA が入り、外部 CSS のファイルが含まれる
+cases=$((cases + 1))
+label4="ページに今の commit の SHA が入り、外部 CSS のファイルが含まれる"
+index_html="${extract_dir}/site/index.html"
+if [[ ! -f $index_html ]] || ! grep -Fq "<meta name=\"commit\" content=\"${head_sha}\">" "$index_html"; then
+  record_fail "$label4" "site/index.html に HEAD の commit SHA がない"
+elif ! compgen -G "${extract_dir}/site/_astro/*.css" > /dev/null; then
+  record_fail "$label4" "site/_astro/ に CSS のファイルがない"
+else
+  record_pass "$label4"
+fi
 
 printf '\n%d cases, %d failures\n' "$cases" "$failures"
 (( failures == 0 ))

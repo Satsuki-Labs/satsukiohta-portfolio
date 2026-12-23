@@ -78,9 +78,9 @@ func (j *job) send(ctx context.Context, r result) error {
 	if r.event != "succeeded" {
 		title := "⚠️ *[portfolio-web] デプロイが完了しませんでした。前のバージョンの稼働を確認しました*"
 		if r.event == "unavailable" {
-			title = "🚨 *[portfolio-web] ロールバックに失敗しました。サイトの API が止まっているおそれがあります*"
+			title = "🚨 *[portfolio-web] ロールバックに失敗しました。サイトか API が止まっているおそれがあります*"
 			if j.state.Previous == nil {
-				title = "🚨 *[portfolio-web] API の起動に失敗し、戻り先がありません。サイトの API が止まっているおそれがあります*"
+				title = "🚨 *[portfolio-web] 起動確認に失敗し、戻り先がありません。サイトか API が止まっているおそれがあります*"
 			}
 		}
 		message = fmt.Sprintf("<!channel> %s\n\n```\n日時: %s\n対象: portfolio-web（prod の VM / Tailscale 経由の SSH）\nバージョン: %s\n前のバージョン: %s\nユニット: portfolio-deploy.service\nログ確認: sudo journalctl -u portfolio-deploy.service -n 50 --no-pager\n```\n%s", title, r.at.In(time.FixedZone("JST", 9*3600)).Format("2006-01-02 15:04:05 MST"), target, previous, url)

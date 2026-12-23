@@ -25,7 +25,8 @@ METRICS_USER="portfolio_metrics"
 SERVICE="portfolio-metrics.service"
 TIMER="portfolio-metrics.timer"
 UNIT_DIR="/etc/systemd/system"
-WAIT_SECONDS=150
+# 1 回目の実行の直後と、前回から 90 秒を超えたときの定期実行では行を追加しないため、最長で約 150 秒かかる。
+WAIT_SECONDS=180
 
 timer_was_active=0
 changing=0
