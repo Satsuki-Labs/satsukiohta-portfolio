@@ -53,6 +53,23 @@ sudo journalctl -u portfolio-metrics.service -n 50 --no-pager
 
 1 分ごとに行が増え、Healthchecks.io のチェックが up になっていることを確認します。正常に終わった回は、このサービスのログに何も出力されません。
 
+## ディスクの使用率が高いとき
+
+Slack に通知が届いたら、使用量の多いディレクトリを調べます。
+
+```bash
+df -h /
+sudo du -xh --max-depth=2 / | sort -h | tail -20
+sudo journalctl --disk-usage
+sudo ls -la /opt/portfolio/releases/ /var/log/nginx/
+```
+
+- パッケージのキャッシュは `sudo apt-get clean`、journal は `sudo journalctl --vacuum-size=200M` で減らせます。journal は古いログから削除されるので、必要なログは先に保存します。
+- `/var/lib/postgresql/` の中のファイルは直接削除しません。特に `pg_wal` を削除すると、DB を起動できなくなります。
+- `/opt/portfolio/current` が指すバージョンは削除しません。
+
+使用率が 75% 未満に下がると、もう一度通知が届きます。80% 以上になった後、下がる前に VM を再起動した場合は、80% 未満なら下がったことの通知は届きません。
+
 ## 止め方
 
 ```bash

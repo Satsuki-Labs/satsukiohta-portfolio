@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -140,12 +141,31 @@ func Testディスクの使用率が80パーセント以上になると1回だ�
 			messages[step.slack] = f.message()
 		}
 	}
-	if !strings.Contains(messages[1], "80") || !strings.Contains(messages[2], "74.99") {
-		t.Fatalf("通知に使用率の値がありません: %q", messages)
-	}
-	now := time.Now()
-	if diskMessage(true, now, 80, 1) == diskMessage(false, now, 80, 1) {
-		t.Fatal("しきい値以上になったときと下回ったときの文面が同じです")
+	at := `\d{4}-\d{2}-\d{2} \d{2}:\d{2} JST`
+	high := `<!channel> ⚠️ *[portfolio-web] ディスクの使用率が 80% 以上になりました*
+
+prod の VM で、ディスクの使用率が 80.00% になりました（空き容量 2.0 GiB）。
+いっぱいになると、PostgreSQL が書き込めなくなり、サイトの API にも影響が出ます。
+
+余裕のあるうちに、下のメモを AI に渡して、原因の調査と空き容量の確保を進めてください（使用率がさらに上がっても、この通知は繰り返し届きません）。
+
+` + "```" + `
+日時: AT
+対象: portfolio-web（prod の VM / Tailscale 経由の SSH）
+ユニット: portfolio-metrics.service
+結果: ディスクの使用率 80.00% / 空き容量 2.0 GiB
+空き容量の確認: df -h /
+使用量の内訳: sudo du -xh --max-depth=2 / | sort -h | tail -20
+手順書: infra/server/metrics/README.md
+` + "```" + `
+`
+	recovered := `[portfolio-web] ディスクの使用率が 75% 未満に下がりました（74.99% / 空き容量 2.4 GiB）
+AT 時点の値です。対応は不要です。
+`
+	for i, want := range []string{high, recovered} {
+		if got := regexp.MustCompile(at).ReplaceAllString(messages[i+1], "AT"); got != want {
+			t.Fatalf("%d 件目の文面=%q、期待=%q", i+1, got, want)
+		}
 	}
 }
 
