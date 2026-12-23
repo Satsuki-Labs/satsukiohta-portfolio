@@ -33,6 +33,7 @@ type fixture struct {
 	latestJSON manifest
 	archive    []byte
 	unhealthy  map[string]bool
+	nginxDown  string
 	probing    chan struct{}
 }
 
@@ -167,7 +168,16 @@ func (f *fixture) serveAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveNginx は Nginx の確認用ソケットと同じく、current が指すバージョンのページを返す。
+// nginxDown のバージョンが起動した後は、Nginx の停止の代わりに、すべて 502 を返す。
 func (f *fixture) serveNginx(w http.ResponseWriter, r *http.Request) {
+	target, _ := f.running()
+	f.mu.Lock()
+	down := filepath.Base(target) == f.nginxDown
+	f.mu.Unlock()
+	if down {
+		http.Error(w, "down", http.StatusBadGateway)
+		return
+	}
 	switch r.URL.Path {
 	case "/nginx-status":
 		w.WriteHeader(http.StatusNoContent)
@@ -195,6 +205,12 @@ func (f *fixture) failHealth(numbers ...int) {
 	for _, n := range numbers {
 		f.unhealthy[f.name(n)] = true
 	}
+}
+
+func (f *fixture) stopNginxAfterStart(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nginxDown = f.name(n)
 }
 
 func (f *fixture) sha(n int) string  { return fmt.Sprintf("%s%08x", f.prefix, n) }

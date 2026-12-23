@@ -217,6 +217,20 @@ func TestVMの停止中に起動確認が失敗しても前に戻さない(t *te
 	f.checkEvents("started,succeeded,started,succeeded")
 }
 
+func Test起動確認の途中でNginxが止まっても前に戻さない(t *testing.T) {
+	f := setup(t)
+	f.deploy(1)
+	f.publish(2, "")
+	f.stopNginxAfterStart(2)
+	f.runError()
+	f.checkCurrent(2)
+	f.checkEvents("started,succeeded,started")
+	f.stopNginxAfterStart(0)
+	f.runOK()
+	f.checkCurrent(2)
+	f.checkEvents("started,succeeded,started,succeeded")
+}
+
 func Test戻り先も応答しない間は復旧を続け修正版を適用できる(t *testing.T) {
 	for _, method := range []string{"戻り先の復旧", "修正版の公開"} {
 		t.Run(method, func(t *testing.T) {

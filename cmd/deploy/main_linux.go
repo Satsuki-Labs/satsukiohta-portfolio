@@ -108,7 +108,7 @@ func run(ctx context.Context, c config, args []string) error {
 	j := &job{config: c, manual: manual}
 	// 状態ファイルや DB を変えたり API を再起動したりする前に確かめる。
 	if err := j.checkNginx(ctx); err != nil {
-		return err
+		return fmt.Errorf("何も変えずに終了します: %w", err)
 	}
 	j.db, err = pgx.Connect(ctx, c.dsn)
 	if err != nil {

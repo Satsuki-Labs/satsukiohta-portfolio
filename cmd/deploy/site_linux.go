@@ -46,7 +46,7 @@ func (j *job) checkNginx(ctx context.Context) error {
 		err = fmt.Errorf("/nginx-status: HTTP %d", status)
 	}
 	if err != nil {
-		return fmt.Errorf("Nginx の応答を確認できないため、何も変えずに終了します: %w", err)
+		return fmt.Errorf("Nginx の応答を確認できません: %w", err)
 	}
 	return nil
 }

@@ -171,7 +171,7 @@ func (j *job) restartCurrent(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if errors.Is(err, errStopping) {
+	if errors.Is(err, errInterrupted) {
 		return false, err
 	}
 	if err != nil {
@@ -190,7 +190,7 @@ func (j *job) resume(ctx context.Context) (string, error) {
 		if err == nil {
 			return "succeeded", j.finish(ctx, "succeeded")
 		}
-		if errors.Is(err, errStopping) {
+		if errors.Is(err, errInterrupted) {
 			return "", err
 		}
 		log.Printf("%s の起動確認に失敗しました: %v", s.Target, err)
@@ -213,7 +213,7 @@ func (j *job) resume(ctx context.Context) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if errors.Is(err, errStopping) {
+	if errors.Is(err, errInterrupted) {
 		return "", err
 	}
 	if err != nil {
@@ -286,7 +286,7 @@ func (j *job) command(ctx context.Context, body, path string, args ...string) er
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-var errStopping = errors.New("VM の停止中のため、次回の実行で再開します")
+var errInterrupted = errors.New("VM か Nginx が停止しているため、次回以降の実行で再開します")
 
 func (j *job) restart(ctx context.Context) error {
 	err := j.tryRestart(ctx)
@@ -298,7 +298,11 @@ func (j *job) restart(ctx context.Context) error {
 	out, _ := exec.CommandContext(ctx, j.systemctl, "is-system-running").Output()
 	switch strings.TrimSpace(string(out)) {
 	case "", "stopping", "offline", "unknown":
-		return errors.Join(errStopping, err)
+		return errors.Join(errInterrupted, err)
+	}
+	// 実行の最初に確かめた後で Nginx が止まった場合も、リリースの不具合とは区別する。
+	if nginxErr := j.checkNginx(ctx); nginxErr != nil {
+		return errors.Join(errInterrupted, err, nginxErr)
 	}
 	return err
 }
