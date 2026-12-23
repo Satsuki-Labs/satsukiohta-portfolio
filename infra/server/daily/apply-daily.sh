@@ -113,6 +113,10 @@ if [[ "${applied}" != "4" ]]; then
   echo "[NG] マイグレーション 0012〜0015 を確認できません。" >&2
   exit 1
 fi
+if [[ -f "${ENV_FILE}" ]] && ! grep -Eqx 'UPTIMEROBOT_MONITOR_ID=(none|[0-9]+)' "${ENV_FILE}"; then
+  echo "[NG] ${ENV_FILE} の UPTIMEROBOT_MONITOR_ID を確認してください。" >&2
+  exit 1
+fi
 echo "[OK] 配置元と VM の前提を確認しました。"
 
 # 3. OS ユーザーを用意する。
@@ -143,11 +147,8 @@ if [[ ! -e "${ENV_FILE}" ]]; then
 fi
 if grep -qx 'UPTIMEROBOT_MONITOR_ID=none' "${ENV_FILE}"; then
   echo "[OK] UptimeRobot の取り込みは無効です。"
-elif grep -Eq '^UPTIMEROBOT_MONITOR_ID=[0-9]+$' "${ENV_FILE}"; then
-  echo "[OK] UptimeRobot の取り込みは有効です。"
 else
-  echo "[NG] UptimeRobot のモニター ID の設定を確認してください。" >&2
-  exit 1
+  echo "[OK] UptimeRobot の取り込みは有効です。"
 fi
 
 install -m 0644 -o root -g root -- "${SCRIPT_DIR}/${TEMPLATE}" "${SCRIPT_DIR}/${TIMER}" "${UNIT_DIR}/"

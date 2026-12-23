@@ -53,7 +53,13 @@ UPTIMEROBOT_MONITOR_ID=123
 UPTIMEROBOT_START_DATE=2001-01-19
 ```
 
-次の起動から反映されます。取り込みだけを無効にするには、ファイルを `UPTIMEROBOT_MONITOR_ID=none` の 1 行に戻します。
+モニターを作り直して ID を変える前に、復旧を保存していないダウンがないことを確認します。次のクエリが行を返す間は ID を変えません。ID を変えたり、UptimeRobot の障害の記録を削除したりすると、対応する復旧を取得できず、以後の日が `invalid_response` で失敗します。
+
+```bash
+sudo -u postgres psql -X -d portfolio -c "SELECT d.incident_id, d.occurred_at FROM outage_events d LEFT JOIN outage_events r ON r.down_event_id = d.outage_event_id WHERE d.event = 'down' AND r.outage_event_id IS NULL"
+```
+
+設定は次の起動から反映されます。取り込みだけを無効にするには、ファイルを `UPTIMEROBOT_MONITOR_ID=none` の 1 行に戻します。
 
 ## 動作の確認
 
@@ -75,7 +81,7 @@ sudo systemctl start "portfolio-daily@${target}.service"
 sudo journalctl -u "portfolio-daily@${target}.service" -n 50 --no-pager
 ```
 
-開始日以降で、30 日前から前日までを指定できます。前日分は 7:00 以降に実行します。成功済みの日はスキップします。手動実行は Slack 通知もハートビートも送らず、失敗すると終了コード 1 を返します。
+開始日以降で、30 日前から前日までを指定できます。前日分は 7:00 以降に実行します。成功済みの日はスキップします。手動実行は Slack 通知もハートビートも送らず、失敗すると終了コード 1 を返します。失敗したユニットは、毎朝の[日次ヘルスチェック](../updates/README.md)で通知されます。原因を確認した後、`sudo systemctl reset-failed "portfolio-daily@${target}.service"` で失敗の状態を解除します。
 
 ## 取り込めなかったとき
 
@@ -84,7 +90,7 @@ sudo -u postgres psql -X -d portfolio -c "SELECT target_date, event, failure_rea
 sudo journalctl -u 'portfolio-daily@*.service' --since yesterday --no-pager
 ```
 
-- `wrong_monitor` は監視先 URL とモニター ID、`not_measured` は当日の監視状態と開始日を確認します。
+- `wrong_monitor` は監視先 URL とモニター ID、`not_measured` は対象日の監視状態と開始日を確認します。
 - `credential_error` と `unauthorized` はキーの配置と権限を確認します。`rate_limited` は次の試行を待ちます。`timeout`、`network_error`、`http_error`、`invalid_response` は journal で通信エラー、HTTP ステータス、応答形式を確認します。
 - `db_error`、`internal_error` や開始履歴だけが残った場合は、同じ時刻の PostgreSQL とサービスのログを調べます。`expired` の日は、自動取り込みの対象外です。原因を解消してから手動で取り込みます。
 

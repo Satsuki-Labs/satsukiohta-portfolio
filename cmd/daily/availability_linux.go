@@ -79,6 +79,9 @@ func (u *uptimeRobot) collect(ctx context.Context, tx pgx.Tx, id int64, date tim
 			return err
 		}
 	}
+	if err := u.checkOpenOutages(ctx, tx, end); err != nil {
+		return err
+	}
 
 	var seconds, count int
 	err := tx.QueryRow(ctx, `WITH outages AS (
@@ -113,6 +116,26 @@ func (u *uptimeRobot) collect(ctx context.Context, tx pgx.Tx, id int64, date tim
  SELECT $1,$2,avg(response_time_ms),percentile_cont(0.95) WITHIN GROUP (ORDER BY response_time_ms),count(*),288,$3
  FROM response_time_samples WHERE sampled_at >= $4 AND sampled_at < $5`, date, seconds, id, date, end)
 	return dbError(err)
+}
+
+// checkOpenOutages は、復旧を保存していないダウンが、取得した一覧にもあることを確かめる。
+// 一覧から消えたダウンを停止中とみなすと、以後のすべての日を誤って停止 86,400 秒で確定するため。
+func (u *uptimeRobot) checkOpenOutages(ctx context.Context, tx pgx.Tx, end time.Time) error {
+	ids := make([]string, 0, len(u.incidents))
+	for _, e := range u.incidents {
+		ids = append(ids, e.id)
+	}
+	var missing bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM outage_events d
+ WHERE d.event='down' AND d.occurred_at < $1 AND d.incident_id <> ALL($2)
+ AND NOT EXISTS (SELECT FROM outage_events r WHERE r.down_event_id=d.outage_event_id))`, end, ids).Scan(&missing)
+	if err != nil {
+		return dbError(err)
+	}
+	if missing {
+		return invalid("復旧していないダウンがインシデントの一覧にありません")
+	}
+	return nil
 }
 
 func (e incident) save(ctx context.Context, tx pgx.Tx, id int64, end time.Time) error {

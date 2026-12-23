@@ -31,4 +31,3 @@ CREATE TABLE outage_events (
 GRANT SELECT ON outage_events TO portfolio_daily, portfolio_api;
 GRANT INSERT (event, occurred_at, incident_id, down_event_id, daily_job_run_id)
     ON outage_events TO portfolio_daily;
-    
