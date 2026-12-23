@@ -116,6 +116,12 @@ tmp_dir=""
 save_dir=""
 need_restore=0
 restore_action=none
+# 配置を始めてから反映が終わるまでの間だけ置く。残っていれば、前回は反映の前に中断している。
+PENDING_FILE="${STATE_DIR}/postgres-apply-pending"
+was_pending=0
+if [[ -e "${PENDING_FILE}" ]]; then
+  was_pending=1
+fi
 
 restore_file() {
   local dst="$1"
@@ -166,22 +172,32 @@ wait_pg_ready() {
 }
 
 cleanup() {
-  trap '' INT TERM HUP
+  # SSH の切断などで標準エラー出力に書けなくても、復元を最後まで行う。
+  set +e
+  trap '' INT TERM HUP PIPE
   if [[ "${need_restore}" -eq 1 ]]; then
+    local synced=1
     echo "動かす直前の状態に戻します。" >&2
     if ! restore_prev; then
+      synced=0
       echo "Warning: 一部の設定ファイルの復元に失敗しました。" >&2
     fi
     if [[ "${restore_action}" == restart ]]; then
       local restore_restart_rc=0
       systemctl restart "${PG_SERVICE}" || restore_restart_rc=$?
       if [[ "${restore_restart_rc}" -ne 0 ]] || ! wait_pg_ready; then
+        synced=0
         echo "Error: 戻した後の ${PG_SERVICE} に接続できません。PostgreSQL が停止している可能性があります。journalctl -u ${PG_SERVICE} を確認してください。" >&2
       fi
     elif [[ "${restore_action}" == reload ]]; then
       if ! systemctl reload "${PG_SERVICE}"; then
+        synced=0
         echo "Error: 復元した設定のリロードに失敗しました。" >&2
       fi
+    fi
+    # 前回から未反映だった場合、復元したファイルも未反映なので、再起動できたときだけ消す。
+    if [[ "${synced}" -eq 1 ]] && [[ "${was_pending}" -eq 0 || "${restore_action}" == restart ]]; then
+      rm -f -- "${PENDING_FILE}"
     fi
   fi
   if [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]]; then
@@ -249,13 +265,22 @@ fi
 if ! cmp -s "${SRC_PORTFOLIO_CONF}" "${DST_PORTFOLIO_CONF}" || ! cmp -s "${SRC_DROPIN}" "${DST_DROPIN}"; then
   action=restart
 fi
+reason="portfolio.conf または portfolio-oom.conf に変更があるため"
+# ファイルが同じでも、動作中の PostgreSQL に反映されていないおそれがある。
+if [[ "${was_pending}" -eq 1 ]]; then
+  action=restart
+  reason="前回の反映が完了していないため"
+fi
 case "${action}" in
-  restart) echo "portfolio.conf または portfolio-oom.conf に変更があるため、PostgreSQL を再起動します。" ;;
+  restart) echo "${reason}、PostgreSQL を再起動します。" ;;
   reload)  echo "認証設定だけに変更があるため、PostgreSQL をリロードします。" ;;
   none)    echo "設定に変更がないため、PostgreSQL の再起動もリロードもしません。" ;;
 esac
 
 echo "=== PostgreSQL 設定の配置 ==="
+if [[ "${action}" != none ]]; then
+  : > "${PENDING_FILE}"
+fi
 need_restore=1
 if ! deploy_files; then
   echo "Error: 設定ファイルの配置に失敗しました。" >&2
@@ -313,6 +338,7 @@ elif [[ "${action}" == reload ]]; then
 fi
 
 need_restore=0
+rm -f -- "${PENDING_FILE}"
 echo
 
 # 5. 反映結果を確認する（どれが失敗しても最後まで進む）。
