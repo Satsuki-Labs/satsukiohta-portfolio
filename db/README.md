@@ -4,20 +4,37 @@
 
 ## ファイル一覧
 
-- `roles.sql`：基本ロール（`portfolio_owner`・`portfolio_deploy`・`portfolio_api`）と DB `portfolio` を作成し、DB 接続権限を設定する SQL（何度実行しても同じ結果になる）
+- `roles.sql`：下記のロールと DB `portfolio` を作成し、DB 接続権限を設定する SQL（何度実行しても同じ結果になる）
 - `migrate.sh`：`roles.sql` の適用と、未適用のマイグレーションを 1 つずつ単一トランザクションで適用するスクリプト
 - `migrations/0001_create_schema_migrations.sql`：適用履歴テーブル `schema_migrations` の作成
 - `migrations/0002_create_deploys.sql`：デプロイ履歴テーブル `deploys`（カラムと主キー）の作成
 - `migrations/0003_add_deploys_constraints.sql`：`deploys` の制約（CHECK・外部キー・UNIQUE）の追加
 - `migrations/0004_grant_deploys.sql`：`deploys` に対する `portfolio_deploy`・`portfolio_api` への最小権限の付与
 - `migrations/0005_grant_schema_migrations.sql`：適用済みの番号を確認するため、`portfolio_deploy` に `schema_migrations` の SELECT だけを付与
+- `migrations/0006_create_resource_usage_samples.sql`：分ごとの使用率とロードアベレージを保存する `resource_usage_samples` の作成と権限の付与
+- `migrations/0007_create_visitor_counts.sql`：日ごとの表示数と訪問者数を保存する `visitor_counts` の作成と権限の付与
 - `tests/test-deploys.sh`：`deploys` の制約と権限（16 項目）を 1 トランザクション内で検証し `ROLLBACK` するテストスクリプト（本番では実行しない）
+- `tests/test-visitors-usage.sh`：使用率と訪問者数の制約と権限を検証するテスト（15 項目、本番では実行しない）
+
+## ロール
+
+| ロール | 用途 |
+|---|---|
+| `portfolio_owner` | DB とテーブルの所有者（ログイン不可） |
+| `portfolio_deploy` | デプロイ履歴の参照・追加とマイグレーションの適用履歴の参照 |
+| `portfolio_api` | デプロイ履歴・使用率の参照と訪問者数の参照・追加 |
+| `portfolio_metrics` | 使用率とロードアベレージの追加。計測時刻は DB が設定 |
+| `portfolio_daily` | 日次集計のための使用率の参照と保存期間を過ぎた行の削除 |
+| `portfolio_health` | root で動く日次ヘルスチェックからの訪問者数の参照 |
+
+DB `portfolio` では `PUBLIC` の権限をすべて外し、処理用ロールには `CONNECT` だけを付与します。処理用ロールは通常のテーブルも一時テーブルも作成できません。
 
 ## マイグレーションのルール
 
 - **番号とファイル名**：`0001` から抜けなく続く 4 桁の番号を使い、`4桁の番号_英語の小文字と数字とアンダースコア.sql` の形にします（例：`0001_create_schema_migrations.sql`）。
 - **適用済みファイルは書き換えない**：一度適用した SQL ファイルは後から変更しません。修正や追加が必要なときは、新しい番号のファイルを追加します。
 - **トランザクションとロールの切り替えを SQL に書かない**：各 SQL ファイルには `BEGIN`・`COMMIT`・`SET ROLE` を書きません。`migrate.sh` が 1 ファイルごとに `--single-transaction` と `SET ROLE portfolio_owner` で実行し、同じトランザクション内で `schema_migrations` に記録します。途中で失敗した番号は何も残りません。
+- **ロック待ちは 5 秒まで**：マイグレーションがロックを待つ間、同じテーブルを使う API も待たされます。5 秒以内にロックを取得できない場合、その番号をロールバックして停止します。再実行するとその番号から再開します。
 - **後方互換な変更を先に適用する**：テーブルやカラムの追加など、前のバージョンのプログラムでもそのまま動く変更だけを先に適用します。カラムやテーブルの削除・名前変更は、それを参照しないバージョンのプログラムが本番で安定して動いていることを確認してから、別の番号で適用します。
 
 ## `migrate.sh` の使い方
@@ -71,16 +88,15 @@ sudo ~/db/migrate.sh --step
 - バージョン（40 桁の小文字 16 進 SHA）は開始の行だけが持ちます。`new_version` は必須で、`previous_version` は、初回デプロイのときと、前のバージョンが `manual-` で始まる（以前の `apply-api.sh` で配置した）ときに NULL になります。
 - `deploy_id` と `occurred_at` は DB が設定します。`portfolio_deploy` は行の参照と追加だけ、`portfolio_api` は参照だけができます。
 
-データベース `portfolio` からは `PUBLIC` の権限（`CONNECT`・`TEMPORARY` を含む）をすべて外しており、`portfolio_deploy` と `portfolio_api` には `CONNECT` のみを与えています。そのため、どちらのロールも通常のテーブル・一時テーブルを作成できません。
-
 ## テストの実行方法
 
 **注意：テストは手元の検証用 VM や CI で実行してください。本番 VM では実行しないでください。**
 
-`migrate.sh` でロールとテーブルを作成したあと、検証用 VM で `sudo` を付けて実行します。1 つのトランザクション内で 16 項目を検証し、最後に `ROLLBACK` するため行は残りません。
+`migrate.sh` でロールとテーブルを作成したあと、検証用 VM で `sudo` を付けて実行します。各スクリプトはそれぞれ 1 つのトランザクション内で検証し、最後に `ROLLBACK` するため行は残りません。
 
 ```bash
-sudo ~/db/tests/test-deploys.sh
+sudo bash ~/db/tests/test-deploys.sh
+sudo bash ~/db/tests/test-visitors-usage.sh
 ```
 
-すべての項目が `[OK]` で `OK: 16 / NG: 0` となることを確認します。
+すべての項目が `[OK]` で、順に `OK: 16 / NG: 0`、`OK: 15 / NG: 0` となることを確認します。

@@ -24,6 +24,24 @@ BEGIN
     CREATE ROLE portfolio_api
       LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
   END IF;
+
+  -- 使用率の取得用ロール
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_metrics') THEN
+    CREATE ROLE portfolio_metrics
+      LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+
+  -- 日次ジョブ用ロール
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_daily') THEN
+    CREATE ROLE portfolio_daily
+      LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+
+  -- 日次ヘルスチェック用ロール
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_health') THEN
+    CREATE ROLE portfolio_health
+      LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
 END
 $$;
 
@@ -31,4 +49,5 @@ SELECT 'CREATE DATABASE portfolio OWNER portfolio_owner'
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'portfolio') \gexec
 
 REVOKE ALL ON DATABASE portfolio FROM PUBLIC;
-GRANT CONNECT ON DATABASE portfolio TO portfolio_deploy, portfolio_api;
+GRANT CONNECT ON DATABASE portfolio TO portfolio_deploy, portfolio_api,
+  portfolio_metrics, portfolio_daily, portfolio_health;
