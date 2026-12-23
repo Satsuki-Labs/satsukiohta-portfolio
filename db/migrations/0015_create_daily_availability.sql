@@ -1,6 +1,6 @@
 -- 外部からの死活監視の確定値。1 行は JST の 1 日。
 -- 応答時間の生データが 1 件もない日は、件数を 0、平均と p95 を NULL にする。
--- 計測の間隔は数分ずれることがあるため、件数があるはずの件数を超えることは拒否しない。
+-- 計測の間隔は数分ずれることがあるため、sample_count が expected_sample_count を超えても拒否しない。
 CREATE TABLE daily_availability (
   target_date date PRIMARY KEY,
   downtime_seconds integer NOT NULL,

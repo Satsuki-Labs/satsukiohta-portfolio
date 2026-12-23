@@ -175,7 +175,7 @@ func TestDaily(t *testing.T) {
 		f.check("SELECT array_agg(downtime_seconds ORDER BY target_date)=ARRAY[3600,5400,7200] FROM daily_availability")
 		f.check("SELECT count(*)=4 FROM outage_events")
 	})
-	t.Run("復旧を保存していないダウンがインシデントの一覧から消えたら、停止中とみなさずに失敗する", func(t *testing.T) {
+	t.Run("復旧の行がないダウンがインシデントの一覧から消えたら、停止中とみなさずに失敗する", func(t *testing.T) {
 		f := setup(t)
 		f.events(incidentJSON("a", "2001-01-19T23:50", ""))
 		f.run("auto", 0)

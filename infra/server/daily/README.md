@@ -6,10 +6,10 @@
 
 1. 実行中のリリースの `VERSION` を読み、DB のアドバイザリーロックで自動実行と手動実行の重複を防ぎます。対象日の判定には起動時の DB 時刻を使います。
 2. 監視先が `https://satsukiohta.dev/api/health` と一致することを確認します。直近 24 時間の応答時間のうち、開始日以降かつ 23 時間 55 分前より新しい計測値だけを追加します。古い値は間引かれているため、後日の再取り込みでは補えません。
-3. 7:00 以降は、開始日以降の直近 7 日間（前日まで）から成功済みの日を除き、古い順に処理します。ダウンと復旧を別々に記録し、その日の 0:00 から翌日 0:00 までに重なる停止時間を集計します。重複は 1 回だけ数え、未復旧ならその日の終わりまでを含めます。
+3. 7:00 以降は、開始日以降の直近 7 日間（前日まで）から成功済みの日を除き、古い順に処理します。ダウンと復旧を別々に記録し、その日の 0:00 から翌日 0:00 までに重なる停止時間を集計します。複数の障害の期間が重なる部分は 1 回だけ数え、未復旧ならその日の終わりまでを含めます。
 4. 停止秒数、応答時間の平均と p95、実際の件数と想定件数（5 分間隔で 288 件）を、成功履歴と同じトランザクションで保存します。計測値がない場合は平均と p95 を NULL にします。停止も計測値もない日は API で計測の有無を確認し、未計測なら確定しません。失敗した日は理由を記録して、ほかの日に進みます。
-5. 30 日を過ぎた応答時間のうち、確定値がある日だけを削除します。10:00 以降は失敗した日と自動取り込みの期限を過ぎた未処理日をまとめて Slack に通知します。応答時間を取得できず、当日の値が 1 件も保存されていない場合も通知します（開始日当日は対象日がないため）。期限切れの通知に成功した日は `expired` を記録し、次回の通知から除外します。
-6. 通知が不要か、通知に成功した場合に Healthchecks.io にハートビートを送ります。個別の失敗を記録できた場合も正常終了します。DB 接続、ロック、設定、履歴の保存、生データの削除、通知のいずれかに失敗するとハートビートを送らず異常終了します。
+5. 30 日を過ぎた応答時間のうち、確定値がある日の分だけを削除します。10:00 以降は失敗した日と自動取り込みの期限を過ぎた未処理日をまとめて Slack に通知します。応答時間を取得できず、当日の値が 1 件も保存されていない場合も通知します。開始日当日のように対象日がない日でも、取得の失敗を検知するためです。期限切れの通知に成功した日は `expired` を記録し、次回の通知から除外します。
+6. 通知が不要か、通知に成功した場合に Healthchecks.io にハートビートを送ります。取り込みに失敗した日があっても、失敗の履歴を記録できれば正常終了します。DB 接続、ロック、設定、履歴の保存、生データの削除、通知のいずれかに失敗するとハートビートを送らず異常終了します。
 
 ## 準備
 
@@ -24,7 +24,7 @@ sudo bash ~/server/notify/put-credential.sh uptimerobot-api-key
 sudo bash ~/server/notify/put-credential.sh --list
 ```
 
-4 件とも `root:root 0600` で配置されていることを確認します。
+`slack-relay-url`、`slack-relay-key`、`hc-ping-daily`、`uptimerobot-api-key` の 4 件が `root:root 0600` で配置されていることを確認します。
 
 ## 適用
 
@@ -36,7 +36,7 @@ sudo bash ~/server/daily/apply-daily.sh
 
 既存のタイマーを停止し、日付指定を含めた全インスタンスの終了を待ちます。前提を確認してからユーザーとユニットを用意し、`auto` が 1 回正常終了したらタイマーを有効にします。適用中は手動実行を開始しないでください。
 
-初回に `/etc/portfolio/daily.env` がなければ、`UPTIMEROBOT_MONITOR_ID=none` だけを書いたファイルを `root:root 0644` で作成します。この状態では API に接続せず、取り込み履歴や計測値を追加せずにハートビートを送ります。既存の設定は維持します。タイマー配置後に設定が消えた場合は適用前に停止するので、設定を復元してください。
+初回に `/etc/portfolio/daily.env` がなければ、`UPTIMEROBOT_MONITOR_ID=none` だけを書いたファイルを `root:root 0644` で作成します。この状態では API に接続せず、取り込み履歴や計測値を追加せずにハートビートを送ります。既存の設定は維持します。タイマーの配置後に `daily.env` がなくなっている場合、`apply-daily.sh` は何も変更せずエラーで終了します。設定を復元してから再実行してください。
 
 ## モニターの設定
 
@@ -56,9 +56,9 @@ UPTIMEROBOT_START_DATE=2001-01-19
 モニターを作り直して ID を変えるときは、変える前に次の 2 つを確認し、`UPTIMEROBOT_START_DATE` も ID を変えた日の翌日にします。ID を変えた日の確定値は作られません。
 
 - 前日までの取り込みがすべて成功していること（[取り込めなかったとき](#取り込めなかったとき)の 1 つ目のクエリ）。取り込んでいない日のダウンは、新しいモニターからは取得できません。
-- 復旧を保存していないダウンがないこと（次のクエリが行を返さないこと）
+- 復旧の行がないダウンが `outage_events` に残っていないこと（下のクエリが行を返さないこと）
 
-ID を変えたり、UptimeRobot の障害の記録を削除したりすると、対応する復旧を取得できず、以後の日が `invalid_response` で失敗します。
+復旧の行がないダウンが残ったまま、ID を変えたり、その障害の記録を UptimeRobot から削除したりすると、対応する復旧を取得できず、以後の日が `invalid_response` で失敗します。
 
 ```bash
 sudo -u postgres psql -X -d portfolio -c "SELECT d.incident_id, d.occurred_at FROM outage_events d LEFT JOIN outage_events r ON r.down_event_id = d.outage_event_id WHERE d.event = 'down' AND r.outage_event_id IS NULL"
@@ -97,8 +97,8 @@ sudo journalctl -u 'portfolio-daily@*.service' --since yesterday --no-pager
 
 - `wrong_monitor` は監視先 URL とモニター ID、`not_measured` は対象日の監視状態と開始日を確認します。
 - `credential_error` と `unauthorized` はキーの配置と権限を確認します。`rate_limited` は次の試行を待ちます。`timeout`、`network_error`、`http_error`、`invalid_response` は journal で通信エラー、HTTP ステータス、応答形式を確認します。
-- `db_error`、`internal_error` や開始履歴だけが残った場合は、同じ時刻の PostgreSQL とサービスのログを調べます。`expired` の日は、自動取り込みの対象外です。原因を解消してから手動で取り込みます。
-- 復旧を保存していないダウンが UptimeRobot の記録から消えた場合は、`invalid_response` が続きます。復旧した時刻を確認し、DB のオーナー権限で `outage_events` に `recovered` の行を 1 件追加してから取り込みます。
+- `db_error` か `internal_error` の場合と、開始の履歴だけが残っている場合は、同じ時刻の PostgreSQL とサービスのログを調べます。`expired` の日は、自動取り込みの対象外です。原因を解消してから手動で取り込みます。
+- 復旧の行がないダウンが UptimeRobot の記録から消えた場合は、`invalid_response` が続きます。復旧した時刻を確認し、DB のオーナー権限で `outage_events` に `recovered` の行を 1 件追加してから取り込みます。
 
 ## 止め方
 
@@ -115,4 +115,11 @@ systemctl list-units --state=activating,active,deactivating,reloading 'portfolio
 
 先に定期実行を止めます。以前のユニットに戻す場合は、対応する実行ファイルがあることを確認して、以前の `apply-daily.sh` で再適用します。日次ジョブを含まないバージョンに戻す間は停止したままにします。
 
-DB も導入前に戻す場合は、先に main で変更を revert します。取り込み開始前で、3 テーブルと `uptimerobot` の履歴がすべて空であることを確認した場合に限り、オーナー権限で 1 トランザクション内で `daily_availability`、`response_time_samples`、`outage_events` の順に削除し、`daily_job_runs_task_check` を [0008](../../../db/migrations/0008_create_daily_job_runs.sql) の定義に戻して `schema_migrations` の 12〜15 を削除します。行があれば削除を中止し、データの扱いを管理者に確認します。
+取り込みを始める前であれば、DB も導入前に戻せます。
+
+1. main で変更を revert します。
+2. 3 テーブルと `uptimerobot` の履歴がすべて空であることを確認します。行がある場合は、ここで中止します。
+3. オーナー権限の 1 つのトランザクションで、次を実行します。
+   - `daily_availability`、`response_time_samples`、`outage_events` の順に削除する
+   - `daily_job_runs_task_check` を [0008](../../../db/migrations/0008_create_daily_job_runs.sql) の定義に戻す
+   - `schema_migrations` の 12〜15 の行を削除する

@@ -136,7 +136,7 @@ else
 fi
 echo "[OK] ${DAILY_USER} を用意しました。"
 
-# 4. 初回だけ無効設定を作成する。既存の設定はシェルで実行しない。
+# 4. 初回だけ、取り込みを無効にした設定ファイルを作成する。既存の設定ファイルは source しない。
 if [[ ! -e "${ENV_FILE}" ]]; then
   if [[ ! -d /etc/portfolio ]]; then
     install -d -m 0755 -o root -g root /etc/portfolio

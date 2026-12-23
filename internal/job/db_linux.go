@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Connect は接続できるか期限を過ぎるまでリトライする。
+// Connect は、接続に成功するか期限を過ぎるまでリトライする。
 func Connect(ctx context.Context, dsn string, retry time.Duration) (*pgx.Conn, error) {
 	for {
 		db, err := pgx.Connect(ctx, dsn)

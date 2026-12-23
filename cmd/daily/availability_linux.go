@@ -63,7 +63,7 @@ func (u *uptimeRobot) collect(ctx context.Context, tx pgx.Tx, id int64, date tim
 	if u.sampleErr != nil {
 		return u.sampleErr
 	}
-	// 一覧の取得は最初の未処理日まで待つ。エラーも含めて次の日に再利用する。
+	// インシデントの一覧は、最初の未処理日を処理するときに 1 回だけ取得する。取得に失敗した場合は、そのエラーを残りの対象日にも使う。
 	if u.incidents == nil && u.incidentErr == nil {
 		u.incidents, u.incidentErr = u.loadIncidents(ctx)
 	}
@@ -118,7 +118,7 @@ func (u *uptimeRobot) collect(ctx context.Context, tx pgx.Tx, id int64, date tim
 	return dbError(err)
 }
 
-// checkOpenOutages は、復旧を保存していないダウンが、取得した一覧にもあることを確かめる。
+// checkOpenOutages は、復旧の行がないダウンが、取得した一覧にもあることを確かめる。
 // 一覧から消えたダウンを停止中とみなすと、以後のすべての日を誤って停止 86,400 秒で確定するため。
 func (u *uptimeRobot) checkOpenOutages(ctx context.Context, tx pgx.Tx, end time.Time) error {
 	ids := make([]string, 0, len(u.incidents))
@@ -133,7 +133,7 @@ func (u *uptimeRobot) checkOpenOutages(ctx context.Context, tx pgx.Tx, end time.
 		return dbError(err)
 	}
 	if missing {
-		return invalid("復旧していないダウンがインシデントの一覧にありません")
+		return invalid("復旧の行がないダウンがインシデントの一覧にありません")
 	}
 	return nil
 }

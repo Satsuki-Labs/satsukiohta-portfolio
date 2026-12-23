@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Script は期限を過ぎたら子プロセスをグループごと停止する。
+// Script はスクリプトを子プロセスとして実行し、期限を過ぎたらプロセスグループごと停止する。
 func Script(ctx context.Context, killGrace time.Duration, body, path string, args ...string) error {
 	cmd := exec.Command(path, args...)
 	cmd.Stdin = strings.NewReader(body)
