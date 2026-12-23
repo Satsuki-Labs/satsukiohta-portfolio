@@ -91,8 +91,9 @@ secret_key="$(grep '^AGE-SECRET-KEY-' "${work}/key.txt")"
 for cluster in "${SRC_CLUSTER}" "${DST_CLUSTER}"; do
   pg_createcluster --locale C.UTF-8 --start-conf manual 16 "${cluster}" >/dev/null
   created_clusters+=("${cluster}")
+  # conf.d/ にファイルを足すと、pg_dropcluster で削除されずに残る。
   printf '%s\n' "listen_addresses = ''" "shared_buffers = 16MB" "max_connections = 10" \
-    > "/etc/postgresql/16/${cluster}/conf.d/test.conf"
+    >> "/etc/postgresql/16/${cluster}/postgresql.conf"
   # 本番と同じ認証設定で、portfolio_backup の接続も確認する。
   for name in pg_hba.conf pg_ident.conf; do
     install -m 0640 -o postgres -g postgres "${SERVER_DIR}/postgres/${name}" "/etc/postgresql/16/${cluster}/${name}"
