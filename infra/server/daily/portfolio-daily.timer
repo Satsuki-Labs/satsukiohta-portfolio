@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Portfolio daily imports
+
+[Timer]
+OnCalendar=*-*-* 07..10:00:00 Asia/Tokyo
+Persistent=true
+Unit=portfolio-daily@auto.service
+
+[Install]
+WantedBy=timers.target

@@ -22,12 +22,14 @@ ALLOWED_NAMES=(
   "hc-ping-cert-check"
   "hc-ping-deploy"
   "hc-ping-metrics"
+  "hc-ping-daily"
+  "uptimerobot-api-key"
   "hc-ping-backup"
   "backup-write-url"
 )
 
 if [[ $# -ne 1 ]]; then
-  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-backup、backup-write-url のいずれか）。" >&2
+  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url のいずれか）。" >&2
   exit 2
 fi
 
@@ -61,7 +63,7 @@ for name in "${ALLOWED_NAMES[@]}"; do
 done
 
 if (( ! valid_name )); then
-  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-backup、backup-write-url のみ）。" >&2
+  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url のみ）。" >&2
   exit 2
 fi
 
@@ -112,10 +114,16 @@ case "${cred_name}" in
       exit 1
     fi
     ;;
-  hc-ping-health|hc-ping-cert-check|hc-ping-deploy|hc-ping-metrics|hc-ping-backup)
+  hc-ping-health|hc-ping-cert-check|hc-ping-deploy|hc-ping-metrics|hc-ping-daily|hc-ping-backup)
     # 入力は画面に表示されないため、2 回貼り付けても気づけるように、UUID 1 つだけの形式を確認する。
     if [[ ! "${trimmed}" =~ ^https://hc-ping\.com/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
       printf 'put-credential: %s は https://hc-ping.com/ の後ろに UUID が 1 つだけ続く URL である必要があります（2 回貼り付けていないかも確認してください）。何も変更せず終了します。\n' "${cred_name}" >&2
+      exit 1
+    fi
+    ;;
+  uptimerobot-api-key)
+    if [[ ! "${trimmed}" =~ ^[A-Za-z0-9-]{20,}$ ]]; then
+      echo "put-credential: uptimerobot-api-key は 20 文字以上の英数字とハイフンだけで指定してください。何も変更せず終了します。" >&2
       exit 1
     fi
     ;;

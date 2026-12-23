@@ -5,16 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/Satsuki-Labs/satsukiohta-portfolio/internal/job"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (c config) insert(ctx context.Context, cpu, memory, disk, load float64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.dbTimeout)
 	defer cancel()
-	db, err := c.connect(ctx)
+	db, err := job.Connect(ctx, c.dsn, c.retry)
 	if err != nil {
 		return fmt.Errorf("DB 接続: %w", err)
 	}
@@ -31,18 +30,4 @@ func (c config) insert(ctx context.Context, cpu, memory, disk, load float64) err
 		return fmt.Errorf("使用率の追加: %w", err)
 	}
 	return nil
-}
-
-func (c config) connect(ctx context.Context) (*pgx.Conn, error) {
-	for {
-		db, err := pgx.Connect(ctx, c.dsn)
-		if err == nil {
-			return db, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, err
-		case <-time.After(c.retry):
-		}
-	}
 }
