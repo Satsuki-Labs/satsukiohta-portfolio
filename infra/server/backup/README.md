@@ -45,7 +45,7 @@ VM を再構築した場合は、先に [DB を戻します](#リストア)。`a
    sudo install -d -m 0755 -o root -g root /etc/portfolio /etc/portfolio/expires.d
    ```
 
-3. Healthchecks.io に名前 `portfolio-web backup` のチェックを作成します（Schedule は Cron 式の `30 10 * * *`、Timezone は `Asia/Tokyo`、Grace は 1 時間）。VM で次を実行し、Ping URL を貼り付けます。
+3. Healthchecks.io に名前 `portfolio-web backup` のチェックを作成します（Schedule は Cron 式の `30 10 * * *`、Timezone は `Asia/Tokyo`、Grace は 1 時間）。Ping URL を Bitwarden に保存し、VM で次を実行して貼り付けます。
 
    ```bash
    sudo bash ~/server/notify/put-credential.sh hc-ping-backup
@@ -101,8 +101,9 @@ sudo journalctl -u portfolio-backup.service -n 50 --no-pager
 | ログ | 確認すること |
 |---|---|
 | `[NG] 書き出し`（公開鍵） | `/etc/portfolio/backup-recipient.txt` が `age1` で始まる 1 行だけか |
-| `[NG] 書き出し`（マイグレーションの記録） | DB が空になっていないか。`sudo bash ~/db/migrate.sh --status` で確認する |
+| `[NG] 書き出し`（マイグレーションの記録） | PostgreSQL が稼働しているか、`apply-postgres.sh` と `migrate.sh` を適用したか、DB が空になっていないか。`sudo bash ~/db/migrate.sh --status` で確認する |
 | `[NG] 書き出し`（pg_dump exit） | 直前の `pg_dump` のエラー。60 秒以内にロックを取得できない場合も失敗する |
+| `[NG] 送信: シークレット` | `sudo bash ~/server/notify/put-credential.sh --list` で配置を確認し、[URL を配置し直す](#url-の作成と作り直し) |
 | `[NG] 送信: HTTP 401`、`403`、`404` | URL の期限が切れていないか、削除されていないか。直らなければ [URL を作り直す](#url-の作成と作り直し) |
 | `[NG] 送信: HTTP` のほかの番号 | Oracle の障害、[容量の上限](#容量を埋められたとき)、リクエスト数の無料枠 |
 | `[NG] 送信: curl の終了コード` | VM からの IPv6 の通信。`28` はタイムアウト |
@@ -146,14 +147,39 @@ URL の期限は 1 年です。残り 60 日になると、毎朝 7:25 の[有�
 3. 保持ルールを削除し、不要なファイルを消してから、保持ルールを 30 日で設定し直します。
 4. [新しい URL を作って配置](#url-の作成と作り直し)し、手動で 1 回実行して成功を確認します。
 
+## PC の準備
+
+鍵の作成、公開鍵の配置、リストアは、手元の PC の Git Bash で行います。初めて行うときは、PowerShell で age をインストールします。
+
+```powershell
+winget install --id FiloSottile.age --exact
+```
+
+Git Bash を開き直し、2 つともバージョンが表示されることを確認します。
+
+```bash
+age --version
+age-keygen --version
+```
+
+VM への接続には Windows の OpenSSH（`ssh.exe`）を使います。Git Bash の `ssh` は Windows の `ssh-agent` に登録した鍵を使えず、SSH 鍵のパスフレーズと age の秘密鍵の入力待ちが重なるためです。
+
 ## 鍵の作成と取り替え
 
 秘密鍵は Bitwarden にだけ保存します。なくすと、それまでのバックアップは復元できません。
 
-1. 新しく作るときだけ、手元の PC の Git Bash で秘密鍵を作成します。`AGE-SECRET-KEY-1` で始まる行がクリップボードに入るので、Bitwarden に保存します。画面とファイルには出力しません。Windows のクリップボードの履歴が有効なら、保存した後に履歴（Windows キー + V）からも削除します。取り替えのときは、古い鍵を別の名前で残します。
+先に [PC の準備](#pc-の準備)を済ませます。
+
+1. 新しく作るときだけ、秘密鍵を作成します。`[OK]` と表示されたら、`AGE-SECRET-KEY-1` で始まる行がクリップボードに入っているので、Bitwarden に保存します。画面とファイルには出力しません。Windows のクリップボードの履歴が有効なら、保存した後に履歴（Windows キー + V）からも削除します。取り替えのときは、古い鍵を別の名前で残します。
 
    ```bash
-   age-keygen 2>/dev/null | sed -n '/^AGE-SECRET-KEY-1/p' | tr -d '\n' | clip.exe
+   key="$(age-keygen 2>/dev/null | sed -n '/^AGE-SECRET-KEY-1/p')"
+   if [[ -n "$key" ]]; then
+     printf '%s' "$key" | clip.exe && echo '[OK] クリップボードにコピーしました'
+   else
+     echo '[NG] 秘密鍵を作成できませんでした'
+   fi
+   unset key
    ```
 
 2. Bitwarden に保存した秘密鍵から公開鍵を作り、VM に配置します。保存した値と公開鍵が対になっていることを保証するため、作成時に表示された公開鍵は使いません。再構築のときもこの手順から始めます。
@@ -162,21 +188,21 @@ URL の期限は 1 年です。残り 60 日になると、毎朝 7:25 の[有�
    read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    read -rs -p '秘密鍵（画面には表示されません）: ' key; echo
    public_key="$(printf '%s\n' "$key" | age-keygen -y)" &&
-     printf '%s\n' "$public_key" | ssh "$vm" 'sudo tee /etc/portfolio/backup-recipient.txt > /dev/null && sudo chmod 0644 /etc/portfolio/backup-recipient.txt'
+     printf '%s\n' "$public_key" | /c/Windows/System32/OpenSSH/ssh.exe "$vm" 'sudo tee /etc/portfolio/backup-recipient.txt > /dev/null && sudo chmod 0644 /etc/portfolio/backup-recipient.txt'
    unset key
    ```
 
-3. バックアップを手動で 1 回実行し、その日のうちに、[リストアできることを確認](#リストアできることの確認)します。対になっていない公開鍵でも暗号化と送信は成功するので、失敗の通知では気づけません。
+3. 初めて配置したときは、[適用](#適用)の続きに戻ります。取り替えのときは、バックアップを[手動で 1 回実行](#手動で-1-回実行する)し、その日のうちに[リストアできることを確認](#リストアできることの確認)します。対になっていない公開鍵でも暗号化と送信は成功するので、失敗の通知では気づけません。
 
-古い鍵は、手順 3 が終わり、古い鍵で暗号化したファイルがすべて削除されるまで消しません。通常は 30 日です。ライフサイクルポリシーを無効にしていた間は延びます。
+古い鍵は、リストアの確認が終わり、古い鍵で暗号化したファイルがすべて削除されるまで消しません。通常は 30 日です。ライフサイクルポリシーを無効にしていた間は延びます。
 
 ## リストア
 
-復号は手元の PC（ローカルの VM を含む）で行い、復号した中身を SSH で渡します。秘密鍵を本番 VM に置きません。PC では、age をインストールした Git Bash を使います。PowerShell のパイプはバイナリを壊すことがあるため使いません。
+復号は手元の PC（ローカルの VM を含む）で行い、復号した中身を SSH で渡します。秘密鍵を本番 VM に置きません。PC では、[準備](#pc-の準備)を済ませた Git Bash を使います。PowerShell のパイプはバイナリを壊すことがあるため使いません。
 
 1. VM が止まっているか、すぐに戻せないときは、最初に Oracle のコンソールでバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。Healthchecks.io のチェックも一時停止します。
 2. Oracle のコンソールで使うファイルを選び、PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
-3. VM で、DB を使うサービスとタイマーを停止します。
+3. DB だけを戻すときは、VM で、DB を使うサービスとタイマーを停止します。再構築した VM にはまだないので、手順 4 に進みます。
 
    ```bash
    sudo systemctl stop portfolio-deploy.timer portfolio-backup.timer portfolio-health.timer portfolio-api.service
@@ -199,7 +225,7 @@ URL の期限は 1 年です。残り 60 日になると、毎朝 7:25 の[有�
    set -o pipefail
    read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    read -r -p 'ダウンロードしたファイルのパス: ' file
-   bash infra/server/backup/decrypt-backup.sh "$file" | ssh "$vm" 'sudo bash ~/server/backup/restore-db.sh' && echo '[OK] リストアが完了しました'
+   bash infra/server/backup/decrypt-backup.sh "$file" | /c/Windows/System32/OpenSSH/ssh.exe "$vm" 'sudo bash ~/server/backup/restore-db.sh' && echo '[OK] リストアが完了しました'
    ```
 
 6. 表示された件数とマイグレーションの番号を確認し、VM で権限を確認してから、未適用のマイグレーションを適用します。
@@ -209,8 +235,8 @@ URL の期限は 1 年です。残り 60 日になると、毎朝 7:25 の[有�
    sudo bash ~/db/migrate.sh
    ```
 
-7. [デプロイの README の「DB だけを復元した場合」](../deploy/README.md#db-だけを復元した場合)に従って、デプロイの記録を合わせます。
-8. サービスとタイマーを再開します。再構築のときは、ここで[バックアップのジョブを適用](#適用)します。
+7. DB だけを戻したときは、[デプロイの README の「DB だけを復元した場合」](../deploy/README.md#db-だけを復元した場合)に従って、デプロイの記録を合わせます。
+8. サービスとタイマーを再開します。再構築のときは、代わりに、API などのサービスを各 README の手順で適用し、最後に[バックアップのジョブを適用](#適用)します。
 
    ```bash
    sudo systemctl start portfolio-api.service portfolio-health.timer portfolio-deploy.timer portfolio-backup.timer
@@ -240,10 +266,12 @@ sudo -u postgres psql -X -d postgres -c 'DROP DATABASE portfolio_old'
 
    ```bash
    set -o pipefail
-   bash ~/server/backup/decrypt-backup.sh ~/portfolio-*.dump.age | sudo bash ~/server/backup/restore-db.sh && echo '[OK] リストアが完了しました'
+   read -r -p 'ダウンロードしたファイルのパス: ' file
+   sudo -v
+   bash ~/server/backup/decrypt-backup.sh "$file" | sudo bash ~/server/backup/restore-db.sh && echo '[OK] リストアが完了しました'
    ```
 
-3. 件数を比べます。直前と直後で変わらないテーブルは同じ件数、増えたテーブルは直前以上、直後以下であることを確認します。表示された所要時間も記録します。
+3. 件数を比べます。直前と直後で変わらないテーブルは同じ件数、増えたテーブルは直前以上、直後以下であることを確認します。表示された所要時間も記録します。終わったら、ローカルの VM の DB とダウンロードしたファイルを削除します。
 
 ## テストの実行方法
 
