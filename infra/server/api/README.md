@@ -38,7 +38,7 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 
 ## `/api/visit` の応答
 
-本文のない POST を受け付けます。応答には `Cache-Control: no-store` を付け、エラーの本文は JSON で返します。
+本文のない POST を受け付けます。応答には `Cache-Control: no-store` を付け、下の表のエラーの本文は JSON で返します。
 
 | ステータス | 応答元 | 本文 | 意味 |
 |---|---|---|---|

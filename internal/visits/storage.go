@@ -16,7 +16,8 @@ type stateFile struct {
 	Hashes *[]byte `json:"hashes,omitempty"`
 }
 
-func readState(path, date string, today bool) (day, error) {
+// readState は、鍵とハッシュを除いた後のファイルなら、key が nil の day を返す。
+func readState(path, date string) (day, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return day{}, err
@@ -33,7 +34,7 @@ func readState(path, date string, today bool) (day, error) {
 		return day{}, errors.New("日付または開始時刻がファイル名と一致しない")
 	}
 	d := day{counts: f.counts}
-	if !today && f.Key == nil && f.Hashes == nil {
+	if f.Key == nil && f.Hashes == nil {
 		return d, nil
 	}
 	if len(f.Key) != keySize {
@@ -69,23 +70,31 @@ func (s *storage) restore(c *Counter) {
 	}
 	for _, entry := range entries {
 		date, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || entry.IsDir() || date > today {
+		if !ok || entry.IsDir() {
 			continue
 		}
 		if _, err := time.Parse(time.DateOnly, date); err != nil {
 			continue
 		}
 		path := filepath.Join(c.cfg.Dir, entry.Name())
-		d, err := readState(path, date, date == today)
+		d, err := readState(path, date)
 		if err != nil {
 			c.cfg.Logger.Error("訪問者数のファイルを読み込めないため削除する", "date", date, "error", err)
 			s.remove(path)
 			continue
 		}
-		if date == today {
-			c.today = d
-		} else {
+		switch {
+		case d.key == nil:
+			// 置き換えは済んでいる。書き直しに失敗して、残っている集計値を消さないようにする。
+			s.pending = append(s.pending, pendingDay{counts: d.counts})
+		case date < today:
 			c.closedDays = append(c.closedDays, d.counts)
+		default:
+			// 時計が戻っていても、保存済みの新しい日の集計を続ける（rotate と同じ扱い）。
+			if c.today.key != nil {
+				c.closedDays = append(c.closedDays, c.today.counts)
+			}
+			c.today = d
 		}
 	}
 	if c.today.key == nil {

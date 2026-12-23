@@ -2,6 +2,7 @@ package visits
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -11,7 +12,7 @@ type pendingDay struct {
 	inserted bool
 }
 
-// storage は保存用の goroutine だけが使う。日付順に追加し、削除が済んだ日から外す。
+// storage は保存用の goroutine だけが使う。ファイルの削除が済んだ日を pending から外す。
 type storage struct {
 	cfg     Config
 	pending []pendingDay
@@ -90,15 +91,14 @@ func (s *storage) save(c *Counter, final bool) bool {
 }
 
 // flush は未保存の行が残ったら true を返す。書き込み済みの日はファイル削除だけを再試行する。
+// 定期保存を長く止めないよう、すべての日の SQL を合わせて 5 秒で打ち切る。
 func (s *storage) flush(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	remaining := s.pending[:0]
 	retry := false
 	for _, p := range s.pending {
-		if ctx.Err() != nil {
-			remaining = append(remaining, p)
-			continue
-		}
-		if !p.inserted {
+		if !p.inserted && ctx.Err() == nil {
 			p.inserted = s.insert(ctx, p.counts)
 		}
 		if !p.inserted || !s.remove(s.path(p.Date)) {
@@ -111,14 +111,13 @@ func (s *storage) flush(ctx context.Context) bool {
 }
 
 func (s *storage) insert(ctx context.Context, d counts) bool {
-	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	result, err := s.cfg.DB.ExecContext(queryCtx, `
+	result, err := s.cfg.DB.ExecContext(ctx, `
 INSERT INTO visitor_counts (target_date,page_view_count,visitor_count,visitor_limit_exceeded,counting_started_at)
 VALUES ($1,$2,$3,$4,$5)
 ON CONFLICT (target_date) DO NOTHING`, d.Date, d.Views, d.Visitors, d.Exceeded, d.Started)
 	if err != nil {
-		if ctx.Err() == nil {
+		// 終了処理によるキャンセルは、失敗として記録しない。
+		if !errors.Is(ctx.Err(), context.Canceled) {
 			s.cfg.Logger.Error("訪問者数の DB 書き込みに失敗した", "date", d.Date, "error", err)
 		}
 		return false

@@ -315,6 +315,44 @@ VALUES ($1,7,3,true,$2)`, d.start.Format(time.DateOnly), d.start)
 		check(t, d.row(t, d.start), totals{1, 1, false, d.start})
 	})
 
+	t.Run("時計が前の日に戻った状態で起動し直しても、先の日の集計を引き継ぐ", func(t *testing.T) {
+		d := setup(t, db)
+		d.run().Record(ip, agent)
+		d.stop()
+		d.clock.Store(d.start.AddDate(0, 0, -1).Unix())
+		d.run().Record(ip, agent)
+		d.stop()
+		d.clock.Store(d.start.Unix())
+		d.run().Record(ip, agent)
+		d.midnight()
+		check(t, d.row(t, d.start), totals{3, 1, false, d.start})
+	})
+
+	t.Run("DB にもファイルにも書き込めない状態で起動し直しても、書き込み待ちの日のファイルは消えない", func(t *testing.T) {
+		d := setup(t, db)
+		offline, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := offline.Close(); err != nil {
+			t.Fatal(err)
+		}
+		d.cfg.DB = offline
+		d.run().Record(ip, agent)
+		d.stop()
+		d.midnight()
+		d.run()
+		d.stop()
+		path := d.path(d.start)
+		// 一時ファイルと同じ名前の、空でないディレクトリを置いて、書き込みを失敗させる。
+		if err := os.MkdirAll(filepath.Join(path+".tmp", "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		d.run()
+		d.stop()
+		check(t, saved(t, path), totals{1, 1, false, d.start})
+	})
+
 	t.Run("ファイルは所有者だけが読み書きでき、IP アドレスと User-Agent を含まない", func(t *testing.T) {
 		d := setup(t, db)
 		d.run().Record(ip, agent)
