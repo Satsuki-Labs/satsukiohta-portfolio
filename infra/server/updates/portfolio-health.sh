@@ -331,6 +331,24 @@ check_upgradable_packages() {
   fi
 }
 
+# 10. 訪問者数（JST の前日の行と、ハッシュ数の上限超過の有無）
+check_visitors() {
+  local exceeded
+  if ! exceeded="$(PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=5000' \
+    psql -X -w -At -v ON_ERROR_STOP=1 -h /var/run/postgresql -U portfolio_health -d portfolio \
+      -c "SELECT visitor_limit_exceeded FROM visitor_counts
+          WHERE target_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date - 1" 2>/dev/null)"; then
+    report_ng "訪問者数" "DB から前日の集計を読み取れない"
+    return
+  fi
+  case "${exceeded}" in
+    f) report_ok "訪問者数" "前日の行があり、ハッシュ数は上限以内" ;;
+    t) report_ng "訪問者数" "前日のハッシュ数が上限を超えた" ;;
+    "") report_ng "訪問者数" "前日の行がない" ;;
+    *) report_ng "訪問者数" "DB の応答が不正" ;;
+  esac
+}
+
 check_apt_stamp "パッケージ一覧の取得" update-stamp
 check_apt_stamp "更新の実行" upgrade-stamp
 check_unattended_log
@@ -341,8 +359,7 @@ check_apt_timers
 check_firewall
 check_failed_units
 check_upgradable_packages
-
-# TODO(訪問者数の集計の実装後): 前日の訪問者数の行があるか、ハッシュ数の上限を超えた日がないかを確認する。
+check_visitors
 
 printf 'portfolio-health: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 

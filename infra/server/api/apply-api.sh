@@ -29,6 +29,7 @@ OPT_ROOT="/opt/portfolio"
 RELEASES_DIR="${OPT_ROOT}/releases"
 CURRENT_LINK="${OPT_ROOT}/current"
 API_SOCKET="/run/portfolio-api/api.sock"
+VISITS_DIR="/run/portfolio-visits"
 STATE_DIR="/var/lib/portfolio"
 
 # 0. 前提を確認する（1 つでも満たさなければ何も変更せずに終了する）。
@@ -342,6 +343,14 @@ else
   else
     report_ng "実行ファイルの権限" "不備あり (${perm_issues[*]})"
   fi
+fi
+
+# 5-9. 訪問者数の保存先が portfolio_api の所有である
+visits_owner="$(stat -c '%U' -- "${VISITS_DIR}" 2>/dev/null || true)"
+if [[ -d "${VISITS_DIR}" && "${visits_owner}" == "${API_USER}" ]]; then
+  report_ok "訪問者数の保存先" "${VISITS_DIR} (owner=${visits_owner})"
+else
+  report_ng "訪問者数の保存先" "${VISITS_DIR} がないか所有者が不正 (owner=${visits_owner:-不明})"
 fi
 echo
 

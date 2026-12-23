@@ -79,6 +79,12 @@ jobs:
           cd /tmp
           sudo -u portfolio_api env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/api.test -test.v
 
+      - name: Run visits integration tests
+        run: |
+          go test -race -c -o /tmp/visits.test ./internal/visits/
+          cd /tmp
+          sudo -u portfolio_api env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/visits.test -test.v
+
       - name: Run deploy integration tests
         run: |
           go test -c -o /tmp/deploy.test ./cmd/deploy/

@@ -11,16 +11,18 @@ import (
 type API struct {
 	db     *sql.DB
 	logger *slog.Logger
+	visits VisitRecorder
 }
 
 // New は API インスタンスを生成する。
-func New(db *sql.DB, logger *slog.Logger) *API {
+func New(db *sql.DB, logger *slog.Logger, visits VisitRecorder) *API {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &API{
 		db:     db,
 		logger: logger,
+		visits: visits,
 	}
 }
 
@@ -28,6 +30,7 @@ func New(db *sql.DB, logger *slog.Logger) *API {
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", a.handleHealth)
+	mux.HandleFunc("POST /api/visit", a.handleVisit)
 
 	return a.recoverPanic(noStoreByDefault(mux))
 }

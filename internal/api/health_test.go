@@ -59,7 +59,7 @@ func TestHealth(t *testing.T) {
 	db := openTestDB(t, dsn)
 
 	t.Run("DB に接続できるとき、200 と status ok を返す", func(t *testing.T) {
-		handler := api.New(db, logger).Handler()
+		handler := api.New(db, logger, nil).Handler()
 		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 		rec := httptest.NewRecorder()
 
@@ -83,7 +83,7 @@ func TestHealth(t *testing.T) {
 
 	t.Run("DB に接続できないとき、503 と接続できなかった確認先の名前を返す", func(t *testing.T) {
 		badDB, _ := openUnreachableDB(t)
-		handler := api.New(badDB, logger).Handler()
+		handler := api.New(badDB, logger, nil).Handler()
 		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 		rec := httptest.NewRecorder()
 
@@ -108,7 +108,7 @@ func TestHealth(t *testing.T) {
 
 	t.Run("DB に接続できないとき、応答にエラーの内容を含めない", func(t *testing.T) {
 		badDB, emptyDir := openUnreachableDB(t)
-		handler := api.New(badDB, logger).Handler()
+		handler := api.New(badDB, logger, nil).Handler()
 		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 		rec := httptest.NewRecorder()
 
@@ -144,7 +144,7 @@ func TestHealth(t *testing.T) {
 		}
 
 		for _, tc := range cases {
-			handler := api.New(tc.db, logger).Handler()
+			handler := api.New(tc.db, logger, nil).Handler()
 			req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 			rec := httptest.NewRecorder()
 
@@ -165,7 +165,7 @@ func TestHealth(t *testing.T) {
 	})
 
 	t.Run("GET 以外のメソッドには 405 を返す", func(t *testing.T) {
-		handler := api.New(db, logger).Handler()
+		handler := api.New(db, logger, nil).Handler()
 		req := httptest.NewRequest(http.MethodPost, "/api/health", nil)
 		rec := httptest.NewRecorder()
 
@@ -181,7 +181,7 @@ func TestHealth(t *testing.T) {
 	})
 
 	t.Run("登録していないパスには 404 を返し、キャッシュさせない", func(t *testing.T) {
-		handler := api.New(db, logger).Handler()
+		handler := api.New(db, logger, nil).Handler()
 		req := httptest.NewRequest(http.MethodGet, "/api/unknown", nil)
 		rec := httptest.NewRecorder()
 
