@@ -328,7 +328,7 @@ VALUES ($1,7,3,true,$2)`, d.start.Format(time.DateOnly), d.start)
 		check(t, d.row(t, d.start), totals{3, 1, false, d.start})
 	})
 
-	t.Run("集計が確定した日に時計が戻った状態で起動しても、確定した数を変えず、次の日の分として数える", func(t *testing.T) {
+	t.Run("集計が確定した日より前に時計が戻った状態で起動しても、確定した数を変えず、次の日の分として数える", func(t *testing.T) {
 		d := setup(t, db)
 		offline, err := sql.Open("pgx", dsn)
 		if err != nil {
@@ -338,6 +338,13 @@ VALUES ($1,7,3,true,$2)`, d.start.Format(time.DateOnly), d.start)
 			t.Fatal(err)
 		}
 		d.cfg.DB = offline
+		previous := d.start.AddDate(0, 0, -1)
+		d.clock.Store(previous.Unix())
+		d.run().Record(ip, agent)
+		d.stop()
+		// 前の日の鍵とハッシュが残ったままの状態を、最後の起動の前に再現する。
+		withKey := readFile(t, d.path(previous))
+		d.clock.Store(d.start.Unix())
 		c := d.run()
 		c.Record(ip, agent)
 		c.Record(ip, agent)
@@ -348,9 +355,13 @@ VALUES ($1,7,3,true,$2)`, d.start.Format(time.DateOnly), d.start)
 		if err := os.Remove(d.path(next)); err != nil {
 			t.Fatal(err)
 		}
-		d.clock.Store(d.start.Unix())
+		if err := os.WriteFile(d.path(previous), withKey, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d.clock.Store(previous.Unix())
 		d.run().Record(ip, agent)
 		d.stop()
+		check(t, saved(t, d.path(previous)), totals{1, 1, false, previous})
 		check(t, saved(t, d.path(d.start)), totals{2, 1, false, d.start})
 		check(t, saved(t, d.path(next)), totals{1, 1, false, next})
 	})

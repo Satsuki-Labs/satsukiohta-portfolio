@@ -68,6 +68,7 @@ func (s *storage) restore(c *Counter) {
 			s.remove(filepath.Join(c.cfg.Dir, entry.Name()))
 		}
 	}
+	var latest day
 	for _, entry := range entries {
 		date, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok || entry.IsDir() {
@@ -83,27 +84,21 @@ func (s *storage) restore(c *Counter) {
 			s.remove(path)
 			continue
 		}
-		switch {
-		case d.key == nil:
-			// 置き換えは済んでいる。書き直しに失敗して、残っている集計値を消さないようにする。
-			s.pending = append(s.pending, pendingDay{counts: d.counts})
-		case date < today:
-			c.closedDays = append(c.closedDays, d.counts)
-		default:
-			// 時計が戻っていても、保存済みの新しい日の集計を続ける（rotate と同じ扱い）。
-			if c.today.key != nil {
-				c.closedDays = append(c.closedDays, c.today.counts)
-			}
-			c.today = d
-		}
+		// 鍵を除いた後のファイルは書き直さない。失敗したときに、残っている集計値を消さないため。
+		s.pending = append(s.pending, pendingDay{counts: d.counts, replace: d.key != nil})
+		latest = d
 	}
-	if c.today.key == nil {
-		// 時計が戻っていても、集計が確定した日を数え直さず、その次の日の 0:00 から始める。
-		if n := len(s.pending); n > 0 && s.pending[n-1].Date >= today {
-			last := s.pending[n-1].Started.In(jst)
-			now = time.Date(last.Year(), last.Month(), last.Day()+1, 0, 0, 0, 0, jst)
-		}
+	// 時計が戻っていても、最新の日より前には戻らない（rotate と同じ扱い）。
+	switch {
+	case latest.Date < today:
 		c.today = newDay(now)
+	case latest.key != nil:
+		s.pending = s.pending[:len(s.pending)-1]
+		c.today = latest
+	default:
+		// 集計が確定した日は数え直さず、その次の日の 0:00 から始める。
+		last := latest.Started.In(jst)
+		c.today = newDay(time.Date(last.Year(), last.Month(), last.Day()+1, 0, 0, 0, 0, jst))
 	}
 	c.dirty = true
 }

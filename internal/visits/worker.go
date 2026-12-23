@@ -12,7 +12,7 @@ type pendingDay struct {
 	inserted bool
 }
 
-// storage は保存用の goroutine だけが使う。ファイルの削除が済んだ日を pending から外す。
+// storage は保存用の goroutine だけが使う。pending は日付順で、ファイルの削除が済んだ日から外す。
 type storage struct {
 	cfg     Config
 	pending []pendingDay
