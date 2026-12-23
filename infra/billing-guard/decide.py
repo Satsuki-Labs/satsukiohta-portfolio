@@ -177,6 +177,9 @@ def _normalize_threshold(value: Any) -> tuple[bool, str | None]:
         return False, None
     if not math.isfinite(value):
         return False, None
+    # 予算通知には超えたしきい値のうち最大のものだけが入る。
+    if value > 1.0:
+        return True, "1.0"
     for numeric, label in ALLOWED_THRESHOLDS:
         if math.isclose(float(value), numeric, rel_tol=0.0, abs_tol=1e-9):
             return True, label
