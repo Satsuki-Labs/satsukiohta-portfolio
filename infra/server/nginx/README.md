@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）の Nginx 設定手順（Origin CA 証明書、mTLS）
 
-本番の VM（`portfolio-web`）の Nginx の設定ファイルと適用スクリプトです。Cloudflare の Origin CA 証明書と Authenticated Origin Pulls（mTLS）を使い、自分の Cloudflare ゾーンを経由した通信だけを受け付けます。サイトの公開前のため、現在は確認用サブドメイン `check.satsukiohta.dev` で仮のページを返します。IP アドレス、ユーザー名、プロジェクト ID、ゾーン ID などの値はこのファイルに書きません。
+本番の VM（`portfolio-web`）の Nginx の設定ファイルと適用スクリプトです。Cloudflare の Origin CA 証明書と Authenticated Origin Pulls（mTLS）を使い、自分の Cloudflare ゾーンを経由した通信だけを受け付けます。デプロイジョブが配置したサイトを配信します。サイトの公開前のため、現在は確認用サブドメイン `check.satsukiohta.dev` で確認します。IP アドレス、ユーザー名、プロジェクト ID、ゾーン ID などの値はこのファイルに書きません。
 
 - IPv6 の TCP 443 のみで待ち受け、IPv4 および TCP 80 では待ち受けません。
 - 名前の合わない SNI は `ssl_reject_handshake on;` で拒否します。
@@ -12,9 +12,10 @@
 
 - `nginx.conf`：Nginx メイン設定（`/etc/nginx/nginx.conf` に配置）
 - `conf.d/portfolio.conf`：サイト設定（`/etc/nginx/conf.d/portfolio.conf` に配置）
+- `portfolio/site-index.conf`：トップページ（`/`）の配信設定（`/etc/nginx/portfolio/site-index.conf` に配置）。公開用と確認用の `server` で共用
 - `portfolio/security-headers.conf`：セキュリティヘッダー 5 種の共通定義（`/etc/nginx/portfolio/security-headers.conf` に配置）
-- `placeholder/index.html`：疎通確認用の仮ページ（`/var/www/portfolio-placeholder/index.html` に配置）
-- `logrotate-nginx`：Nginx のログローテーション設定（`/etc/logrotate.d/nginx` に配置。30 日・最大 100M）
+- `placeholder/index.html`：使用中のバージョンに `site/` がない間だけ `/` で返す仮のページ（`/var/www/portfolio-placeholder/index.html` に配置）
+- `logrotate-nginx`：Nginx のログローテーション設定（`/etc/logrotate.d/nginx` に配置。28 世代かつ 28 日・最大 100M。IP アドレスを 30 日を超えて残さないための値で、空のログもローテーションする）
 - `make-realip-conf.sh`：VM の ipset（`cloudflare-v6`）から `/etc/nginx/portfolio/cloudflare-realip.conf` を生成するスクリプト
 - `make-origin-csr.sh`：VM 内で Origin CA 用の秘密鍵（`/etc/ssl/portfolio/origin.key`）と CSR を生成するスクリプト
 - `make-aop-cert.sh`：手元の PC（Git for Windows の bash 等）で mTLS 用の独自 CA とクライアント証明書を作成するスクリプト
@@ -98,7 +99,7 @@ sudo ~/server/nginx/apply-nginx.sh --verify-client optional
 
 ### 7. `https://check.satsukiohta.dev/` で疎通とログを確認する（手元の PC・VM）
 
-手元の PC から `https://check.satsukiohta.dev/` を開き、仮のページ（「準備中」）が 200 で返ることを確認します。VM でアクセスログを読み、次の 3 点を確認します。
+手元の PC から `https://check.satsukiohta.dev/` を開き、ページが 200 で返ることを確認します（デプロイの前は仮のページです）。VM でアクセスログを読み、次の 3 点を確認します。
 
 ```bash
 sudo tail -n 20 /var/log/nginx/access.log
@@ -116,7 +117,7 @@ sudo tail -n 20 /var/log/nginx/access.log
 sudo ~/server/nginx/apply-nginx.sh --verify-client on
 ```
 
-Cloudflare が仮のページを 300 秒キャッシュするため、5 分待ってからもう一度手元の PC から `https://check.satsukiohta.dev/` を開き、200 が返ることと、VM の `/var/log/nginx/access.log` に新しい行（200、`client_verify="SUCCESS"`）が出たことを確認します。
+Cloudflare がページを 300 秒キャッシュするため、5 分待ってからもう一度手元の PC から `https://check.satsukiohta.dev/` を開き、200 が返ることと、VM の `/var/log/nginx/access.log` に新しい行（200、`client_verify="SUCCESS"`）が出たことを確認します。
 
 ### 9. systemd のハードニング設定を適用して確認する（VM・手元の PC）
 
@@ -159,9 +160,26 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 
 レート制限の超過や上流 API の異常時に Nginx が直接返すエラー応答（`429`・`502`・`504`）は、`Content-Type: application/json`、`Cache-Control: no-store`、セキュリティヘッダー付きの JSON です（API が返す 503 などはそのまま通します）。`/api/` 全体に適用されます。本文と意味は [`../api/README.md`](../api/README.md) の「`/api/health` の応答」を参照してください。
 
+## サイトの配信
+
+| パス | 配信元 | `Cache-Control`（成功時） |
+|---|---|---|
+| `/_astro/` | `/opt/portfolio/assets/_astro/` | `public, max-age=31536000, immutable` |
+| それ以外（`/api/` を除く） | `/opt/portfolio/current/site/` | `public, max-age=0, s-maxage=300` |
+
+- `/_astro/` のファイルは、デプロイジョブが直近のバージョンの分をまとめて配置します（[`../deploy/README.md`](../deploy/README.md)）。
+- 使用中のバージョンに `site/` がなければ、`/` は仮のページ、ほかのパスは 404 を返します。`site/` があって `index.html` がない場合は、`/` も 404 です。
+
+デプロイジョブと `apply-nginx.sh` は、VM の中だけで使う `/run/portfolio-nginx-check.sock` で配信を確認します。このソケットは、公開用と同じ設定の `/` と、常に 204 を返す `/nginx-status` だけを返し、アクセスログには記録しません。
+
+```bash
+curl -i --unix-socket /run/portfolio-nginx-check.sock http://localhost/
+```
+
+Nginx が強制終了するとソケットのファイルが残り、次の起動が失敗します。そのため、`portfolio-hardening.conf` の `ExecStartPre=` で起動の前に消します。
+
 ## 未実装の項目
 
-- バージョンごとのディレクトリと `/_astro/` の共通ディレクトリからの配信設定（デプロイとフロントエンドの導入時）
 - Astro の出力に合わせた CSP の詳細調整（フロントエンドの導入時）
 - `nginx.service` のメモリ上限（`MemoryHigh`・`MemoryMax`）（アプリ導入後のメモリ測定後）
 - `satsukiohta.dev` 本番ドメインの DNS 切り替えと `check.satsukiohta.dev` の削除（サイト公開時）
@@ -175,12 +193,14 @@ sudo systemctl disable --now nginx
 sudo systemctl disable --now portfolio-cert-check.timer
 ```
 
-systemd のハードニング設定（drop-in）だけを外す場合：
+systemd のハードニング設定（drop-in）だけを外す場合（強制終了の後に残ったソケットのファイルも、自動では消えなくなります）：
 
 ```bash
 sudo rm -f /etc/systemd/system/nginx.service.d/portfolio-hardening.conf
 sudo systemctl daemon-reload
 sudo systemctl restart nginx
 ```
+
+設定を以前の commit に戻す場合は、デプロイジョブも戻す必要があるかを [`../deploy/README.md`](../deploy/README.md#止め方と戻し方) で確認します。
 
 Google Cloud のファイアウォールと VM 内のファイアウォールは変更しないため、Nginx を止めれば TCP 443 は応答しなくなります。設定を初回適用前の状態に戻す場合は、`/var/lib/portfolio/nginx-backup/` からコピーして戻します。Cloudflare 側のリソースを戻す場合は、手元の PC で Terraform を編集して `terraform apply` を実行します。

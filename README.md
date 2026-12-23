@@ -40,6 +40,7 @@ infra/
     ├── measure/     # メモリ測定用のスクリプト
     └── lib/         # 設定変更の自動ロールバック
 internal/api/        # API のハンドラー・ミドルウェア・結合テスト
+web/                 # サイトのソース（Astro）
 scripts/             # 秘密情報や IP アドレスの混入チェック（pre-commit と CI）
 ```
 

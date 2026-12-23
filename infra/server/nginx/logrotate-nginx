@@ -1,11 +1,12 @@
 /var/log/nginx/*.log {
 	daily
 	missingok
-	rotate 30
+	rotate 28
+	maxage 28
 	maxsize 100M
 	compress
 	delaycompress
-	notifempty
+	ifempty
 	create 0640 www-data adm
 	sharedscripts
 	prerotate

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -47,6 +46,14 @@ func (j *job) apply(ctx context.Context, target, tmp string) (string, error) {
 		return "", err
 	}
 	s := &deployState{Target: target, Previous: previous, Phase: "applying", Manual: tmp == ""}
+	source := tmp
+	if s.Manual {
+		source = j.releasePath(target)
+	}
+	// 開始を記録した後に失敗すると、次回の実行のたびに API の再起動と通知を繰り返すため、先に配置する。
+	if err := j.installAssets(ctx, source); err != nil {
+		return "", fmt.Errorf("site/_astro/ の配置: %w", err)
+	}
 	if err := j.begin(ctx, s); err != nil {
 		return "", err
 	}
@@ -164,7 +171,7 @@ func (j *job) restartCurrent(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if errors.Is(err, errStopping) {
+	if errors.Is(err, errInterrupted) {
 		return false, err
 	}
 	if err != nil {
@@ -183,7 +190,7 @@ func (j *job) resume(ctx context.Context) (string, error) {
 		if err == nil {
 			return "succeeded", j.finish(ctx, "succeeded")
 		}
-		if errors.Is(err, errStopping) {
+		if errors.Is(err, errInterrupted) {
 			return "", err
 		}
 		log.Printf("%s の起動確認に失敗しました: %v", s.Target, err)
@@ -206,7 +213,7 @@ func (j *job) resume(ctx context.Context) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if errors.Is(err, errStopping) {
+	if errors.Is(err, errInterrupted) {
 		return "", err
 	}
 	if err != nil {
@@ -234,6 +241,9 @@ func (j *job) finish(ctx context.Context, event string) error {
 	if event == "succeeded" && !s.Manual && !j.manual {
 		if err := j.prune(ctx); err != nil {
 			log.Printf("古いバージョンの削除に失敗しました: %v", err)
+		}
+		if err := j.pruneAssets(); err != nil {
+			log.Printf("使われなくなった静的ファイルの削除に失敗しました: %v", err)
 		}
 	}
 	return nil
@@ -276,7 +286,7 @@ func (j *job) command(ctx context.Context, body, path string, args ...string) er
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-var errStopping = errors.New("VM の停止中のため、次回の実行で再開します")
+var errInterrupted = errors.New("VM か Nginx が停止しているため、次回以降の実行で再開します")
 
 func (j *job) restart(ctx context.Context) error {
 	err := j.tryRestart(ctx)
@@ -288,7 +298,11 @@ func (j *job) restart(ctx context.Context) error {
 	out, _ := exec.CommandContext(ctx, j.systemctl, "is-system-running").Output()
 	switch strings.TrimSpace(string(out)) {
 	case "", "stopping", "offline", "unknown":
-		return errors.Join(errStopping, err)
+		return errors.Join(errInterrupted, err)
+	}
+	// 実行の最初に確かめた後で Nginx が止まった場合も、リリースの不具合とは区別する。
+	if nginxErr := j.checkNginx(ctx); nginxErr != nil {
+		return errors.Join(errInterrupted, err, nginxErr)
 	}
 	return err
 }
@@ -303,30 +317,42 @@ func (j *job) tryRestart(ctx context.Context) error {
 }
 
 func (j *job) waitHealthy(ctx context.Context) error {
+	commit, err := j.siteCommit()
+	if err != nil {
+		return err
+	}
 	probe, cancel := context.WithTimeout(ctx, j.healthTimeout)
 	defer cancel()
-	client := &http.Client{Timeout: j.probeTimeout, CheckRedirect: noRedirect,
-		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", j.socket)
-		}}}
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()
+	var last error
 	for {
-		req, err := http.NewRequestWithContext(probe, http.MethodGet, "http://localhost/api/health", nil)
-		if err != nil {
-			return err
-		}
-		resp, err := client.Do(req)
+		err := j.checkHealthy(probe, commit)
 		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
-			}
+			return nil
+		}
+		// 時間切れで中断した確認の結果より、その前の失敗の理由を残す。
+		if last == nil || probe.Err() == nil {
+			last = err
 		}
 		select {
 		case <-probe.Done():
-			return errors.New("/api/health が時間内に 200 を返しませんでした")
+			return fmt.Errorf("時間内に起動を確認できませんでした: %w", last)
 		case <-ticker.C:
 		}
 	}
+}
+
+func (j *job) checkHealthy(ctx context.Context, commit string) error {
+	status, _, err := j.socketGet(ctx, j.socket, "/api/health")
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("/api/health: HTTP %d", status)
+	}
+	if commit == "" {
+		return nil
+	}
+	return j.checkPage(ctx, commit)
 }
