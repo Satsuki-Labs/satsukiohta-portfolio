@@ -16,7 +16,7 @@ CRED_NAME="backup-write-url"
 # リトライの前に待つ秒数。最初の 1 回と合わせて、最大 4 回試す。
 RETRY_WAITS=(10 30 90)
 # put-credential.sh と同じ条件で、別の用途の URL でないことを確認する。
-URL_REGEX='^https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/([^][:space:]"\?#]*/)?b/portfolio-db-backup/o/$'
+URL_REGEX='^https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/[^][:space:]"\?#/]+/n/[^][:space:]"\?#/]+/b/portfolio-db-backup/o/$'
 TEST_URL_REGEX='^http://127\.0\.0\.1:[0-9]+/[^][:space:]"\?#]*/$'
 
 ok_count=0

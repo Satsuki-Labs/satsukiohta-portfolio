@@ -94,7 +94,7 @@ sudo journalctl -u portfolio-backup.service -n 20 --no-pager
 
 自動の再実行は翌日の 10:30 です。初回の適用で失敗したときは、タイマーが無効のままなので、自動では再実行されません。原因を直したら、手動で 1 回実行します（初回の適用では `apply-backup.sh` をもう一度実行します）。
 
-失敗が続いている間も、古いバックアップは取得から 30 日で削除されます。すぐに直せないときは、Oracle のコンソールでライフサイクルポリシーのルールを無効にします。新しいバックアップが成功し、残しておくファイルを PC にダウンロードしたら、有効に戻します。
+失敗が続いている間も、古いバックアップは取得から 30 日で削除されます。すぐに直せないときは、Oracle のコンソールでライフサイクルポリシーのルールを無効にします。新しいバックアップが成功し、残しておくファイルを[リストアの手順 2](#リストア) の方法で PC にダウンロードしたら、有効に戻します。
 
 ```bash
 sudo journalctl -u portfolio-backup.service -n 50 --no-pager
@@ -139,14 +139,30 @@ URL の期限は 1 年です。残り 60 日になると、毎朝 7:25 の[有�
    sudo chmod 0644 /etc/portfolio/expires.d/backup-write-url
    ```
 
-4. 作り直しのときは、[手動で 1 回実行](#手動で-1-回実行する)して成功を確認してから、古い URL を Oracle で削除します。
+4. 作り直しのときは、[手動で 1 回実行](#手動で-1-回実行する)して成功を確認してから、[古い URL を削除](#url-の削除)します。
+
+### URL の削除
+
+Oracle の Cloud Shell で URL の一覧を表示し、削除する URL の `id` を入力します。書き込み用の URL は、`type` が `AnyObjectWrite` です。
+
+```bash
+oci os preauth-request list --bucket-name portfolio-db-backup --all --query 'data[].{id:id,name:name,type:"access-type",expires:"time-expires"}' --output table
+```
+
+```bash
+read -r -p '削除する URL の id: ' id
+```
+
+```bash
+oci os preauth-request delete --bucket-name portfolio-db-backup --par-id "$id"
+```
 
 ## 容量を埋められたとき
 
 バケットのコンパートメントには 1GB の上限があります。URL が漏れて不要なデータで埋められると、バックアップも送信できません。新しい URL を作っても書き込めないので、次の順に対応します。
 
-1. 漏れた URL を Oracle で削除します。先に保持ルールを外すと、その URL で既存のファイルを上書きされるためです。
-2. 残すバックアップを Oracle が記録した更新時刻で選び、手元の PC にダウンロードします。
+1. 漏れた [URL を削除](#url-の削除)します。先に保持ルールを外すと、その URL で既存のファイルを上書きされるためです。
+2. 残すバックアップを Oracle が記録した更新時刻で選び、[リストアの手順 2](#リストア) の方法で手元の PC にダウンロードします。
 3. 保持ルールを削除し、不要なファイルを消してから、保持ルールを 30 日で設定し直します。
 4. [新しい URL を作って配置](#url-の作成と作り直し)し、手動で 1 回実行して成功を確認します。
 
@@ -208,8 +224,37 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 
 復号は手元の PC（ローカルの VM を含む）で行い、復号した中身を SSH で渡します。秘密鍵を本番 VM に置きません。PC では、[準備](#pc-の準備)を済ませた Git Bash を使います。PowerShell のパイプはバイナリを壊すことがあるため使いません。
 
-1. 侵入が疑われるときは、最初に Oracle のコンソールで、書き込み用の URL（事前認証済みリクエスト）をすべて削除します。取得から 30 日を過ぎたファイルは保持ルールで保護されず、漏れた URL で上書きできるためです。VM が止まっているか、すぐに戻せないときは、続けてバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。DB だけを戻すときも含めて、停止するジョブ（デプロイ、日次ヘルスチェック、使用率の取得、バックアップ）の Healthchecks.io のチェックも一時停止します。
-2. Oracle のコンソールで使うファイルを選び、すぐに PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
+1. 侵入が疑われるときは、最初に、書き込み用の URL（事前認証済みリクエスト）を[すべて削除](#url-の削除)します。取得から 30 日を過ぎたファイルは保持ルールで保護されず、漏れた URL で上書きできるためです。VM が止まっているか、すぐに戻せないときは、続けて Oracle のコンソールで、バケット `portfolio-db-backup` のライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。DB だけを戻すときも含めて、停止するジョブ（デプロイ、日次ヘルスチェック、使用率の取得、バックアップ）の Healthchecks.io のチェックも一時停止します。
+2. 使うファイルを選び、すぐに PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
+   - Oracle の Cloud Shell で、ファイル名と更新時刻の一覧を表示します。
+
+     ```bash
+     oci os object list --bucket-name portfolio-db-backup --prefix portfolio- --all --query 'data[].{name:name,modified:"time-modified",size:size}' --output table
+     ```
+
+   - 使うファイルの名前を入力します。
+
+     ```bash
+     read -r -p 'ファイル名: ' name
+     ```
+
+   - そのファイルだけを読み取れる、期限 1 時間の URL を作ります。
+
+     ```bash
+     ns="$(oci os ns get --query data --raw-output)"
+     uri="$(oci os preauth-request create --bucket-name portfolio-db-backup --name restore --access-type ObjectRead --object-name "$name" --time-expires "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" --query 'data."access-uri"' --raw-output)"
+     printf 'https://%s.objectstorage.ap-tokyo-1.ds.oci.customer-oci.com%s\n' "$ns" "$uri"
+     ```
+
+   - PC の Git Bash で、同じファイル名と、表示された URL を入力します。`[OK]` の後に表示されるパスを、手順 5 で使います。
+
+     ```bash
+     read -r -p 'ファイル名: ' name
+     read -rs -p 'URL（画面には表示されません）: ' url; echo
+     curl -q -fS -o "$HOME/Downloads/$name" -K - <<< "url = \"$url\"" && echo "[OK] $HOME/Downloads/$name"
+     unset url
+     ```
+
 3. DB だけを戻すときは、VM で、DB を使うサービスとタイマーを停止します。再構築した VM にはまだないので、手順 4 に進みます。
 
    ```bash

@@ -113,16 +113,17 @@ case "${cred_name}" in
     fi
     ;;
   hc-ping-health|hc-ping-cert-check|hc-ping-deploy|hc-ping-metrics|hc-ping-backup)
-    if [[ "${trimmed}" != https://hc-ping.com/* || "${trimmed}" == "https://hc-ping.com/" ]]; then
-      printf 'put-credential: %s は https://hc-ping.com/ で始まり、その後ろが空でない必要があります。何も変更せず終了します。\n' "${cred_name}" >&2
+    # 入力は画面に表示されないため、2 回貼り付けても気づけるように、UUID 1 つだけの形式を確認する。
+    if [[ ! "${trimmed}" =~ ^https://hc-ping\.com/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
+      printf 'put-credential: %s は https://hc-ping.com/ の後ろに UUID が 1 つだけ続く URL である必要があります（2 回貼り付けていないかも確認してください）。何も変更せず終了します。\n' "${cred_name}" >&2
       exit 1
     fi
     ;;
   backup-write-url)
     # 別の用途の URL を誤って配置すると、送信が成功し続けて気づけないため、接続先とバケットを確認する。
-    backup_url_regex='^https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/([^][:space:]"\?#]*/)?b/portfolio-db-backup/o/$'
+    backup_url_regex='^https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/[^][:space:]"\?#/]+/n/[^][:space:]"\?#/]+/b/portfolio-db-backup/o/$'
     if [[ ! "${trimmed}" =~ ${backup_url_regex} ]]; then
-      echo "put-credential: backup-write-url は、ホスト名が .oci.customer-oci.com で終わり、パスが /p/ で始まって /b/portfolio-db-backup/o/ で終わる https:// の URL である必要があります。何も変更せず終了します。" >&2
+      echo "put-credential: backup-write-url は、ホスト名が .oci.customer-oci.com で終わり、パスが /p/<トークン>/n/<ネームスペース>/b/portfolio-db-backup/o/ の https:// の URL である必要があります（2 回貼り付けていないかも確認してください）。何も変更せず終了します。" >&2
       exit 1
     fi
     ;;
