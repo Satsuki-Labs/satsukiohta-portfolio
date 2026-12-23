@@ -1,6 +1,9 @@
 # 管理用環境（admin）の Terraform 手順
 
-Google Cloud の管理用プロジェクトに、予算と、課金を自動停止する Cloud Run functions（第2世代）を構築する Terraform 構成です。本番と管理用の月の費用の合計が ¥1,500 に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
+Google Cloud の管理用プロジェクトに、予算と 2 つの Cloud Run functions（第2世代）を構築します。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
+
+- `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
+- `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB を超えると VM だけを停止します。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後は前回の停止より後の送信だけを数えます。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL などの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
 
@@ -9,7 +12,7 @@ Google Cloud の管理用プロジェクトに、予算と、課金を自動停�
 - state を置く Cloudflare R2 のバケット `tfstate` が、Terraform の外で作成済みであること。
 - 管理用プロジェクトが作成済みで、対象の請求先アカウントにリンク済みであること。
 - 手元で `gcloud auth application-default login` を済ませていること（サービスアカウントの鍵ファイルは使わない）。
-- 関数専用の Slack Webhook URL（本番とは別）と Healthchecks.io の Ping URL を用意していること。
+- 2 つの関数で共用する Slack Webhook URL と、関数ごとに別の Healthchecks.io の Ping URL を用意していること。`egress-guard` のチェックは Period 5 分、Grace 30 分にします。
 
 ## 必要なもの
 
@@ -86,18 +89,110 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
    gcloud storage cp "<local_notify_json_path>" "gs://<config_bucket_name>/notify.json"
    ```
 
+## apply の後に設定ファイル `egress-notify.json` を配置する
+
+`infra/terraform/admin/` で次の PowerShell コマンドを実行します。`notify.json` と同じ形式で、Slack には同じ Webhook URL、Healthchecks.io には `egress-guard` 専用の Ping URL を入力します。値は履歴やローカルファイルに残しません。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $bucket = terraform output -raw config_bucket_name
+  if ($LASTEXITCODE -ne 0 -or !$bucket) { throw "設定用バケット名を取得できません" }
+  $config = @{}
+  foreach ($key in "slack_webhook_url", "healthcheck_url") {
+    $value = Read-Host "egress-guard の $key" -AsSecureString
+    $config[$key] = [Net.NetworkCredential]::new("", $value).Password.Trim()
+    if ($config[$key] -notmatch '^https://[^/]+/') { throw "$key が不正です" }
+  }
+  $config | ConvertTo-Json -Compress | gcloud storage cp - "gs://$bucket/egress-notify.json"
+  if ($LASTEXITCODE -ne 0) { throw "egress-notify.json を配置できません" }
+}
+```
+
 ## 新しく構築するときの動作確認
 
-現在は `simulate = false`、`test_project_id = ""` で運用しています。次の手順は、新しく構築するときに行います。手順 1〜3 の間は、本番プロジェクトの課金の自動停止は働きません。
+### billing-guard
+
+`billing-guard` は現在 `simulate = false`、`test_project_id = ""` で運用しています。次の手順は、新しく構築するときに行います。手順 1〜3 の間は、本番プロジェクトの課金の自動停止は働きません。
 
 1. 最初は `terraform.tfvars` の `simulate = true`（既定）のまま `apply` し、`notify.json` を配置します。
 2. テスト用の予算通知を Pub/Sub トピックに送り、次の動作を確認します。
-   - 対象外の通知や ¥1,500 未満の通知で、請求先アカウントのリンクを解除しないこと
-   - ¥1,500 以上の通知で「停止テスト」の文面が Slack に届き、Healthchecks.io に ping が届くこと
-3. リソースのないテスト用の一時プロジェクトを請求先アカウントにリンクし、`terraform.tfvars` に `test_project_id = "<disposable_project_id>"` と `simulate = false` を設定して `plan` / `apply` します。`test_project_id` が空でないときは、停止対象がこのプロジェクトだけになり、本番プロジェクトには影響しません。テスト用の通知（¥1,500 以上）でリンクが実際に解除され、「テスト用プロジェクトを止めました」が Slack に届くことを確認します。
+   - 対象外の通知や ¥3,000 未満の通知で、請求先アカウントのリンクを解除しないこと
+   - ¥3,000 以上の通知で「停止テスト」の文面が Slack に届き、Healthchecks.io に ping が届くこと
+3. リソースのないテスト用の一時プロジェクトを請求先アカウントにリンクし、`terraform.tfvars` に `test_project_id = "<disposable_project_id>"` と `simulate = false` を設定して `plan` / `apply` します。`test_project_id` が空でないときは、停止対象がこのプロジェクトだけになり、本番プロジェクトには影響しません。テスト用の通知（¥3,000 以上）でリンクが実際に解除され、「テスト用プロジェクトを止めました」が Slack に届くことを確認します。
 4. 確認が終わったら、`test_project_id = ""` に戻し、`simulate = false` のまま `plan` / `apply` して、本番プロジェクトだけを停止対象とする運用に切り替えます。一時プロジェクトは削除します。
 
 手順 2 と 3 の間、関数は状態用バケットの `month-state.json` を読み書きしないため、本番の状態ファイルは変わりません。
+
+### egress-guard
+
+`egress_simulate` は `simulate` と独立しています。`test_project_id` の設定にかかわらず、送信量の監視対象は常に本番の VM です。
+
+1. `egress_simulate = true`（既定）で `apply` し、`egress-notify.json` を配置します。関数のログで直近 24 時間の送信量（`bytes`）と集計開始時刻（`countFrom`）を、Healthchecks.io でハートビートを確認します。
+2. `egress_stop_bytes` を実測値より小さい正の整数に変更して `plan` / `apply` します。Slack にテスト通知が届き、VM が稼働したままであることを確認します。テスト通知は 6 時間に 1 回までです。
+3. **ここからは実際に本番の VM が停止します。事前に承認を得てください。** 先に、状態ファイルに `pendingStop` がないことを、[再開する手順](#送信量で-vm-が止まった後に再開する手順) の 2 と 3 の表示コマンドで確認します（ファイルがなければ問題ありません）。残っていると、手動で停止しても「送信量が上限を超えたため」と通知されるので、同じ手順 3 の `countFrom` を書くコマンドで状態ファイルを書き直し、手順 5 で定期実行を再開します。確認できたら、`egress_simulate = false` に変更して `plan` / `apply` します。停止と Slack の通知を確認し、下の手順で再開します。再開直後には停止せず、再び上限を超えると停止することを確認します。
+4. `egress_stop_bytes` の指定を外して既定の 5GiB に戻し、`plan` / `apply` します。再度 VM を手動で起動し、`terraform plan` で差分がないことを確認します。
+
+## 送信量で VM が止まった後に再開する手順
+
+Slack に「送信量が上限を超えたため、prod の VM を止めました」の通知が届いたときの手順です。コマンドは手元の PowerShell で、上から順に実行します。認証が切れていれば、先に `gcloud auth login` を実行します。
+
+1. **必ず原因を調べて直す**。Cloudflare の管理画面で、同じ 24 時間にキャッシュを使わずに返した通信量を見て、通知にある送信量と比べます。訪問者のアクセスはすべて Cloudflare を通るので、VM の送信量だけが大きければ、VM が自分で送信しています。
+
+   | 原因 | 見分け方 | 再開する前にすること |
+   |---|---|---|
+   | 普通のアクセスの集中 | 両方が増え、アクセス元や URL に偏りがない | キャッシュされていないページがあれば直す |
+   | 大量のリクエストによる攻撃 | 両方が増え、アクセス元、国、URL のどれかに偏りがある | Cloudflare の WAF のカスタムルールでブロックする |
+   | VM の乗っ取り | VM の送信量だけが大きい | **再開しない**。VM を止めたまま、侵入への対応を先に行う |
+   | 設定やプログラムの誤り | VM の送信量だけが大きく、直前にデプロイや設定の変更をしている | 乗っ取りでないことを確かめてから直す |
+
+   見分けられないときは、乗っ取りとして扱います。
+
+2. プロジェクト ID を設定します。
+
+   ```powershell
+   $prodProjectId = Read-Host "本番の Google Cloud プロジェクト ID"
+   ```
+
+   ```powershell
+   $adminProjectId = Read-Host "管理用の Google Cloud プロジェクト ID"
+   ```
+
+3. 状態ファイルの `countFrom` に、VM が停止した時刻が入っていることを確認します。`countFrom` は UTC、Slack の通知の日時は日本時間なので、通知の日時から 9 時間引いた時刻と比べます。
+
+   ```powershell
+   gcloud storage cat "gs://$adminProjectId-billing-guard-state/egress-state.json"
+   ```
+
+   `countFrom` がない、または停止した時刻より古いときは、再開しても停止前の送信量を数えて再び停止します。次のコマンドで、関数の定期実行を一時停止し、`countFrom` に現在の時刻を書きます。
+
+   ```powershell
+   & {
+     $ErrorActionPreference = "Stop"
+     if (!$adminProjectId) { throw "手順 2 で管理用のプロジェクト ID を設定してください" }
+     $stateFile = "gs://$adminProjectId-billing-guard-state/egress-state.json"
+     gcloud scheduler jobs pause egress-guard --location=us-west1 --project=$adminProjectId
+     if ($LASTEXITCODE -ne 0) { throw "定期実行を一時停止できません" }
+     $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+     @{ countFrom = $now } | ConvertTo-Json -Compress | gcloud storage cp - $stateFile
+     if ($LASTEXITCODE -ne 0) { throw "egress-state.json を書き込めません" }
+     gcloud storage cat $stateFile
+   }
+   ```
+
+4. VM を起動します。
+
+   ```powershell
+   gcloud compute instances start portfolio-web --zone=us-west1-b --project=$prodProjectId
+   ```
+
+5. 手順 3 で定期実行を一時停止したときは、再開します。
+
+   ```powershell
+   gcloud scheduler jobs resume egress-guard --location=us-west1 --project=$adminProjectId
+   ```
+
+6. 10 分ほど待ち、サイトが表示されること、VM が稼働したままであること、Healthchecks.io にハートビートが届いていることを確認します。
 
 ## 請求が止まった後に復旧する手順
 
@@ -105,16 +200,16 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 > Google Cloud の公式ドキュメントの注意：請求先アカウントのリンクを解除すると、対象プロジェクト内のすべてのサービスが停止し、一部のリソースは復元できない形で削除されることがあります。また、再リンクしてもサービスが元どおり動くまで最大 24 時間かかることや、手動で再起動が必要なリソースがあります。
 
 1. **必ず原因を調べて直す**（乗っ取り・不正利用であれば先に防御手順を行い、消し忘れたリソースがあれば削除する）。
-2. **同じ月のうちに復旧するなら、当月限りの停止しきい値（`monthly-limit.json`）を設定用バケットに置く**。置かずに再リンクすると、累計が既定の ¥1,500 以上のままのため、次の予算通知で関数が再び本番プロジェクトのリンクを解除します。
-   - 月が替わってから復旧するなら、この手順は不要です（月が替わると `monthly-limit.json` は使われず、既定の ¥1,500 に戻ります）。
+2. **同じ月のうちに復旧するなら、当月限りの停止しきい値（`monthly-limit.json`）を設定用バケットに置く**。置かずに再リンクすると、累計が既定の ¥3,000 以上のままのため、次の予算通知で関数が再び本番プロジェクトのリンクを解除します。
+   - 月が替わってから復旧するなら、この手順は不要です（月が替わると `monthly-limit.json` は使われず、既定の ¥3,000 に戻ります）。
    - 月は手元の時計から作らず、状態用バケットの `month-state.json` にある `costIntervalStart` の年と月（UTC）から取ります（請求の月の区切りは日本時間とずれるため）。
    - その月の予算通知（テスト用を除く）がまだ届いておらず `month-state.json` がないときは、このコマンドは使えません。
-   - `infra/terraform/admin/` で次の PowerShell のコマンドを実行します（変更するのは `$stopAmount` だけで、既定の `1500` より大きい整数を入れます）。最後の `gcloud storage cat` で表示される中身を必ず確認してください。
+   - `infra/terraform/admin/` で次の PowerShell のコマンドを実行します（変更するのは `$stopAmount` だけで、既定の `3000` より大きい整数を入れます）。最後の `gcloud storage cat` で表示される中身を必ず確認してください。
 
    ```powershell
    & {
      $ErrorActionPreference = "Stop"
-     $stopAmount = 3000 # 既定の 1500 より大きい整数を入れる
+     $stopAmount = 5000 # 既定の 3000 より大きい整数を入れる
      $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
      if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "state_bucket_name の取得に失敗しました" }
      $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()

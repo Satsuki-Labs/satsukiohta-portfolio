@@ -2,13 +2,13 @@
 # 取り出すときは terraform output -raw <名前>。
 
 output "config_bucket_name" {
-  description = "notify.json や monthly-limit.json を配置する設定バケットの名前"
+  description = "notify.json、egress-notify.json、monthly-limit.json を配置する設定バケットの名前"
   value       = google_storage_bucket.config.name
   sensitive   = true
 }
 
 output "state_bucket_name" {
-  description = "month-state.json を保存する記録バケットの名前"
+  description = "month-state.json と egress-state.json を保存する記録バケットの名前"
   value       = google_storage_bucket.state.name
   sensitive   = true
 }

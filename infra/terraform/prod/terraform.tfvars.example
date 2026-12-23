@@ -9,5 +9,8 @@ serial_password_hash = "<serial_password_hash>"
 # VM の作成後は、使用済みのキーのままでよい（再作成するときだけ新しくする）。
 tailscale_auth_key = "<tailscale_auth_key>"
 
+# SSH の復旧中に送信拒否ルールを無効に保つときだけ指定する（既定は true）。
+# egress_deny_enabled = false
+
 cloudflare_zone_id = "<cloudflare_zone_id>"
 oracle_vm_ipv4     = "<oracle_vm_ipv4>"

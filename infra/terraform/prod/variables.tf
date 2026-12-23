@@ -43,6 +43,12 @@ variable "serial_port_enable" {
   default     = false
 }
 
+variable "egress_deny_enabled" {
+  description = "IPv4 と IPv6 の送信拒否ルールを有効にするか"
+  type        = bool
+  default     = true
+}
+
 variable "cloudflare_zone_id" {
   description = "satsukiohta.dev の Cloudflare ゾーン ID"
   type        = string
