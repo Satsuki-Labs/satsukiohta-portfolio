@@ -67,11 +67,11 @@ else
   record_fail "$label1" "2 つのアーカイブのバイト列が一致しない"
 fi
 
-# 2. アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA
+# 2. アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-daily、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA
 cases=$((cases + 1))
-label2="アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA"
+label2="アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-daily、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA"
 entries=$(tar -tzf "$archive1" | sed '/^site\/./d')
-expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api\nbin/portfolio-metrics\nsite/')
+expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api\nbin/portfolio-daily\nbin/portfolio-metrics\nsite/')
 
 tar_verbose=$(tar -tvzf "$archive1")
 detail_lines=()
@@ -80,13 +80,14 @@ while IFS= read -r line; do
 done <<< "$tar_verbose"
 
 perm_ok=1
-if (( ${#detail_lines[@]} < 5 )); then
+if (( ${#detail_lines[@]} < 6 )); then
   perm_ok=0
 else
   read -r mode0 _ _ _ _ name0 <<< "${detail_lines[0]}"
   read -r mode1 _ _ _ _ name1 <<< "${detail_lines[1]}"
   read -r mode2 _ _ _ _ name2 <<< "${detail_lines[2]}"
   read -r mode3 _ _ _ _ name3 <<< "${detail_lines[3]}"
+  read -r mode4 _ _ _ _ name4 <<< "${detail_lines[4]}"
   if [[ $mode0 != '-rw-r--r--' || $name0 != 'VERSION' ]]; then
     perm_ok=0
   fi
@@ -96,11 +97,14 @@ else
   if [[ $mode2 != '-rwxr-xr-x' || $name2 != 'bin/portfolio-api' ]]; then
     perm_ok=0
   fi
-  if [[ $mode3 != '-rwxr-xr-x' || $name3 != 'bin/portfolio-metrics' ]]; then
+  if [[ $mode3 != '-rwxr-xr-x' || $name3 != 'bin/portfolio-daily' ]]; then
+    perm_ok=0
+  fi
+  if [[ $mode4 != '-rwxr-xr-x' || $name4 != 'bin/portfolio-metrics' ]]; then
     perm_ok=0
   fi
   # site/ のファイル名はページの変更で変わるため、種類と権限だけを確かめる。
-  for line in "${detail_lines[@]:4}"; do
+  for line in "${detail_lines[@]:5}"; do
     if [[ $line != '-rw-r--r-- '* && ! ( $line == 'drwxr-xr-x '* && $line == */ ) ]]; then
       perm_ok=0
     fi
@@ -124,8 +128,8 @@ else
   record_pass "$label2"
 fi
 
-# 3. bin/portfolio-api と bin/portfolio-metrics は、それぞれ Linux amd64 の実行ファイル
-for name in portfolio-api portfolio-metrics; do
+# 3. bin/portfolio-api、bin/portfolio-daily、bin/portfolio-metrics は、それぞれ Linux amd64 の実行ファイル
+for name in portfolio-api portfolio-daily portfolio-metrics; do
   cases=$((cases + 1))
   label3="bin/${name} は Linux amd64 の実行ファイル"
   bin="${extract_dir}/bin/${name}"

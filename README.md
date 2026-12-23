@@ -18,6 +18,7 @@
 
 ```
 cmd/api/             # Go の API サーバーのエントリポイント
+cmd/daily/           # UptimeRobot の応答時間と障害を取り込む日次ジョブと結合テスト
 cmd/deploy/          # GitHub Pages から新しいバージョンを取得・適用するジョブと結合テスト
 cmd/metrics/         # 使用率を 1 分ごとに DB に保存するプログラムと結合テスト
 db/                  # PostgreSQL のロール・マイグレーション・権限と制約のテスト
@@ -32,6 +33,7 @@ infra/
     ├── api/         # API サーバーの systemd ユニットと反映スクリプト
     ├── backup/      # DB のバックアップ（暗号化して Oracle の Object Storage に送る）とリストア
     ├── base/        # VM の初期設定（sshd、zram）
+    ├── daily/       # 日次ジョブの systemd ユニット、タイマー、適用スクリプト
     ├── deploy/      # デプロイジョブの配置、定期実行、手動ロールバック
     ├── firewall/    # iptables / ip6tables / ipset
     ├── metrics/     # 使用率の取得の systemd ユニット、タイマー、適用スクリプト
@@ -42,6 +44,7 @@ infra/
     ├── measure/     # メモリ測定用のスクリプト
     └── lib/         # 設定変更の自動ロールバック
 internal/api/        # API のハンドラー・ミドルウェア・結合テスト
+internal/job/        # ジョブ共通の DB 接続とスクリプトの実行処理
 web/                 # サイトのソース（Astro）
 scripts/             # 秘密情報や IP アドレスの混入チェック（pre-commit と CI）
 ```

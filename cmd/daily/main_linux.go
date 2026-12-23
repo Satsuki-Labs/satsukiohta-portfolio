@@ -1,0 +1,244 @@
+// portfolio-daily は監視データを取り込み、JST の日付ごとに集計する。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Satsuki-Labs/satsukiohta-portfolio/internal/job"
+	"github.com/jackc/pgx/v5"
+)
+
+var jst = time.FixedZone("JST", 9*60*60)
+
+const day = 24 * time.Hour
+
+type config struct {
+	dsn, exe, credentials, notify, ping                               string
+	api, monitorURL, monitorID, startDate                             string
+	timeout, dbTimeout, retry, requestTimeout, sendTimeout, killGrace time.Duration
+	now                                                               func(context.Context, *pgx.Conn) (time.Time, error)
+}
+
+func defaults() config {
+	return config{
+		dsn:            "host=/var/run/postgresql dbname=portfolio user=portfolio_daily",
+		exe:            "/proc/self/exe",
+		credentials:    os.Getenv("CREDENTIALS_DIRECTORY"),
+		notify:         "/usr/local/sbin/portfolio-notify.sh",
+		ping:           "/usr/local/sbin/portfolio-ping.sh",
+		api:            "https://api.uptimerobot.com/v3",
+		monitorURL:     "https://satsukiohta.dev/api/health",
+		monitorID:      os.Getenv("UPTIMEROBOT_MONITOR_ID"),
+		startDate:      os.Getenv("UPTIMEROBOT_START_DATE"),
+		timeout:        8 * time.Minute,
+		dbTimeout:      10 * time.Second,
+		retry:          time.Second,
+		requestTimeout: 30 * time.Second,
+		sendTimeout:    time.Minute,
+		killGrace:      3 * time.Second,
+		now: func(ctx context.Context, db *pgx.Conn) (time.Time, error) {
+			var now time.Time
+			err := db.QueryRow(ctx, "SELECT now()").Scan(&now)
+			return now, err
+		},
+	}
+}
+
+func main() {
+	log.SetFlags(0)
+	os.Exit(execute(context.Background(), defaults(), os.Args[1:]))
+}
+
+func parseDate(s string) (time.Time, error) {
+	d, err := time.ParseInLocation(time.DateOnly, s, jst)
+	if err != nil || d.Year() < 1 {
+		return time.Time{}, errors.New("日付の形式が不正です")
+	}
+	return d, nil
+}
+
+func execute(ctx context.Context, c config, args []string, additional ...task) int {
+	var target time.Time
+	var err error
+	if len(args) == 1 && args[0] != "auto" {
+		target, err = parseDate(args[0])
+	}
+	if len(args) != 1 || err != nil {
+		log.Print("使い方: portfolio-daily auto | YYYY-MM-DD")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	if err := run(ctx, c, target, additional); err != nil {
+		log.Print(oneLine(err))
+		return 1
+	}
+	return 0
+}
+
+func oneLine(err error) string {
+	return strings.NewReplacer("\n", " ", "\r", " ").Replace(err.Error())
+}
+
+type task struct {
+	name      string
+	firstDate time.Time
+	run       func(context.Context, pgx.Tx, int64, time.Time) error
+}
+
+type batch struct {
+	config
+	db         *pgx.Conn
+	now, today time.Time
+	version    string
+	failures   []failure
+	expired    []targetDay
+}
+
+func run(ctx context.Context, c config, target time.Time, additional []task) error {
+	exe, err := os.Readlink(c.exe)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "..", "VERSION"))
+	if err != nil {
+		return err
+	}
+	b := batch{config: c, version: strings.TrimSuffix(string(data), "\n")}
+	if !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(b.version) {
+		return errors.New("VERSION が不正です")
+	}
+
+	var tasks []task
+	var u *uptimeRobot
+	if c.monitorID != "none" {
+		id, idErr := strconv.ParseUint(c.monitorID, 10, 64)
+		start, dateErr := parseDate(c.startDate)
+		if idErr != nil || id == 0 || dateErr != nil {
+			return errors.New("UptimeRobot のモニター ID または開始日が不正です")
+		}
+		u = newUptimeRobot(c, id, start)
+		tasks = append(tasks, task{uptimeRobotTask, start, u.collect})
+	}
+	tasks = append(tasks, additional...)
+	if err := b.connect(ctx); err != nil {
+		return err
+	}
+	defer func() { b.db.Close(ctx) }()
+	now, err := c.now(ctx, b.db)
+	if err != nil {
+		return err
+	}
+	b.now = now.In(jst)
+	b.today = time.Date(b.now.Year(), b.now.Month(), b.now.Day(), 0, 0, 0, 0, jst)
+	manual := !target.IsZero()
+	if manual {
+		if target.Before(b.today.Add(-30*day)) || !target.Before(b.today) ||
+			target.Equal(b.today.Add(-day)) && b.now.Hour() < 7 {
+			return errors.New("指定日は取り込みの対象外です")
+		}
+		var eligible []task
+		for _, t := range tasks {
+			if !target.Before(t.firstDate) {
+				eligible = append(eligible, t)
+			}
+		}
+		if len(eligible) == 0 {
+			return errors.New("指定日に有効な処理がありません")
+		}
+		tasks = eligible
+	}
+
+	if u != nil && (!manual || !target.Before(u.start)) {
+		u.sampleErr = u.saveSamples(ctx, b.db, b.now)
+		if u.sampleErr != nil {
+			log.Printf("%s: %s", uptimeRobotTask, oneLine(u.sampleErr))
+		}
+	}
+	if manual {
+		return b.manual(ctx, tasks, target)
+	}
+	if b.now.Hour() < 7 {
+		return b.send(ctx)
+	}
+	for _, t := range tasks {
+		for date := b.today.Add(-7 * day); date.Before(b.today); date = date.Add(day) {
+			if date.Before(t.firstDate) {
+				continue
+			}
+			if err := b.process(ctx, t, date); err != nil {
+				return err
+			}
+		}
+		if b.now.Hour() >= 10 {
+			if err := b.findExpired(ctx, t); err != nil {
+				return err
+			}
+		}
+	}
+	if u != nil {
+		if err := b.finishSamples(ctx, u); err != nil {
+			return err
+		}
+	}
+	return b.send(ctx)
+}
+
+func (b *batch) manual(ctx context.Context, tasks []task, target time.Time) error {
+	for _, t := range tasks {
+		if err := b.process(ctx, t, target); err != nil {
+			return err
+		}
+	}
+	if len(b.failures) > 0 {
+		return errors.New("指定日の取り込みに失敗しました")
+	}
+	return nil
+}
+
+func (b *batch) send(ctx context.Context) error {
+	send, cancel := context.WithTimeout(ctx, b.sendTimeout)
+	defer cancel()
+	if b.now.Hour() >= 10 && len(b.failures)+len(b.expired) > 0 {
+		if err := job.Script(send, b.killGrace, message(b.now, b.failures, b.expired), b.notify); err != nil {
+			return err
+		}
+		for _, d := range b.expired {
+			if _, err := b.db.Exec(send, `WITH started AS (
+ INSERT INTO daily_job_runs(task,target_date,event,job_version) VALUES ($1,$2,'started',$3)
+ RETURNING daily_job_run_id,task,target_date)
+ INSERT INTO daily_job_runs(task,target_date,event,started_run_id,failure_reason)
+ SELECT task,target_date,'failed',daily_job_run_id,'expired' FROM started`, d.name, d.date, b.version); err != nil {
+				return err
+			}
+		}
+	}
+	return job.Script(send, b.killGrace, "", b.ping, "hc-ping-daily")
+}
+
+type codedError struct {
+	code string
+	err  error
+}
+
+func (e *codedError) Error() string { return fmt.Sprintf("%s: %v", e.code, e.err) }
+func (e *codedError) Unwrap() error { return e.err }
+func reason(err error) string {
+	var e *codedError
+	if errors.As(err, &e) {
+		return e.code
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "internal_error"
+}

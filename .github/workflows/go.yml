@@ -66,12 +66,14 @@ jobs:
           sudo bash db/tests/test-deploys.sh
           sudo bash db/tests/test-visitors-usage.sh
           sudo bash db/tests/test-daily-job.sh
+          sudo bash db/tests/test-availability.sh
 
-      - name: Create API, deploy, and metrics users
+      - name: Create API, deploy, metrics, and daily users
         run: |
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_api
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_deploy
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_metrics
+          sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_daily
 
       - name: Run API integration tests
         run: |
@@ -102,6 +104,19 @@ jobs:
             PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' \
             PORTFOLIO_TEST_ADMIN_DSN='host=/var/run/postgresql dbname=portfolio user=portfolio_daily' \
             /tmp/metrics.test -test.v
+
+      - name: Run daily integration tests
+        run: |
+          # テスト後に履歴と確定値を削除するため、CI のこのステップでだけ管理用の接続を許可する。
+          printf '%s\n' 'portfolio portfolio_daily postgres' 'portfolio postgres postgres' | sudo tee -a /etc/postgresql/16/main/pg_ident.conf >/dev/null
+          sudo sed -i '1i local portfolio postgres peer map=portfolio' /etc/postgresql/16/main/pg_hba.conf
+          sudo systemctl reload postgresql@16-main.service
+          go test -c -o /tmp/daily.test ./cmd/daily/
+          cd /tmp
+          sudo -u portfolio_daily env \
+            PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' \
+            PORTFOLIO_TEST_ADMIN_DSN='host=/var/run/postgresql dbname=portfolio user=postgres' \
+            /tmp/daily.test -test.v
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

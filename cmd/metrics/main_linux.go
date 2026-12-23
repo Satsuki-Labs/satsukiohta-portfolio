@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Satsuki-Labs/satsukiohta-portfolio/internal/job"
 )
 
 type config struct {
@@ -74,5 +76,5 @@ func run(ctx context.Context, c config) error {
 	if err := errors.Join(cleanErr, readErr, loadStateErr, saveErr, insertErr, alertErr); err != nil {
 		return err
 	}
-	return c.script(send, "", c.ping, "hc-ping-metrics")
+	return job.Script(send, c.killGrace, "", c.ping, "hc-ping-metrics")
 }
