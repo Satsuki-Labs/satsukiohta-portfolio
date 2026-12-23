@@ -18,7 +18,7 @@
 - `make-realip-conf.sh`：VM の ipset（`cloudflare-v6`）から `/etc/nginx/portfolio/cloudflare-realip.conf` を生成するスクリプト
 - `make-origin-csr.sh`：VM 内で Origin CA 用の秘密鍵（`/etc/ssl/portfolio/origin.key`）と CSR を生成するスクリプト
 - `make-aop-cert.sh`：手元の PC（Git for Windows の bash 等）で mTLS 用の独自 CA とクライアント証明書を作成するスクリプト
-- `portfolio-cert-check.sh`：3 つの証明書ファイルの有効期限を読み取り専用で確認するスクリプト（`/usr/local/sbin/` に配置）
+- `portfolio-cert-check.sh`：3 つの証明書ファイルの有効期限と、`/etc/portfolio/expires.d/` に書いた URL の期限を読み取り専用で確認するスクリプト（`/usr/local/sbin/` に配置）
 - `portfolio-cert-check.service`：`portfolio-cert-check.sh` を実行する oneshot ユニット（`/etc/systemd/system/` に配置）
 - `portfolio-cert-check.timer`：毎日 JST 07:25 に `portfolio-cert-check.service` を動かすタイマー（`/etc/systemd/system/` に配置）
 - `apply-nginx.sh`：前提確認・バックアップ・Nginx 設定と証明書の有効期限の監視の配置・検証・反映を行うスクリプト
@@ -140,6 +140,16 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 ### 11. 接続できなかったとき
 
 手順 7〜9 で接続できない場合は、先に進まず原因を調べます。
+
+## URL の期限の監視
+
+証明書のほかに期限を監視するものは、`/etc/portfolio/expires.d/` に 1 件 1 ファイルで置きます。中身は期限の日付 1 行（`YYYY-MM-DD`、UTC）で、URL などの値は書きません。`portfolio-cert-check.sh` がファイル名の順に読み、その日の 0:00（UTC）に切れるものとして、証明書と同じ基準で判定します。
+
+- 残り 60 日以下は `[要確認]`、期限切れと形式の誤りは `[NG]` です。
+- ディレクトリがないか空のときは、証明書だけを確認します。
+- `portfolio-backup.timer` が配置されているのに `backup-write-url` がなければ、`[NG]` です。
+
+今あるのは、[DB のバックアップ](../backup/README.md)の書き込み用の URL の `backup-write-url` だけです。
 
 ## `/api/` のプロキシとレート制限
 

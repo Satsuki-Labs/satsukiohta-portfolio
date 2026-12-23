@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）の通知・死活監視設定手順
 
-本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。5 分おきの[デプロイジョブ](../deploy/README.md)も、同じ送信スクリプトを使います。
+本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書と URL の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。5 分おきの[デプロイジョブ](../deploy/README.md)と、毎日 10:30 の [DB のバックアップ](../backup/README.md)も、同じ送信スクリプトを使います。
 
 - **Slack 通知**：本番 VM は IPv6 のみのため、自分の Cloudflare Worker（`portfolio-slack-relay`）に送り、Worker が Slack の Incoming Webhook に中継します。Slack 中継 Worker への送信処理および接続先情報の参照は `portfolio-notify.sh` のみに集約しています。
 - **死活監視（Healthchecks.io）**：通知不要な回、または Slack 送信に成功した回のみ ping（HTTP GET）を送信します。Slack 送信に失敗した回は ping を送らないため、Healthchecks.io 側でタイムアウト（未着）として検知できます。
@@ -12,7 +12,7 @@
 |---|---|---|
 | `portfolio-notify.sh` | `/usr/local/sbin/portfolio-notify.sh` | 標準入力から受け取ったメッセージを Slack 中継 Worker へ送信する |
 | `portfolio-ping.sh` | `/usr/local/sbin/portfolio-ping.sh` | 指定したチェック名の Healthchecks.io へ ping（GET）を 1 回送信する |
-| `portfolio-run-report.sh` | `/usr/local/sbin/portfolio-run-report.sh` | 定期チェックを実行して出力を journal に記録し、結果に応じて Slack 通知と ping を行う |
+| `portfolio-run-report.sh` | `/usr/local/sbin/portfolio-run-report.sh` | 定期チェックや DB のバックアップを実行して出力を journal に記録し、結果に応じて Slack 通知と ping を行う |
 | `portfolio-notify-test.sh` | `/usr/local/sbin/portfolio-notify-test.sh` | テスト通知用メッセージを `portfolio-notify.sh` に渡して送信する |
 | `portfolio-notify-test.service` | `/etc/systemd/system/portfolio-notify-test.service` | 手動実行用の通知テストサービス（タイマーなし） |
 | `portfolio-health.service.d/notify.conf` | `/etc/systemd/system/portfolio-health.service.d/notify.conf` | `portfolio-health.service` の `ExecStart` を `portfolio-run-report.sh` でラップし、必要なクレデンシャルを渡す drop-in |
@@ -26,11 +26,13 @@
 |---|---|---|---|
 | `SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL | Worker（`portfolio-slack-relay`） | Slack のアプリの Incoming Webhooks の画面で再表示できる |
 | `RELAY_KEY` | Slack 中継 Worker の認証キー（32 文字以上のランダムな文字列、英数字と `-`・`_` のみ。`put-credential.sh` が検査する。`slack-relay-key` と同じ値） | Worker（`portfolio-slack-relay`） | 正本は Bitwarden（Cloudflare からは読み出せず、VM のファイルは VM を作り直すと失われる）。Bitwarden から失ったら作り直し、Worker と VM の両方に登録し直す |
-| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-deploy.service`、`portfolio-notify-test.service`） | Worker の「Domains」（2026-12 時点）のホスト名から組み立て直せる |
-| `slack-relay-key` | Slack 中継 Worker の認証キー（`RELAY_KEY` と同じ値） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-deploy.service`、`portfolio-notify-test.service`） | `RELAY_KEY` と同じ |
+| `slack-relay-url` | Slack 中継 Worker の URL（末尾 `/notify` まで） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-deploy.service`、`portfolio-backup.service`、`portfolio-notify-test.service`） | Worker の「Domains」（2026-12 時点）のホスト名から組み立て直せる |
+| `slack-relay-key` | Slack 中継 Worker の認証キー（`RELAY_KEY` と同じ値） | VM（`/etc/credstore/` 経由で `portfolio-health.service`、`portfolio-cert-check.service`、`portfolio-deploy.service`、`portfolio-backup.service`、`portfolio-notify-test.service`） | `RELAY_KEY` と同じ |
 | `hc-ping-health` | 毎朝の日次ヘルスチェック（07:20）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-health.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 | `hc-ping-cert-check` | 毎朝の証明書の有効期限の監視（07:25）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-cert-check.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 | `hc-ping-deploy` | [デプロイジョブ](../deploy/README.md) 用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-deploy.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
+| `hc-ping-backup` | [DB のバックアップ](../backup/README.md)（10:30）用の Healthchecks.io Ping URL | VM（`/etc/credstore/` 経由で `portfolio-backup.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
+| `backup-write-url` | [DB のバックアップ](../backup/README.md)の書き込み用の URL（Oracle の Object Storage の事前認証済みリクエスト） | VM（`/etc/credstore/` 経由で `portfolio-backup.service`） | 再表示できない。[作り直す](../backup/README.md#url-の作成と作り直し) |
 
 ## 前提
 
@@ -83,7 +85,7 @@
    sudo ~/server/notify/put-credential.sh hc-ping-cert-check
    ```
 
-   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。`hc-ping-deploy` は[デプロイジョブの準備](../deploy/README.md#準備)で登録するため、この時点では「なし」で構いません。
+   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。`hc-ping-deploy` は[デプロイジョブの準備](../deploy/README.md#準備)、`hc-ping-backup` と `backup-write-url` は [DB のバックアップの適用](../backup/README.md#適用)で登録するため、この時点では「なし」で構いません。
 
    ```bash
    sudo ~/server/notify/put-credential.sh --list

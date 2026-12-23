@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily backup of the portfolio database at 10:30 JST
+
+[Timer]
+OnCalendar=*-*-* 10:30:00 Asia/Tokyo
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

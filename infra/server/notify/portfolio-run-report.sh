@@ -51,22 +51,30 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "${seen_sep}" -eq 1 && $# -ge 1 ]] || usage_error "-- の後ろに実行するコマンドがありません"
-[[ "${check_name}" == "health" || "${check_name}" == "cert-check" ]] || usage_error "--name は health または cert-check を指定してください"
+[[ "${check_name}" == "health" || "${check_name}" == "cert-check" || "${check_name}" == "backup" ]] || usage_error "--name は health、cert-check、backup のいずれかを指定してください"
 [[ "${ping_name}" =~ ^hc-ping-[a-z0-9-]+$ ]] || usage_error "--ping は hc-ping- で始まる英小文字・数字・ハイフンを指定してください"
 [[ "${slack_on}" == "ng" || "${slack_on}" == "warn" ]] || usage_error "--slack-on は ng または warn を指定してください"
-if [[ "${check_name}" == "health" && "${slack_on}" == "warn" ]]; then
-  usage_error "--name health では --slack-on warn を指定できません"
+if [[ "${check_name}" != "cert-check" && "${slack_on}" == "warn" ]]; then
+  usage_error "--name ${check_name} では --slack-on warn を指定できません"
 fi
 
 cmd=("$@")
 
-if [[ "${check_name}" == "health" ]]; then
-  unit_name="portfolio-health.service"
-  runbook_path="infra/server/updates/README.md"
-else
-  unit_name="portfolio-cert-check.service"
-  runbook_path="infra/server/nginx/README.md"
-fi
+backup_runbook_path="infra/server/backup/README.md"
+case "${check_name}" in
+  health)
+    unit_name="portfolio-health.service"
+    runbook_path="infra/server/updates/README.md"
+    ;;
+  cert-check)
+    unit_name="portfolio-cert-check.service"
+    runbook_path="infra/server/nginx/README.md"
+    ;;
+  backup)
+    unit_name="portfolio-backup.service"
+    runbook_path="${backup_runbook_path}"
+    ;;
+esac
 
 work_dir=""
 trap 'if [[ -n "${work_dir}" ]]; then rm -rf -- "${work_dir}"; fi' EXIT
@@ -114,7 +122,12 @@ warn_count="${#warn_lines[@]}"
 
 # 3. 送信する文面を決める（順番を変えない）。
 kind=""
-if (( ng_count >= 1 )); then
+if [[ "${check_name}" == "backup" ]]; then
+  # バックアップは、[NG] の行がなくても、失敗したら I を送る。
+  if (( cmd_rc != 0 || ng_count >= 1 )); then
+    kind="I"
+  fi
+elif (( ng_count >= 1 )); then
   if [[ "${check_name}" == "health" ]]; then
     kind="A"
   else
@@ -149,6 +162,9 @@ format_cert_body() {
       ;;
     "/etc/nginx/portfolio/aop-ca.crt:"*)
       printf 'mTLS CA 証明書（/etc/nginx/portfolio/aop-ca.crt）%s' "${body#/etc/nginx/portfolio/aop-ca.crt}"
+      ;;
+    "/etc/portfolio/expires.d/backup-write-url:"*)
+      printf 'DB のバックアップの書き込み URL%s' "${body#/etc/portfolio/expires.d/backup-write-url}"
       ;;
     *)
       printf '%s' "${body}"
@@ -216,14 +232,18 @@ build_message() {
       printf '```'
       ;;
     B)
-      printf '<!channel> ⚠️ *[portfolio-web] 証明書の有効期限が近づいています*\n\n'
-      printf 'prod の VM で、有効期限が 60 日以内の証明書が %d 件あります%s。\n' "${warn_count}" "${summary_paren}"
+      printf '<!channel> ⚠️ *[portfolio-web] 有効期限が近づいています*\n\n'
+      printf 'prod の VM で、有効期限まで 60 日以内のものが %d 件あります%s。\n' "${warn_count}" "${summary_paren}"
       write_bullet_lines "・" "・" "${warn_lines[@]}"
-      printf '\n期限が切れるとサイトが表示できなくなります。余裕のあるうちに、この通知を AI に渡して更新を進めてください（更新するまで毎朝届きます）。'
+      printf '\n証明書の期限が切れると、サイトが表示できなくなります。\n'
+      printf '書き込み URL の期限が切れると、サイトは稼働したまま、DB のバックアップが止まります。\n\n'
+      printf '余裕のあるうちに、この通知を AI に渡して更新を進めてください（更新するまで毎朝届きます）。'
       ;;
     C)
-      printf '<!channel> 🚨 *[portfolio-web] 証明書の確認で異常が見つかりました*\n\n'
-      printf 'prod の VM の証明書の確認で、異常が %d 件見つかりました。サイトが表示できなくなっているおそれがあります。\n' "${ng_count}"
+      printf '<!channel> 🚨 *[portfolio-web] 有効期限の確認で異常が見つかりました*\n\n'
+      printf 'prod の VM で、有効期限に関する異常が %d 件見つかりました。\n' "${ng_count}"
+      printf '証明書が期限切れの場合は、サイトが表示できなくなっているおそれがあります。\n'
+      printf '書き込み URL が期限切れの場合は、サイトは稼働したまま、DB のバックアップが止まります。\n\n'
       printf 'すぐに下のメモを AI に渡して、状況の確認と対応を進めてください。\n\n'
       printf '```\n'
       printf '日時: %s\n' "${now_jst}"
@@ -237,7 +257,8 @@ build_message() {
         write_bullet_lines "- [要確認] " "- " "${warn_lines[@]}"
       fi
       printf 'ログ確認: sudo journalctl -u %s -n 50 --no-pager\n' "${unit_name}"
-      printf '手順書: %s\n' "${runbook_path}"
+      printf '手順書（証明書）: %s\n' "${runbook_path}"
+      printf '手順書（DB のバックアップ）: %s\n' "${backup_runbook_path}"
       printf '```'
       ;;
     D)
@@ -250,6 +271,29 @@ build_message() {
       printf 'ユニット: %s\n' "${unit_name}"
       printf '結果: 途中で終了（終了コード %d / [NG] の出力なし）\n' "${cmd_rc}"
       printf 'ログ確認: sudo journalctl -u %s -n 50 --no-pager\n' "${unit_name}"
+      printf '```'
+      ;;
+    I)
+      printf '<!channel> 🚨 *[portfolio-web] DB のバックアップに失敗しました*\n\n'
+      printf 'prod の VM で、今日の分の DB のバックアップが取れていません。サイトは稼働しています。\n'
+      printf '明日の 10:30 に自動で再実行します。取得済みのバックアップは、それぞれ取得から 30 日後に削除されます。\n\n'
+      printf '下のメモを AI に渡して、原因の確認と対応を進めてください。\n\n'
+      printf '```\n'
+      printf '日時: %s\n' "${now_jst}"
+      printf '対象: portfolio-web（prod の VM / Tailscale 経由の SSH）\n'
+      printf 'ユニット: %s\n' "${unit_name}"
+      if (( ng_count == 0 )); then
+        printf '結果: 途中で終了（終了コード %d / [NG] の出力なし）\n' "${cmd_rc}"
+      else
+        if (( has_summary )); then
+          result_line="OK ${sum_ok} / NG ${sum_ng}"
+        fi
+        printf '結果: %s\n' "${result_line}"
+        printf '異常:\n'
+        write_bullet_lines "- [NG] " "- " "${ng_lines[@]}"
+      fi
+      printf 'ログ確認: sudo journalctl -u %s -n 50 --no-pager\n' "${unit_name}"
+      printf '手順書: %s\n' "${runbook_path}"
       printf '```'
       ;;
   esac

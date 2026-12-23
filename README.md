@@ -29,6 +29,7 @@ infra/
 ├── workers/         # Cloudflare Workers（Slack 中継用）
 └── server/
     ├── api/         # API サーバーの systemd ユニットと反映スクリプト
+    ├── backup/      # DB のバックアップ（暗号化して Oracle の Object Storage に送る）とリストア
     ├── base/        # VM の初期設定（sshd、zram）
     ├── deploy/      # デプロイジョブの配置、定期実行、手動ロールバック
     ├── firewall/    # iptables / ip6tables / ipset
