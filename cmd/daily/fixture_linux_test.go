@@ -286,6 +286,12 @@ func (f *fixture) journal(at, transport string, message any) {
 	f.journalRow(at, transport, string(row))
 }
 
+func (f *fixture) sample(at string, ms int) {
+	f.Helper()
+	_, err := f.admin.Exec(f.Context(), "INSERT INTO response_time_samples VALUES ($1,$2)", jstTime(at), ms)
+	must(f.T, err)
+}
+
 func (f *fixture) usage(at string, cpu, memory, disk, load float64) {
 	f.Helper()
 	_, err := f.admin.Exec(f.Context(), "INSERT INTO resource_usage_samples VALUES ($1,$2,$3,$4,$5)", jstTime(at), cpu, memory, disk, load)
