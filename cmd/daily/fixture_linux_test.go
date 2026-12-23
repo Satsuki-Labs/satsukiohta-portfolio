@@ -1,7 +1,9 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,27 @@ const (
 	statsPath   = monitorPath + "/stats/response-time"
 	emptyStats  = `{"data_points":0,"time_series":[]}`
 )
+
+// journal の各行は「時刻（マイクロ秒）、_TRANSPORT、出力する JSON」のタブ区切り。
+const fakeJournalctl = `#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+since=0 until=9999999999 lines=1000000 transport=
+for arg; do
+  case "$arg" in
+    --quiet|--no-pager|--output=json|--output-fields=MESSAGE) ;;
+    --since=@*) since="${arg#*@}" ;;
+    --until=@*) until="${arg#*@}" ;;
+    --lines=+*) lines="${arg#*+}" ;;
+    _TRANSPORT=*) transport="${arg#*=}" ;;
+    *) exit 1 ;;
+  esac
+done
+if [ -f journal-warning ]; then cat journal-warning >&2; fi
+awk -F '\t' -v since="$since" -v until="$until" -v lines="$lines" -v transport="$transport" \
+  '$1 >= since * 1000000 && $1 <= until * 1000000 && (transport == "" || $2 == transport) && n++ < lines { print $3 }' journal
+test ! -f journal-fail
+`
 
 type fixture struct {
 	*testing.T
@@ -62,6 +85,9 @@ func setup(t *testing.T) *fixture {
 		defer cancel()
 		_, err := f.admin.Exec(ctx, `DELETE FROM server_block_counts WHERE daily_job_run_id IN
  (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
+ DELETE FROM nginx_request_duration_counts WHERE daily_job_run_id IN (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
+ DELETE FROM daily_resource_usage WHERE daily_job_run_id IN (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
+ DELETE FROM resource_usage_samples WHERE sampled_at >= '2000-12-01 00:00+09' AND sampled_at < '2001-02-01 00:00+09';
  DELETE FROM daily_availability WHERE daily_job_run_id IN (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
  DELETE FROM outage_events WHERE daily_job_run_id IN (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
  DELETE FROM response_time_samples WHERE sampled_at >= '2000-12-01 00:00+09' AND sampled_at < '2001-02-01 00:00+09';
@@ -92,6 +118,11 @@ echo ping >> sent
 	f.startDate = "2001-01-19"
 	f.monitorID = "1"
 	f.monitorURL = "https://monitor.invalid/api/health"
+	f.resourceUsageStart, f.kernelLogStart, f.nginxLogStart = "none", "none", "none"
+	f.nginxLogs = filepath.Join(f.dir, "nginx")
+	must(t, os.Mkdir(f.nginxLogs, 0700))
+	f.journalctl = f.write("journalctl", fakeJournalctl)
+	f.write("journal", "")
 	f.now = func(context.Context, *pgx.Conn) (time.Time, error) { return f.at.UTC(), nil }
 	f.serve(nil)
 	return f
@@ -201,4 +232,62 @@ func incidentJSON(id, start, end string) string {
 
 func (f *fixture) events(events ...string) {
 	f.respond("/incidents", 200, `{"data":[`+strings.Join(events, ",")+`]}`)
+}
+
+func jstTime(s string) time.Time {
+	at, err := time.ParseInLocation("2006-01-02T15:04:05", s, jst)
+	if err != nil {
+		panic(err)
+	}
+	return at
+}
+
+// nginx は、ログのファイルを作る。名前が .gz で終わるものは圧縮する。
+func (f *fixture) nginx(name string, lines ...string) string {
+	f.Helper()
+	file, err := os.Create(filepath.Join(f.nginxLogs, name))
+	must(f.T, err)
+	defer file.Close()
+	body := strings.Join(lines, "")
+	if !strings.HasSuffix(name, ".gz") {
+		_, err = file.WriteString(body)
+		must(f.T, err)
+		return file.Name()
+	}
+	gz := gzip.NewWriter(file)
+	_, err = gz.Write([]byte(body))
+	must(f.T, err)
+	must(f.T, gz.Close())
+	return file.Name()
+}
+
+func nginxLine(at, request, status, userAgent, seconds, verify string) string {
+	return fmt.Sprintf(`- - [%s] "%s" %s 10 "-" "%s" rt=%s client_verify="%s" peer=-`+"\n",
+		jstTime(at).UTC().Format("02/Jan/2006:15:04:05 -0700"), request, status, userAgent, seconds, verify)
+}
+
+func pageView(at string) string {
+	return nginxLine(at, "GET / HTTP/1.1", "200", "Mozilla/5.0", "0.001", "SUCCESS")
+}
+
+func (f *fixture) journalRow(at, transport, row string) {
+	f.Helper()
+	file, err := os.OpenFile(filepath.Join(f.dir, "journal"), os.O_APPEND|os.O_WRONLY, 0)
+	must(f.T, err)
+	defer file.Close()
+	_, err = fmt.Fprintf(file, "%d\t%s\t%s\n", jstTime(at).UnixMicro(), transport, row)
+	must(f.T, err)
+}
+
+func (f *fixture) journal(at, transport string, message any) {
+	f.Helper()
+	row, err := json.Marshal(map[string]any{"__REALTIME_TIMESTAMP": fmt.Sprint(jstTime(at).UnixMicro()), "MESSAGE": message})
+	must(f.T, err)
+	f.journalRow(at, transport, string(row))
+}
+
+func (f *fixture) usage(at string, cpu, memory, disk, load float64) {
+	f.Helper()
+	_, err := f.admin.Exec(f.Context(), "INSERT INTO resource_usage_samples VALUES ($1,$2,$3,$4,$5)", jstTime(at), cpu, memory, disk, load)
+	must(f.T, err)
 }

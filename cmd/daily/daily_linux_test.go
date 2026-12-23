@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -375,5 +381,316 @@ func TestDaily(t *testing.T) {
 		}
 		f.check("SELECT count(*)=2 FROM daily_job_runs")
 		f.sent("ping")
+	})
+}
+
+func TestDailyLogs(t *testing.T) {
+	const old, noon = "2001-01-18T12:00:00", "2001-01-19T12:00:00"
+	start := func(t *testing.T) *fixture {
+		f := setup(t)
+		f.monitorID = "none"
+		return f
+	}
+	t.Run("使用率の 1 日分を集計し、平均、最大、p95、件数を保存する。前日の 23:59 と翌日の 0:00 の行は数えない", func(t *testing.T) {
+		f := start(t)
+		f.resourceUsageStart = "2001-01-19"
+		f.usage("2001-01-18T23:59:00", 100, 100, 100, 100)
+		f.usage("2001-01-19T00:00:00", 10, 20, 30, 1)
+		f.usage("2001-01-19T23:59:00", 30, 60, 50, 3)
+		f.usage("2001-01-20T00:00:00", 100, 100, 100, 100)
+		f.run("auto", 0)
+		f.check(`SELECT count(*)=1 FROM daily_resource_usage u JOIN daily_job_runs r USING(daily_job_run_id,target_date)
+ WHERE r.task='resource_usage' AND r.event='started' AND u.target_date='2001-01-19'
+ AND (cpu_percent_avg,cpu_percent_max,cpu_percent_p95)=(20,30,29)
+ AND (memory_percent_avg,memory_percent_max,memory_percent_p95)=(40,60,58)
+ AND (disk_percent_avg,disk_percent_max,disk_percent_p95)=(40,50,49)
+ AND (load_average_avg,load_average_max,load_average_p95)=(2,3,2.9)
+ AND sample_count=2 AND expected_sample_count=1440`)
+		f.sent("ping")
+	})
+	t.Run("使用率の生データが 1 件もない日は、件数を 0、値を NULL にして保存する", func(t *testing.T) {
+		f := start(t)
+		f.resourceUsageStart = "2001-01-19"
+		f.run("auto", 0)
+		f.check(`SELECT count(*)=1 FROM daily_resource_usage WHERE target_date='2001-01-19' AND sample_count=0 AND expected_sample_count=1440
+ AND num_nulls(cpu_percent_avg,cpu_percent_max,cpu_percent_p95,memory_percent_avg,memory_percent_max,memory_percent_p95,
+ disk_percent_avg,disk_percent_max,disk_percent_p95,load_average_avg,load_average_max,load_average_p95)=12`)
+	})
+	t.Run("30 日を過ぎた使用率の生データは、確定値がある日の分だけを削除する", func(t *testing.T) {
+		f := start(t)
+		f.resourceUsageStart = "2000-12-19"
+		f.run("2000-12-21", 0)
+		f.at = f.at.Add(day)
+		f.run("2000-12-22", 0)
+		f.usage("2000-12-20T23:59:00", 1, 1, 1, 1)
+		f.usage("2000-12-21T23:59:00", 2, 2, 2, 2)
+		f.usage("2000-12-22T00:00:00", 3, 3, 3, 3)
+		remaining := `SELECT array_agg(cpu_percent::int ORDER BY sampled_at)=$1::int[]
+ FROM resource_usage_samples WHERE sampled_at<'2001-01-01 00:00+09'`
+		f.resourceUsageStart = "none"
+		f.run("auto", 0)
+		f.check(remaining, []int32{1, 2, 3})
+		f.resourceUsageStart = "2000-12-19"
+		f.run("auto", 0)
+		f.check(remaining, []int32{1, 3})
+	})
+	t.Run("Nginx のログは、2 つのファイルと圧縮したファイルにまたがる 1 日分を、JST の日付で数える", func(t *testing.T) {
+		f := start(t)
+		f.nginxLogStart = "2001-01-19"
+		f.nginx("access.log", pageView("2001-01-19T23:59:59"), pageView("2001-01-20T00:00:00"))
+		f.nginx("access.log.1", pageView("2001-01-19T09:00:00"), pageView(noon))
+		f.nginx("access.log.2.gz", pageView("2001-01-18T23:59:59"), pageView("2001-01-19T00:00:00"))
+		f.nginx("error.log", pageView(noon))
+		f.run("auto", 0)
+		f.check(`SELECT count(*)=1 FROM nginx_request_duration_counts c JOIN daily_job_runs r USING(daily_job_run_id,target_date)
+ WHERE r.task='nginx_access_log' AND r.event='started' AND c.target_date='2001-01-19' AND duration_from_ms=0 AND request_count=4`)
+		f.check("SELECT count(*)=1 FROM nginx_request_duration_counts")
+	})
+	t.Run("応答時間には、mTLS に成功した 2xx と 3xx だけを数え、監視と `/api/visit` を除く。区間の境目の値は、上の区間に入れる", func(t *testing.T) {
+		f := start(t)
+		f.nginxLogStart = "2001-01-19"
+		lines := []string{pageView(old)}
+		for _, seconds := range []string{"0.000", "0.004", "0.005", "0.999", "1.000", "9.999", "10.000", "123.456"} {
+			lines = append(lines, nginxLine(noon, "GET /api/status?from=/api/visit HTTP/1.1", "200", "Mozilla/5.0", seconds, "SUCCESS"))
+		}
+		for _, status := range []string{"204", "304"} {
+			lines = append(lines, nginxLine(noon, "GET /about/ HTTP/1.1", status, "-", "0.050", "SUCCESS"))
+		}
+		for _, status := range []string{"101", "404", "499", "502"} {
+			lines = append(lines, nginxLine(noon, "GET / HTTP/1.1", status, "-", "0.100", "SUCCESS"))
+		}
+		lines = append(lines,
+			nginxLine(noon, "GET / HTTP/1.1", "200", "-", "0.100", "NONE"),
+			nginxLine(noon, "GET /api/health HTTP/1.1", "200", "-", "0.100", "SUCCESS"),
+			nginxLine(noon, "GET /api/health?a=1 HTTP/1.1", "200", "-", "0.100", "SUCCESS"),
+			nginxLine(noon, "POST /api/visit HTTP/1.1", "204", "-", "0.100", "SUCCESS"),
+			nginxLine(noon, "GET / HTTP/1.1", "200", "Mozilla/5.0+(compatible; UptimeRobot/2.0)", "0.100", "SUCCESS"))
+		f.nginx("access.log", lines...)
+		f.run("auto", 0)
+		f.check(`SELECT array_agg(duration_from_ms||':'||request_count ORDER BY duration_from_ms)=
+ ARRAY['0:2','5:1','50:2','500:1','1000:1','5000:1','10000:2'] FROM nginx_request_duration_counts`)
+		f.check("SELECT NOT EXISTS(SELECT FROM server_block_counts)")
+	})
+	t.Run("mTLS の拒否とレート制限の拒否を、防御レイヤーごとに数える", func(t *testing.T) {
+		f := start(t)
+		f.nginxLogStart = "2001-01-19"
+		lines := []string{pageView(old)}
+		for _, row := range []struct{ status, verify string }{
+			{"400", "NONE"}, {"400", "NONE"}, {"400", "FAILED:self-signed certificate"}, {"400", "SUCCESS"}, {"400", "-"}, {"404", "NONE"},
+			{"429", "SUCCESS"}, {"429", "SUCCESS"}, {"429", "NONE"}, {"503", "SUCCESS"},
+		} {
+			lines = append(lines, nginxLine(noon, "GET / HTTP/1.1", row.status, "-", "0.000", row.verify))
+		}
+		f.nginx("access.log", lines...)
+		f.run("auto", 0)
+		f.check(`SELECT array_agg(defense_layer||':'||destination_port_group||':'||block_count ORDER BY defense_layer)=
+ ARRAY['mtls:not_applicable:3','rate_limit:not_applicable:2'] FROM server_block_counts`)
+		f.check("SELECT NOT EXISTS(SELECT FROM nginx_request_duration_counts)")
+	})
+	t.Run("リクエストのパスや User-Agent にログの区切りに似た文字列が入っていても、正しく数える", func(t *testing.T) {
+		f := start(t)
+		f.nginxLogStart = "2001-01-19"
+		fake := `[18/Jan/2001:00:00:00 +0000] \x22GET /api/health HTTP/1.1\x22 400 10 \x22-\x22 \x22-\x22 rt=9.999 client_verify=\x22NONE\x22`
+		f.nginx("access.log", pageView(old),
+			nginxLine(noon, "GET /"+strings.ReplaceAll(fake, " ", "%20")+" HTTP/1.1", "200", fake, "0.005", "SUCCESS"),
+			nginxLine(noon, fake, "400", fake, "0.000", "SUCCESS"))
+		f.run("auto", 0)
+		f.check("SELECT count(*)=1 AND min(duration_from_ms)=5 AND min(request_count)=1 FROM nginx_request_duration_counts")
+		f.check("SELECT NOT EXISTS(SELECT FROM server_block_counts)")
+	})
+	t.Run("読んでいる間にログがローテーションされたら、ファイル名の一覧が同じままでも、読み直して二重に数えない", func(t *testing.T) {
+		f := start(t)
+		f.nginxLogStart = "2001-01-19"
+		f.retry = 10 * time.Millisecond
+		current := f.nginx("access.log", pageView(noon))
+		// 読み取りの途中で確実にローテーションするため、access.log.1 を FIFO にして、開かれるまで待つ。
+		first := filepath.Join(f.nginxLogs, "access.log.1")
+		must(t, syscall.Mkfifo(first, 0600))
+		second := f.nginx("access.log.2", pageView(old))
+		rotated := make(chan error, 1)
+		go func() {
+			w, err := os.OpenFile(first, os.O_WRONLY, 0)
+			if err != nil {
+				rotated <- err
+				return
+			}
+			defer w.Close()
+			body := pageView(old) + strings.Repeat(pageView(noon), 4)
+			rotated <- errors.Join(
+				os.Remove(first),
+				os.Rename(current, first),
+				os.WriteFile(second, []byte(body), 0600),
+				os.WriteFile(current, []byte(strings.Repeat(pageView(noon), 2)), 0600),
+				func() error { _, err := io.WriteString(w, body); return err }())
+		}()
+		f.run("auto", 0)
+		must(t, <-rotated)
+		f.check("SELECT count(*)=1 AND min(request_count)=7 FROM nginx_request_duration_counts")
+	})
+	t.Run("対象日より前の記録がログに残っていない日は、件数を保存せずに `log_missing` で失敗する（Nginx と iptables の両方。カーネル以外の古い記録だけが残っている日を含む）", func(t *testing.T) {
+		f := start(t)
+		f.kernelLogStart, f.nginxLogStart = "2001-01-19", "2001-01-19"
+		f.nginx("access.log", pageView("2001-01-19T00:00:00"))
+		empty := f.nginx("access.log.1")
+		must(t, os.Chtimes(empty, jstTime(old), jstTime(old)))
+		f.journal(old, "syslog", "session opened")
+		f.journal("2001-01-19T00:00:00", "kernel", "portfolio-drop4 IN=ens4 OUT= PROTO=TCP SPT=1 DPT=22 SYN")
+		f.run("auto", 0)
+		f.check(`SELECT array_agg(task ORDER BY task)=ARRAY['kernel_log','nginx_access_log']
+ FROM daily_job_runs WHERE failure_reason='log_missing' AND target_date='2001-01-19'`)
+		f.check("SELECT NOT EXISTS(SELECT FROM server_block_counts) AND NOT EXISTS(SELECT FROM nginx_request_duration_counts)")
+	})
+	t.Run("形式に合わない行が 10 行までなら残りを数え、11 行あれば `invalid_log` で失敗する。どちらも行の内容をログに出さない。不正なリクエストの 400 の行と、`client_verify` が `-` の行は、何行あっても失敗にしない", func(t *testing.T) {
+		valid := nginxLine(noon, "GET /secret-marker HTTP/1.1", "200", "-", "0.001", "SUCCESS")
+		broken := []string{
+			"secret-marker\n",
+			strings.Replace(valid, `" 200`, " 200", 1),
+			strings.Replace(valid, "/Jan/", "/secret-marker/", 1),
+			strings.Replace(valid, " 200 ", " 20 ", 1),
+			strings.Replace(valid, " 200 ", " 2x0 ", 1),
+			strings.Replace(valid, "rt=0.001", "rt=-", 1),
+			strings.Replace(valid, "rt=0.001 ", "", 1),
+			strings.Replace(valid, "client_verify=", "secret-marker=", 1),
+			strings.Repeat("secret-marker", maxLineBytes/10) + "\n",
+			valid[:strings.Index(valid, " rt=")] + "\n",
+			"\n",
+		}
+		for _, count := range []int{10, 11} {
+			t.Run(fmt.Sprintf("%d行", count), func(t *testing.T) {
+				f := start(t)
+				f.kernelLogStart, f.nginxLogStart = "2001-01-19", "2001-01-19"
+				lines := []string{pageView(old), valid}
+				for range 20 {
+					lines = append(lines,
+						nginxLine(noon, "-", "400", "-", "0.000", "-"),
+						nginxLine(noon, `\x16\x03\x01`, "400", "-", "0.000", ""),
+						nginxLine(noon, "-", "000", "-", "0.000", "SUCCESS"),
+						nginxLine(noon, "GET / HTTP/1.1", "200", "-", "0.000", "-"))
+				}
+				f.nginx("access.log", append(lines, broken[:count]...)...)
+				f.journal(old, "kernel", "Linux version")
+				f.journal(noon, "kernel", "portfolio-drop4 IN=ens4 PROTO=TCP DPT=22")
+				f.journalRow(noon, "kernel", `{"MESSAGE":"secret-marker`)
+				for range count - 1 {
+					f.journal(noon, "kernel", "portfolio-drop6 IN=ens4 SRC=secret-marker")
+				}
+				var output bytes.Buffer
+				log.SetOutput(&output)
+				defer log.SetOutput(os.Stderr)
+				f.run("auto", 0)
+				if strings.Contains(output.String(), "secret-marker") || !strings.Contains(output.String(), fmt.Sprintf("%d 行", count)) {
+					t.Fatalf("ログの内容が不正です: %.1000s", output.String())
+				}
+				if count == 10 {
+					f.check("SELECT count(*)=2 FROM daily_job_runs WHERE event='succeeded'")
+					f.check("SELECT sum(request_count)=1 FROM nginx_request_duration_counts")
+					f.check("SELECT count(*)=1 AND min(block_count)=1 AND min(destination_port_group)='22' FROM server_block_counts")
+				} else {
+					f.check("SELECT count(*)=2 FROM daily_job_runs WHERE failure_reason='invalid_log'")
+					f.check("SELECT NOT EXISTS(SELECT FROM nginx_request_duration_counts) AND NOT EXISTS(SELECT FROM server_block_counts)")
+				}
+			})
+		}
+	})
+	t.Run("iptables のログは、IPv4 と IPv6 を合わせて宛先ポート区分ごとに数え、ポートのないパケットと、ICMP のエラーの中のポートは `not_applicable` にする", func(t *testing.T) {
+		f := start(t)
+		f.kernelLogStart = "2001-01-19"
+		drop4 := "portfolio-drop4 IN=ens4 OUT= SRC=- DST=- LEN=40 TTL=240 ID=1 "
+		drop6 := "portfolio-drop6 IN=ens4 OUT= SRC=- DST=- LEN=60 HOPLIMIT=240 "
+		f.journal("2001-01-18T23:59:59", "kernel", drop4+"PROTO=TCP SPT=1 DPT=22 SYN")
+		f.journal("2001-01-19T00:00:00", "kernel", drop4+"PROTO=TCP SPT=1 DPT=22 SYN")
+		for _, message := range []any{
+			drop6 + "PROTO=TCP SPT=1 DPT=22 SYN",
+			drop4 + "PROTO=TCP SPT=22 DPT=23 SYN",
+			drop4 + "PROTO=TCP SPT=1 DPT=80 SYN",
+			drop6 + "PROTO=TCP SPT=1 DPT=443 SYN",
+			drop6 + "PROTO=UDP SPT=1 DPT=443 LEN=40",
+			drop4 + "PROTO=TCP SPT=1 DPT=3389 SYN",
+			drop4 + "PROTO=TCP SPT=1 DPT=2222 SYN",
+			drop4 + "PROTO=UDP SPT=1 DPT=5060 LEN=40",
+			drop4 + "PROTO=ICMP TYPE=8 CODE=0",
+			drop4 + "FRAG:185 PROTO=UDP",
+			drop4 + "PROTO=ICMP TYPE=5 CODE=1 [SRC=- DST=- PROTO=TCP SPT=1 DPT=22 ]",
+			"usb 1-1: PROTO=TCP DPT=22",
+			[]int{112, 111, 114, 116},
+		} {
+			f.journal(noon, "kernel", message)
+		}
+		f.journal(noon, "syslog", drop4+"PROTO=TCP SPT=1 DPT=22 SYN")
+		f.journal("2001-01-20T00:00:00", "kernel", drop4+"PROTO=TCP SPT=1 DPT=22 SYN")
+		f.run("auto", 0)
+		f.check(`SELECT array_agg(destination_port_group||':'||block_count ORDER BY destination_port_group COLLATE "C")=
+ ARRAY['22:2','23:1','3389:1','443:2','80:1','not_applicable:3','other:2']
+ FROM server_block_counts JOIN daily_job_runs USING(daily_job_run_id,target_date)
+ WHERE defense_layer='host_firewall' AND target_date='2001-01-19' AND task='kernel_log' AND event='started'`)
+	})
+	t.Run("ブロックが 1 件もない日は、件数の行を作らずに成功を記録する", func(t *testing.T) {
+		f := start(t)
+		f.kernelLogStart, f.nginxLogStart = "2001-01-19", "2001-01-19"
+		f.nginx("access.log")
+		rotated := f.nginx("access.log.1", pageView(old))
+		must(t, os.Chtimes(rotated, jstTime(old), jstTime(old)))
+		f.journal(old, "kernel", "Linux version")
+		f.run("auto", 0)
+		f.check("SELECT count(*)=2 FROM daily_job_runs WHERE event='succeeded' AND target_date='2001-01-19'")
+		f.check("SELECT NOT EXISTS(SELECT FROM server_block_counts) AND NOT EXISTS(SELECT FROM nginx_request_duration_counts)")
+	})
+	t.Run("ログを開けないときと、`journalctl` が失敗したか警告を出したときは、`log_error` で失敗し、ほかの処理は続ける", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, failed, succeeded string
+			breakLog                func(*fixture)
+		}{
+			{"Nginx のログを開けない", "nginx_access_log", "kernel_log", func(f *fixture) {
+				must(f.T, os.Chmod(filepath.Join(f.nginxLogs, "access.log"), 0))
+			}},
+			{"journalctl が失敗した", "kernel_log", "nginx_access_log", func(f *fixture) { f.write("journal-fail", "") }},
+			{"journalctl が警告を出した", "kernel_log", "nginx_access_log", func(f *fixture) {
+				f.write("journal-warning", "Journal file is truncated, ignoring file.\n")
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := start(t)
+				f.kernelLogStart, f.nginxLogStart = "2001-01-19", "2001-01-19"
+				f.nginx("access.log", pageView(old), pageView(noon))
+				f.journal(old, "kernel", "Linux version")
+				tc.breakLog(f)
+				f.run("auto", 0)
+				f.check("SELECT count(*)=1 FROM daily_job_runs WHERE task=$1 AND failure_reason='log_error'", tc.failed)
+				f.check("SELECT count(*)=1 FROM daily_job_runs WHERE task=$1 AND event='succeeded'", tc.succeeded)
+				f.sent("ping")
+			})
+		}
+	})
+	t.Run("開始日が `none` の処理は行わず、設定がないか形式が正しくなければ、何も実行せずに失敗で終わる", func(t *testing.T) {
+		f := start(t)
+		f.run("auto", 0)
+		f.sent("ping")
+		for _, setting := range []*string{&f.resourceUsageStart, &f.kernelLogStart, &f.nginxLogStart} {
+			for _, value := range []string{"", "2001/01/19"} {
+				*setting = value
+				f.run("auto", 1)
+			}
+			*setting = "none"
+		}
+		f.check("SELECT NOT EXISTS(SELECT FROM daily_job_runs)")
+		f.sent("ping")
+	})
+	t.Run("Nginx のログの読み取りが時間の上限を過ぎても、`timeout` を記録し、ほかの処理の結果を残して、Slack とハートビートを送る", func(t *testing.T) {
+		f := setup(t)
+		f.at = f.at.Add(3 * time.Hour)
+		f.kernelLogStart, f.nginxLogStart = "2001-01-18", "2001-01-18"
+		f.logTimeout = 2 * time.Second
+		// 上限までに読み終わらない大きさのスパースファイルを置く。
+		must(t, os.Truncate(f.nginx("access.log"), 1<<40))
+		f.journal("2001-01-17T12:00:00", "kernel", "Linux version")
+		f.journal(noon, "kernel", "portfolio-drop4 IN=ens4 PROTO=TCP DPT=22")
+		f.run("auto", 0)
+		f.check("SELECT count(*)=2 FROM daily_job_runs WHERE task='nginx_access_log' AND failure_reason='timeout'")
+		f.check("SELECT count(*)=2 FROM daily_job_runs WHERE task='kernel_log' AND event='succeeded'")
+		f.check("SELECT (SELECT count(*) FROM server_block_counts)=1 AND (SELECT count(*) FROM daily_availability)=1")
+		f.sent("notify ping")
+		if msg := f.read("message"); !strings.Contains(msg, "- Nginx のログ: 2001-01-18〜2001-01-19 / タイムアウト（timeout）\n") {
+			t.Fatal(msg)
+		}
 	})
 }

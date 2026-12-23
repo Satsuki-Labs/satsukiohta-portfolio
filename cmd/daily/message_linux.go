@@ -27,7 +27,7 @@ const expiredMessage = `<!channel> ⚠️ *[portfolio-web] 手動での取り込
 prod の VM の日次ジョブで、自動の再試行の期間（対象日の 7 日後まで）を過ぎたデータがあります。サイトの動作には影響しません。
 手動で取り込まないと、その日のデータは欠けたままになります。
 
-下のメモを AI に渡して、原因を確認してから、手動で取り込んでください。対象日の 30 日後を過ぎると、取り込めなくなります（同じ日については、もう通知しません）。
+下のメモを AI に渡して、原因を確認してから、手動で取り込んでください。対象日の 30 日後（Nginx のログは 27 日後）を過ぎると、取り込めなくなります（同じ日については、もう通知しません）。
 `
 
 const failedAndExpiredMessage = `<!channel> ⚠️ *[portfolio-web] データの取り込みに失敗しました。手動での取り込みが必要な日もあります*
@@ -36,10 +36,15 @@ prod の VM の日次ジョブで、取り込めていないデータがあり�
 「取り込みに失敗」の日は、対象日の 7 日後まで、毎朝 7:00 から自動で再試行します。
 「手動での取り込みが必要」の日は、この期間を過ぎています。手動で取り込まないと、データは欠けたままになります。
 
-下のメモを AI に渡して、原因を確認してから、手動で取り込んでください。対象日の 30 日後を過ぎると、取り込めなくなります（手動での取り込みが必要な日については、もう通知しません）。
+下のメモを AI に渡して、原因を確認してから、手動で取り込んでください。対象日の 30 日後（Nginx のログは 27 日後）を過ぎると、取り込めなくなります（手動での取り込みが必要な日については、もう通知しません）。
 `
 
-var taskLabels = map[string]string{uptimeRobotTask: "UptimeRobot"}
+var taskLabels = map[string]string{
+	uptimeRobotTask:   "UptimeRobot",
+	resourceUsageTask: "使用率の集計",
+	kernelTask:        "iptables のログ",
+	nginxTask:         "Nginx のログ",
+}
 
 var reasonLabels = map[string]string{
 	"timeout":          "タイムアウト",
@@ -51,6 +56,9 @@ var reasonLabels = map[string]string{
 	"not_measured":     "計測データなし",
 	"wrong_monitor":    "モニターの設定間違い",
 	"credential_error": "API キーの読み込みエラー",
+	"log_missing":      "ログが残っていない",
+	"invalid_log":      "ログの形式が想定外",
+	"log_error":        "ログの読み取りエラー",
 	"db_error":         "DB のエラー",
 	"internal_error":   "その他のエラー",
 }
