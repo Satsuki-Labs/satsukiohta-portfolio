@@ -572,7 +572,7 @@ func TestDailyLogs(t *testing.T) {
 				f.journal(noon, "kernel", "portfolio-drop4 IN=ens4 PROTO=TCP DPT=22")
 				f.journalRow(noon, "kernel", `{"MESSAGE":"secret-marker`)
 				for range count - 1 {
-					f.journal(noon, "kernel", "portfolio-drop6 IN=ens4 SRC=secret-marker")
+					f.journalRow(noon, "kernel", `{"MESSAGE":"secret-marker`)
 				}
 				var output bytes.Buffer
 				log.SetOutput(&output)
@@ -610,6 +610,7 @@ func TestDailyLogs(t *testing.T) {
 			drop4 + "PROTO=UDP SPT=1 DPT=5060 LEN=40",
 			drop4 + "PROTO=ICMP TYPE=8 CODE=0",
 			drop4 + "FRAG:185 PROTO=UDP",
+			drop6 + "FRAG:185 ID:1",
 			drop4 + "PROTO=ICMP TYPE=5 CODE=1 [SRC=- DST=- PROTO=TCP SPT=1 DPT=22 ]",
 			"usb 1-1: PROTO=TCP DPT=22",
 			[]int{112, 111, 114, 116},
@@ -620,7 +621,7 @@ func TestDailyLogs(t *testing.T) {
 		f.journal("2001-01-20T00:00:00", "kernel", drop4+"PROTO=TCP SPT=1 DPT=22 SYN")
 		f.run("auto", 0)
 		f.check(`SELECT array_agg(destination_port_group||':'||block_count ORDER BY destination_port_group COLLATE "C")=
- ARRAY['22:2','23:1','3389:1','443:2','80:1','not_applicable:3','other:2']
+ ARRAY['22:2','23:1','3389:1','443:2','80:1','not_applicable:4','other:2']
  FROM server_block_counts JOIN daily_job_runs USING(daily_job_run_id,target_date)
  WHERE defense_layer='host_firewall' AND target_date='2001-01-19' AND task='kernel_log' AND event='started'`)
 	})
@@ -642,6 +643,10 @@ func TestDailyLogs(t *testing.T) {
 		}{
 			{"Nginx のログを開けない", "nginx_access_log", "kernel_log", func(f *fixture) {
 				must(f.T, os.Chmod(filepath.Join(f.nginxLogs, "access.log"), 0))
+			}},
+			{"Nginx のログの圧縮が終わらない", "nginx_access_log", "kernel_log", func(f *fixture) {
+				f.nginx("access.log.1", pageView(noon))
+				f.nginx("access.log.1.gz", pageView(noon))
 			}},
 			{"journalctl が失敗した", "kernel_log", "nginx_access_log", func(f *fixture) { f.write("journal-fail", "") }},
 			{"journalctl が警告を出した", "kernel_log", "nginx_access_log", func(f *fixture) {

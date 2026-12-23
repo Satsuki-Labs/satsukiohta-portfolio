@@ -45,7 +45,7 @@ func (c config) readJournal(ctx context.Context, fn func([]byte), args ...string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// 壊れた journal のファイルがあると、警告だけを出し、そのファイルを飛ばして正常終了する。
+	// 開けない journal のファイルがあると、警告だけを出し、そのファイルを飛ばして正常終了する。
 	if len(stderr) > 0 {
 		return fmt.Errorf("journalctl: %s", stderr)
 	}
@@ -97,18 +97,14 @@ func (n *logCounts) addKernel(line []byte, date time.Time) {
 	// ICMP のエラーでは、元のパケットのプロトコルとポートが角かっこの中に入る。
 	header, _, _ := strings.Cut(message, "[")
 	var proto, port string
-	found := false
 	for field := range strings.FieldsSeq(header) {
 		if v, ok := strings.CutPrefix(field, "PROTO="); ok {
-			proto, found = v, true
+			proto = v
 		} else if v, ok := strings.CutPrefix(field, "DPT="); ok {
 			port = v
 		}
 	}
-	if !found {
-		n.invalid++
-		return
-	}
+	// IPv6 の ESP や分割されたパケットは、PROTO= のない行になる。
 	group := "not_applicable"
 	if (proto == "TCP" || proto == "UDP") && port != "" {
 		switch port {

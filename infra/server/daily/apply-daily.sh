@@ -139,6 +139,12 @@ for file in "${BIN}" /usr/local/sbin/portfolio-notify.sh /usr/local/sbin/portfol
     exit 1
   fi
 done
+for dir in /var/log/nginx /var/log/journal; do
+  if [[ ! -d "${dir}" ]]; then
+    echo "[NG] ${dir} がありません。" >&2
+    exit 1
+  fi
+done
 for name in slack-relay-url slack-relay-key hc-ping-daily uptimerobot-api-key; do
   if [[ ! -f "/etc/credstore/${name}" || -L "/etc/credstore/${name}" ]]; then
     echo "[NG] /etc/credstore/${name} が通常ファイルとして存在しません。" >&2

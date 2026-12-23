@@ -24,6 +24,7 @@
 
 - [DB マイグレーション](../../../db/README.md)を 0015 まで適用してから、`bin/portfolio-daily` を含む[リリース](../../release/README.md)をデプロイします。
 - [通知の設定](../notify/README.md)を済ませ、`portfolio-notify.sh` と `portfolio-ping.sh`、`slack-relay-url` と `slack-relay-key` を用意します。
+- [Nginx](../nginx/README.md) を適用し、journal を `/var/log/journal` に保存している状態にします。どちらかのログのディレクトリがないと、ユニットは起動しません。
 - Healthchecks.io に `portfolio-web daily` を作成します。スケジュールは Cron `0 10 * * *`、タイムゾーンは `Asia/Tokyo`、Grace は 1 時間です。10:00 の実行が完了しなければ 11:00 ごろに検知します。
 - UptimeRobot API v3 の Read-only キーを用意します。アカウント内のすべてのモニターを参照できるため、コマンドラインや設定ファイルに書かず、次のコマンドの入力待ちで貼り付けます。
 
@@ -54,7 +55,7 @@ KERNEL_LOG_START_DATE=none
 NGINX_LOG_START_DATE=none
 ```
 
-既存のファイルには書き込みません。4 つの設定のどれかがないか、形式が正しくなければ、足す行か設定名を表示し、何も変更せずエラーで終了します。`UPTIMEROBOT_MONITOR_ID` だけを設定している環境では、先に残りの 3 行を足してから、新しいバージョンをデプロイします。設定がないと、`portfolio-daily` は何も実行せず異常終了します。以前のバージョンはこの 3 行を無視します。
+既存のファイルには書き込みません。4 つの設定に不足や形式の誤りがあれば、足す行か設定名を表示し、何も変更せずエラーで終了します。`UPTIMEROBOT_MONITOR_ID` だけを設定している環境では、先に残りの 3 行を足してから、新しいバージョンをデプロイします。設定がないと、`portfolio-daily` は何も実行せず異常終了します。以前のバージョンはこの 3 行を無視します。
 
 タイマーの配置後に `daily.env` がなくなっている場合、`apply-daily.sh` は何も変更せずエラーで終了します。設定を復元してから再実行してください。
 
@@ -142,8 +143,8 @@ sudo journalctl -u 'portfolio-daily@*.service' --since yesterday --no-pager
 - `wrong_monitor` は監視先 URL とモニター ID、`not_measured` は対象日の監視状態と開始日を確認します。
 - `credential_error` と `unauthorized` はキーの配置と権限を確認します。`rate_limited` は次の試行を待ちます。`timeout`、`network_error`、`http_error`、`invalid_response` は journal で通信エラー、HTTP ステータス、応答形式を確認します。
 - `log_missing` は、対象日より前の記録がログに残っていません。保持期間を過ぎたか、ログの削除や VM の再作成で失われています。`/var/log/nginx` のファイルの日時か、下のコマンドで journal の最も古い記録を確認します。残っていない日は取り込めません。
-- `invalid_log` は、形式に合わない行が 1 日に 10 行を超えています。`nginx.conf` の `log_format` と iptables の `--log-prefix` が変わっていないかを確認します。
-- `log_error` は、ログを読めないか、`journalctl` が失敗したか警告を出したか、ログのローテーション中です。journal のエラーを確認します。ローテーション中なら次の試行を待ちます。権限のエラーなら、ユニットの `SupplementaryGroups=adm` とログのグループを確認します。`journalctl` の警告なら、下の `--verify` で壊れたファイルを特定します。壊れたファイルが `/var/log/journal` に残っている間は失敗が続きます。
+- `invalid_log` は、形式に合わない行が 1 日に 10 行を超えています。Nginx なら、`nginx.conf` の `log_format` が変わっていないかを確認します。
+- `log_error` は、ログを読めない、`journalctl` が失敗したか警告を出した、読み取り中にローテーションが続いた、のどれかです。journal のエラーを確認します。ローテーション中なら次の試行を待ちます。権限のエラーなら、ユニットの `SupplementaryGroups=adm` とログのグループを確認します。`journalctl` の警告なら、下の「journal のファイルが壊れたとき」の手順で直します。
 - ログの処理の `timeout` は、読み取りが上限を過ぎています。ログの大きさを確認し、手動で 1 日ずつ取り込みます。
 - `db_error` か `internal_error` の場合と、開始の履歴だけが残っている場合は、同じ時刻の PostgreSQL とサービスのログを調べます。`expired` の日は、自動取り込みの対象外です。原因を解消してから手動で取り込みます。
 - 復旧の行がないダウンが UptimeRobot の記録から消えた場合は、`invalid_response` が続きます。復旧した時刻を確認し、DB のオーナー権限で `outage_events` に `recovered` の行を 1 件追加してから取り込みます。
@@ -153,6 +154,14 @@ sudo ls -l --time-style=long-iso /var/log/nginx/
 sudo journalctl --quiet --no-pager --lines=+1 _TRANSPORT=kernel
 sudo journalctl --verify
 ```
+
+### journal のファイルが壊れたとき
+
+壊れたファイルが `/var/log/journal` に残っている間は、`kernel_log` の失敗が続きます。先にファイルを移動すると、失われた分を除いた件数が確定するため、次の順に進めます。
+
+1. `sudo journalctl --verify` で壊れたファイルを特定し、`sudo journalctl --header --file=<ファイル>` で記録の期間を調べます。
+2. `/etc/portfolio/daily.env` の `KERNEL_LOG_START_DATE` を、その期間の最後の日の翌日に変えます。それより前の未処理の日は、壊れていない日も含めて取り込まれなくなります。期間がわからなければ、今日の翌日にします。
+3. 壊れたファイルを `/var/log/journal` の外に移します。
 
 ## 止め方
 
