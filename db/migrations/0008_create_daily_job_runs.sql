@@ -1,6 +1,6 @@
--- 日次ジョブの実行履歴。ログの取り込みと確定値の集計を、処理と対象の日ごとに記録する。
+-- 日次ジョブの実行履歴。ログの取り込みと確定値の集計を、処理と対象日ごとに記録する。
 -- 開始と終了を別の行として追加し、「0 件だった日」と「取り込めなかった日」を成功の行の有無で区別する。
--- 対象の日は、JST で前日までに限る。1 日が終わる前に集計した値を、確定値として保存しないため。
+-- 対象日は、JST で前日までに限る。1 日が終わる前に集計した値を、確定値として保存しないため。
 -- ID と時刻は DB が決める。UPDATE と DELETE はどのロールにも付与しない。
 CREATE TABLE daily_job_runs (
   daily_job_run_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -18,7 +18,7 @@ CREATE TABLE daily_job_runs (
   CONSTRAINT daily_job_runs_target_date_check
     CHECK (target_date < (occurred_at AT TIME ZONE 'Asia/Tokyo')::date),
   CONSTRAINT daily_job_runs_started_run_id_key UNIQUE (started_run_id),
-  -- 次の 2 つは、対象の日を取り違えた行を拒否する複合外部キーの参照先。
+  -- 次の 2 つは、対象日を取り違えた行を拒否する複合外部キーの参照先。
   CONSTRAINT daily_job_runs_run_date_key UNIQUE (daily_job_run_id, target_date),
   CONSTRAINT daily_job_runs_run_task_date_key UNIQUE (daily_job_run_id, task, target_date),
   CONSTRAINT daily_job_runs_started_run_fkey

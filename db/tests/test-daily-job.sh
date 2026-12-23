@@ -56,24 +56,22 @@ DECLARE
     '1 つの開始の行に、終了の行は 1 つだけ追加できる（23505）',
     '同じ処理の同じ日に、成功の行は 1 つだけ追加できる。失敗した後の成功は追加できる（23505）',
     '終了の行だけが開始の行の ID を、開始の行だけがバージョンを、失敗の行だけが理由を持つ（23514）',
-    '決めた以外の処理の名前とイベント、40 桁の 16 進でないバージョン、コードの形式に合わない失敗の理由は追加できない（23514）',
+    '決めた以外の処理名とイベント、40 桁の 16 進でないバージョン、コードの形式に合わない失敗の理由は追加できない（23514）',
     '使用率の確定値は、値がそろった行と、件数が 0 で値がすべて NULL の行を追加できる',
     '使用率の確定値は、件数が 1 以上なのに値が欠けた行と、件数が 0 なのに値がある行を追加できない（23514）',
     '使用率の確定値は、範囲を外れた値、NaN、最大より大きい平均と p95、あるはずの件数を超えた件数を追加できない（23514）',
     '処理時間ごとのリクエスト数は、決めた区間の下限以外と、0 件の行を追加できない（23514）',
-    'ブロック数は、参照テーブルにない防御レイヤーと宛先ポートの区分（23503）、not_applicable 以外の区分にした mTLS とレート制限の行、0 件の行（23514）を追加できない',
-    '確定値と件数の行は、履歴にない ID と、別の日の実行を参照できず（23503）、同じ主キーの 2 回目は追加できない（23505）',
+    'ブロック数は、参照テーブルにない防御レイヤーと宛先ポート区分（23503）、not_applicable 以外の区分にした mTLS とレート制限の行、0 件の行（23514）を追加できない',
+    '確定値と件数の行は、履歴にない ID と、別の日の実行を参照できず（23503）、同じ主キーの 2 回目は追加できない（23505）。履歴の ID と件数を NULL にできない（23502）',
     '日次ジョブ用ロールは、履歴と使用率の確定値を参照できるが、件数の 2 つのテーブルと参照テーブルは参照できない',
     '日次ジョブ用ロールは、6 つのテーブルのどれも書き換えと削除ができず、参照テーブルに行を追加できない',
     'API は、6 つのテーブルを参照できるが、追加も書き換えも削除もできない',
     '使用率の取得用、日次ヘルスチェック用、デプロイ用のロールは、6 つのテーブルを参照も追加もできない',
-    '対象の日が JST で当日以降の履歴は追加できず（23514）、前日の履歴は追加できる'
+    '対象日が JST で当日以降の履歴は追加できず（23514）、前日の履歴は追加できる'
   ];
   failures text[] := array_fill(NULL::text, ARRAY[18]);
   all_tables constant text[] := ARRAY['daily_job_runs', 'daily_resource_usage', 'nginx_request_duration_counts',
     'server_block_counts', 'defense_layers', 'destination_port_groups'];
-  -- all_tables と同じ順の、UPDATE を試すカラム。
-  update_columns constant text[] := ARRAY['task', 'sample_count', 'request_count', 'block_count', 'display_name', 'display_name'];
 
   -- 検証に使う開始の行。名前の末尾は 2001 年 1 月の日。
   usage_run_1 constant bigint := pg_temp.add_run('resource_usage', '2001-01-01');
@@ -169,6 +167,11 @@ BEGIN
         '23514', 'daily_resource_usage_values_presence_check'),
       (10, 1, 'portfolio_daily', pg_temp.usage_insert('2001-01-03', usage_run_3, 1441),
         '23514', 'daily_resource_usage_sample_count_check'),
+      (10, 201, 'portfolio_daily', pg_temp.usage_insert('2001-01-03', usage_run_3, -1),
+        '23514', 'daily_resource_usage_sample_count_check'),
+      (10, 202, 'portfolio_daily', format(
+        $q$INSERT INTO daily_resource_usage (target_date, sample_count, expected_sample_count, daily_job_run_id) VALUES ('2001-01-03', 0, 0, %s)$q$,
+        usage_run_3), '23514', 'daily_resource_usage_sample_count_check'),
 
       (11, 1, 'portfolio_daily', format(
         $q$INSERT INTO nginx_request_duration_counts SELECT '2001-01-01', ms, 1, %s FROM unnest(ARRAY[0, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]) AS ms$q$,
@@ -211,6 +214,13 @@ BEGIN
         '23503', 'server_block_counts_daily_job_run_fkey'),
       (13, 9, 'portfolio_daily', block_insert || format($q$('2001-01-01', 'host_firewall', '22', 1, %s)$q$, kernel_run_1),
         '23505', 'server_block_counts_pkey'),
+      -- 複合外部キーは、カラムが 1 つでも NULL なら検証されない。CHECK も NULL を拒否しない。
+      (13, 10, 'portfolio_daily',
+        $q$INSERT INTO daily_resource_usage (target_date, sample_count, expected_sample_count) VALUES ('2001-01-03', 0, 1440)$q$, '23502', NULL),
+      (13, 11, 'portfolio_daily', nginx_insert || $q$('2001-01-03', 5, 1, NULL)$q$, '23502', NULL),
+      (13, 12, 'portfolio_daily', nginx_insert || format($q$('2001-01-01', 5, NULL, %s)$q$, nginx_run_1b), '23502', NULL),
+      (13, 13, 'portfolio_daily', block_insert || $q$('2001-01-03', 'host_firewall', '22', 1, NULL)$q$, '23502', NULL),
+      (13, 14, 'portfolio_daily', block_insert || format($q$('2001-01-01', 'host_firewall', '23', NULL, %s)$q$, kernel_run_1), '23502', NULL),
 
       (18, 1, 'portfolio_daily', run_insert ||
         $q$('kernel_log', (now() AT TIME ZONE 'Asia/Tokyo')::date, 'started', NULL, repeat('a', 40), NULL)$q$,
@@ -257,6 +267,7 @@ BEGIN
       unnest(ARRAY['avg', 'p95']) AS stat
 
     -- 権限。SELECT count(*) と INSERT ... DEFAULT VALUES は、どれか 1 つのカラムにでも権限があれば 42501 にならない。
+    -- UPDATE は指定したカラムの権限しか確かめないので、has_any_column_privilege ですべてのカラムを確かめる。
     UNION ALL
     SELECT 14, row_number() OVER (), 'portfolio_daily',
       CASE WHEN readable THEN format('SELECT count(t.*) > 0 FROM %I AS t', table_name)
@@ -265,22 +276,22 @@ BEGIN
     FROM (SELECT table_name, table_name IN ('daily_job_runs', 'daily_resource_usage') AS readable
       FROM unnest(all_tables) AS table_name) AS t
     UNION ALL
-    SELECT 15, row_number() OVER (), 'portfolio_daily', s.statement, '42501', NULL
-    FROM unnest(all_tables, update_columns) AS t(table_name, column_name),
+    SELECT 15, row_number() OVER (), 'portfolio_daily', s.statement, s.state, NULL
+    FROM unnest(all_tables) AS table_name,
       LATERAL (VALUES
-        (format('UPDATE %I SET %I = DEFAULT', table_name, column_name)),
-        (format('DELETE FROM %I', table_name)),
+        (format('SELECT NOT has_any_column_privilege(%L, ''UPDATE'')', table_name), '00000'),
+        (format('DELETE FROM %I', table_name), '42501'),
         (CASE WHEN table_name IN ('defense_layers', 'destination_port_groups')
-          THEN format('INSERT INTO %I DEFAULT VALUES', table_name) END)
-      ) AS s(statement)
+          THEN format('INSERT INTO %I DEFAULT VALUES', table_name) END, '42501')
+      ) AS s(statement, state)
     WHERE s.statement IS NOT NULL
     UNION ALL
     SELECT 16, row_number() OVER (), 'portfolio_api', s.statement, s.state, NULL
-    FROM unnest(all_tables, update_columns) AS t(table_name, column_name),
+    FROM unnest(all_tables) AS table_name,
       LATERAL (VALUES
         (format('SELECT count(t.*) > 0 FROM %I AS t', table_name), '00000'),
         (format('INSERT INTO %I DEFAULT VALUES', table_name), '42501'),
-        (format('UPDATE %I SET %I = DEFAULT', table_name, column_name), '42501'),
+        (format('SELECT NOT has_any_column_privilege(%L, ''UPDATE'')', table_name), '00000'),
         (format('DELETE FROM %I', table_name), '42501')
       ) AS s(statement, state)
     UNION ALL
