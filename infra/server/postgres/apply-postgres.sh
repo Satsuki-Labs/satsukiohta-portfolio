@@ -175,12 +175,14 @@ cleanup() {
   # SSH の切断などで標準エラー出力に書けなくても、復元を最後まで行う。
   set +e
   trap '' INT TERM HUP PIPE
+  local keep_tmp=0
   if [[ "${need_restore}" -eq 1 ]]; then
     local synced=1
     echo "動かす直前の状態に戻します。" >&2
     if ! restore_prev; then
       synced=0
-      echo "Warning: 一部の設定ファイルの復元に失敗しました。" >&2
+      keep_tmp=1
+      echo "Warning: 一部の設定ファイルの復元に失敗しました。直前の設定ファイルは ${save_dir} に残します。" >&2
     fi
     if [[ "${restore_action}" == restart ]]; then
       local restore_restart_rc=0
@@ -201,7 +203,7 @@ cleanup() {
       rm -f -- "${PENDING_FILE}"
     fi
   fi
-  if [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]]; then
+  if (( ! keep_tmp )) && [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]]; then
     rm -rf -- "${tmp_dir}" || true
   fi
   if [[ -n "${init_tmp}" && -d "${init_tmp}" ]]; then
