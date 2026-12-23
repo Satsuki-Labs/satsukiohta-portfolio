@@ -1,0 +1,23 @@
+---
+import '../styles/global.css';
+
+// デプロイジョブが、配信中のページのバージョンを確認するために使う。
+const commit = process.env.PORTFOLIO_COMMIT ?? '';
+if (!import.meta.env.DEV && !/^[0-9a-f]{40}$/.test(commit)) {
+  throw new Error('環境変数 PORTFOLIO_COMMIT に 40 桁の commit SHA を指定してください');
+}
+---
+
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="commit" content={commit} />
+    <title>satsukiohta.dev</title>
+  </head>
+  <body>
+    <h1>satsukiohta.dev</h1>
+    <p>準備中</p>
+  </body>
+</html>

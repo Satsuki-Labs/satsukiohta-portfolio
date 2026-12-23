@@ -1,4 +1,4 @@
-// portfolio-deploy は公開されたリリースを取得して API を切り替える。
+// portfolio-deploy は公開されたリリースを取得して API とサイトを切り替える。
 package main
 
 import (
@@ -18,7 +18,7 @@ import (
 )
 
 type config struct {
-	baseURL, root, socket, dsn                                         string
+	baseURL, root, socket, nginxSocket, dsn                            string
 	systemctl, notify, ping                                            string
 	requestTimeout, healthTimeout, interval, probeTimeout, lockTimeout time.Duration
 	transport                                                          *http.Transport
@@ -29,6 +29,7 @@ func defaults() config {
 		baseURL:        "https://satsuki-labs.github.io/satsukiohta-portfolio/",
 		root:           "/opt/portfolio",
 		socket:         "/run/portfolio-api/api.sock",
+		nginxSocket:    "/run/portfolio-nginx-check.sock",
 		dsn:            "host=/var/run/postgresql dbname=portfolio user=portfolio_deploy",
 		systemctl:      "/usr/bin/systemctl",
 		notify:         "/usr/local/sbin/portfolio-notify.sh",
@@ -105,6 +106,10 @@ func run(ctx context.Context, c config, args []string) error {
 		}
 	}
 	j := &job{config: c, manual: manual}
+	// 状態ファイルや DB を変えたり API を再起動したりする前に確かめる。
+	if err := j.checkNginx(ctx); err != nil {
+		return fmt.Errorf("何も変えずに終了します: %w", err)
+	}
 	j.db, err = pgx.Connect(ctx, c.dsn)
 	if err != nil {
 		return fmt.Errorf("DB 接続: %w", err)
@@ -193,6 +198,11 @@ func (j *job) update(ctx context.Context) error {
 	defer os.RemoveAll(tmp)
 	if err := j.download(ctx, latest, tmp); err != nil {
 		return err
+	}
+	if info, err := os.Stat(filepath.Join(tmp, "site", "index.html")); err != nil {
+		return fmt.Errorf("アーカイブのページを確認できません: %w", err)
+	} else if !info.Mode().IsRegular() {
+		return errors.New("アーカイブの site/index.html が通常ファイルではありません")
 	}
 	_, err = j.apply(ctx, fmt.Sprintf("%d-%s", latest.Release, latest.Commit), tmp)
 	return err

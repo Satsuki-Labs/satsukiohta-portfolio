@@ -11,6 +11,7 @@ on:
       - 'internal/**'
       - 'go.mod'
       - 'go.sum'
+      - 'web/**'
       - 'infra/release/*.sh'
       - '.github/workflows/release.yml'
 
@@ -42,7 +43,7 @@ jobs:
           git fetch origin main
           # 変更時は on.push.paths と deploy の is-latest.sh の引数もそろえます。
           if bash infra/release/is-latest.sh \
-            'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' \
+            'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' 'web/**' \
             'infra/release/*.sh' '.github/workflows/release.yml'; then
             echo "latest=true" >> "$GITHUB_OUTPUT"
           else
@@ -76,6 +77,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.check.outputs.latest == 'true'
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
 
       - name: Build release site
         if: steps.check.outputs.latest == 'true'
@@ -116,7 +123,7 @@ jobs:
           git fetch origin main
           # 変更時は on.push.paths と build の is-latest.sh の引数もそろえます。
           bash infra/release/is-latest.sh \
-            'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' \
+            'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' 'web/**' \
             'infra/release/*.sh' '.github/workflows/release.yml' || {
             status=$?
             if (( status == 1 )); then

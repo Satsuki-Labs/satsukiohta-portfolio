@@ -27,6 +27,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SRC_NGINX_CONF="${SCRIPT_DIR}/nginx.conf"
 SRC_PORTFOLIO_CONF="${SCRIPT_DIR}/conf.d/portfolio.conf"
 SRC_SEC_HEADERS="${SCRIPT_DIR}/portfolio/security-headers.conf"
+SRC_SITE_INDEX="${SCRIPT_DIR}/portfolio/site-index.conf"
 SRC_PLACEHOLDER="${SCRIPT_DIR}/placeholder/index.html"
 SRC_LOGROTATE="${SCRIPT_DIR}/logrotate-nginx"
 SRC_MAKE_REALIP="${SCRIPT_DIR}/make-realip-conf.sh"
@@ -42,9 +43,10 @@ AOP_CLIENT_CRT="/etc/nginx/portfolio/aop-client.crt"
 MIN_NGINX_VER="1.24.0-2ubuntu7.21"
 SET_NAME="cloudflare-v6"
 INITIAL_BACKUP_DIR="/var/lib/portfolio/nginx-backup"
+CHECK_SOCKET="/run/portfolio-nginx-check.sock"
 
 # 0. 前提を確認する（1 つでも満たさなければ何も変更せずに終了する）。
-for cmd in nginx dpkg-query dpkg openssl ipset systemctl ss; do
+for cmd in nginx dpkg-query dpkg openssl ipset systemctl ss curl; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Error: Required command not found: ${cmd}" >&2
     exit 1
@@ -67,6 +69,7 @@ for src in \
   "${SRC_NGINX_CONF}" \
   "${SRC_PORTFOLIO_CONF}" \
   "${SRC_SEC_HEADERS}" \
+  "${SRC_SITE_INDEX}" \
   "${SRC_PLACEHOLDER}" \
   "${SRC_LOGROTATE}" \
   "${SRC_MAKE_REALIP}" \
@@ -214,6 +217,7 @@ deploy_and_test() {
   install -m 0644 -o root -g root "${SRC_NGINX_CONF}" /etc/nginx/nginx.conf || return 1
   install -m 0644 -o root -g root "${SRC_PORTFOLIO_CONF}" /etc/nginx/conf.d/portfolio.conf || return 1
   install -m 0644 -o root -g root "${SRC_SEC_HEADERS}" /etc/nginx/portfolio/security-headers.conf || return 1
+  install -m 0644 -o root -g root "${SRC_SITE_INDEX}" /etc/nginx/portfolio/site-index.conf || return 1
   install -m 0644 -o root -g root "${verify_tmp}" /etc/nginx/portfolio/verify-client.conf || return 1
   install -m 0644 -o root -g root "${SRC_PLACEHOLDER}" /var/www/portfolio-placeholder/index.html || return 1
   install -m 0644 -o root -g root "${SRC_LOGROTATE}" /etc/logrotate.d/nginx || return 1
@@ -404,6 +408,24 @@ if [[ "${cert_timer_state}" == "active" ]]; then
 else
   report_ng "portfolio-cert-check.timer" "active ではない (state=${cert_timer_state:-不明})"
 fi
+
+# 5-6. 確認用ソケットの応答（0.5 秒おきに最大 5 秒待つ）
+check_socket_status() {
+  local path="$1"
+  local want="$2"
+  local got=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    got="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --unix-socket "${CHECK_SOCKET}" "http://localhost${path}" 2>/dev/null || true)"
+    if [[ "${got}" == "${want}" ]]; then
+      report_ok "確認用ソケットの ${path}" "${want}"
+      return
+    fi
+    sleep 0.5
+  done
+  report_ng "確認用ソケットの ${path}" "${want} ではない (HTTP ${got:-不明})"
+}
+check_socket_status / 200
+check_socket_status /nginx-status 204
 
 echo
 echo "=== 確認結果 ==="

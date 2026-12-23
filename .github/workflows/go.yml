@@ -82,6 +82,11 @@ jobs:
           cd /tmp
           sudo -u portfolio_deploy env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/deploy.test -test.v
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+
       - name: Test release scripts
         run: |
           bash infra/release/test-select-old-versions.sh
