@@ -488,7 +488,7 @@ class TestBillingGuardDecide(unittest.TestCase):
         self.assertEqual(state["sentThresholds"], ["0.8"])
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
 
-    def test_150パーセントの段は止める額より小さくてもSlackに送らない(
+    def test_100パーセントの通知が未送信なら150パーセントの予算通知で月に1回だけ送る(
         self,
     ) -> None:
         fake = FakeEnvironment(
@@ -503,8 +503,23 @@ class TestBillingGuardDecide(unittest.TestCase):
         )
         self.assertTrue(res.ok)
         self.assertEqual(fake.disabled_projects, [])
-        self.assertEqual(fake.slack_messages, [])
+        self.assertEqual(len(fake.slack_messages), 1)
+        self.assertIn("予算の 100% に達しました", fake.slack_messages[0])
         self.assertEqual(fake.healthcheck_calls, [FAKE_HC_URL])
+        fake.run(make_env(), make_message(cost_amount=1700, alert_threshold_exceeded=1.5))
+        self.assertEqual(len(fake.slack_messages), 1)
+        self.assertEqual(fake.disabled_projects, [])
+
+    def test_停止しきい値が3000円なら3000円で停止する(self) -> None:
+        fake = FakeEnvironment(billing_state=BillingState.ENABLED)
+        res = fake.run(
+            make_env(STOP_AMOUNT_JPY="3000"),
+            make_message(cost_amount=3000, alert_threshold_exceeded=3.0),
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual(fake.disabled_projects, ["example-prod"])
+        self.assertEqual(len(fake.slack_messages), 1)
+        self.assertIn("prod の VM を止めました", fake.slack_messages[0])
 
     def test_外れていて止める額以上なら失敗を消し止めた記録がなければ作って送らない(
         self,
