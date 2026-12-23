@@ -22,7 +22,7 @@ R2 のアクセスキーと Cloudflare の API トークンは、ファイルに
 - `AWS_SECRET_ACCESS_KEY`（R2 のシークレットアクセスキー）
 - `CLOUDFLARE_API_TOKEN`（Cloudflare の API トークン。次の 2 つのポリシーが必要）
   - 対象の Zone に対して：「DNS」の Edit、「Zone Settings」の Edit、「SSL and Certificates」の Edit、「Cache Rules」の Edit 権限
-  - 対象の Account に対して：「Workers Scripts」の Edit 権限（Worker のデプロイに必要）、「Workers R2 Storage」の Edit 権限（R2 バケットの作成に必要）
+  - 対象の Account に対して：「Workers Scripts」の Edit 権限（Worker のデプロイに必要）
     - Account スコープの権限は Zone のポリシーと混在できないため、トークン編集画面の「Add new policy」から別のポリシーとして追加し、対象のアカウントを Include に指定します（2026-12 時点）。
     - 「Workers Scripts」の権限がない場合、初回作成時は `plan` が通るものの、`apply` で `cloudflare_workers_script` の作成が `403 Forbidden`（code 10000、Authentication error）で失敗します。
 
@@ -35,6 +35,11 @@ foreach ($n in 'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','CLOUDFLARE_API_TOKEN
 - 設定済みの環境変数はスキップします。環境変数は、現在のターミナルでだけ有効です。
 - 値は表示せず、貼り間違いを確認できるように長さだけを表示します（未設定なら `0`）。
 - 再入力するとき（貼り間違い、キーの変更）は、`Remove-Item env:<変数名>` で削除してから、もう一度実行します。
+- `CLOUDFLARE_API_TOKEN` に、state 用の R2 のアクセスキーと一緒に発行された API トークンを貼り付けると、認証は通りますが、Zone のリソースの `plan` がすべて `403`（code 9109 と 10000）で失敗します。長さが同じで見分けられないため、次のコマンドで確認します。対象の Zone の名前が表示されれば、正しいトークンです。エラーが出ずに何も表示されなければ、貼り間違いです。エラーが出た場合は、トークンの期限切れや無効化も確認します。
+
+  ```powershell
+  (Invoke-RestMethod https://api.cloudflare.com/client/v4/zones -Headers @{ Authorization = "Bearer $env:CLOUDFLARE_API_TOKEN" }).result.name
+  ```
 
 ## 前提
 
@@ -193,5 +198,4 @@ terraform apply "-replace=google_compute_instance.web"
   - `cloudflare_dns_record.check_aaaa`：公開前の疎通確認用サブドメイン `check.satsukiohta.dev` の AAAA レコード（本番の固定 IPv6 を指す。サイト公開時に削除する）。
   - `cloudflare_authenticated_origin_pulls_settings.zone`：Zone 単位の Authenticated Origin Pulls（mTLS）を有効にする設定（証明書と秘密鍵は state に入れないため、管理画面から手動でアップロードする）。
   - `cloudflare_ruleset.cache`：Cache Rules（全体で本番の `Cache-Control` に従わせてクエリ文字列を無視し、`/api/health`・`/api/visit`・`/api/rollups/` はキャッシュしない）。
-- `r2.tf` には、配布用の R2 バケット `portfolio-dist`（`cloudflare_r2_bucket.dist`）があります。GitHub Actions が署名付きのアーカイブを置き、本番 VM が R2 中継用 Worker（未実装）を通して読み取るためのバケットです。`latest` を上書きするため、バケットロックは付けていません。
 - CPU のクォータ（`google_cloud_quotas_quota_preference.cpus_all_regions`）と、インターネット向け送信帯域のクォータ（`google_cloud_quotas_quota_preference.vm_to_internet_egress`）は、`terraform destroy` しても state から外れるだけで、値は元に戻りません（Cloud Quotas API が `QuotaPreference` の削除に対応していないため）。クォータを引き上げるとき（元に戻すとき）は、Terraform ではなく Google Cloud コンソールから申請します（Cloud Quotas API では連絡先のメールアドレス `contactEmail` が必須で、公開リポジトリに書かないため）。申請が通ったら、`quota.tf` の `preferred_value` を新しい値に合わせ、`plan` に引き下げの差分が出ないことを確認します（合わせないと、次の `apply` で元の値に下がるおそれがあります）。
