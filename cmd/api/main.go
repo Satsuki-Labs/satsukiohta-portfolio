@@ -16,6 +16,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/Satsuki-Labs/satsukiohta-portfolio/internal/api"
+	"github.com/Satsuki-Labs/satsukiohta-portfolio/internal/visits"
 )
 
 const (
@@ -73,8 +74,15 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		_ = ln.Close()
 	}()
 
+	counter := visits.New(ctx, visits.Config{
+		Dir:    os.Getenv("PORTFOLIO_API_VISITS_DIR"),
+		DB:     db,
+		Logger: logger,
+	})
+	defer counter.Close()
+
 	srv := &http.Server{
-		Handler:           api.New(db, logger).Handler(),
+		Handler:           api.New(db, logger, counter).Handler(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,

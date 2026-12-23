@@ -155,8 +155,10 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 ## `/api/` のプロキシとレート制限
 
 - `/api/` へのリクエストは、`upstream portfolio_api` 経由で API の Unix ドメインソケット（`/run/portfolio-api/api.sock`、`keepalive 4`）へプロキシします。
-- `location /api/` には `add_header` を書かず、セキュリティヘッダーは `server` ブロックから継承し、`Cache-Control` は API 側の応答ヘッダーを使います。
-- レート制限は `10r/s`、`burst=20`（`nodelay`）で設定しています。キー（`$limit_key`）には IPv6 を先頭 64 ビット（先頭 4 グループ）にまとめた値を使い、IPv4 と IPv4 射影アドレス（`::ffff:a.b.c.d`）は `$remote_addr` をそのまま使います。`::` による省略は展開してからまとめます（例：`2001:db8:1::5` のキーは `2001:db8:1:0`）。変換規則は `nginx.conf` の `map $remote_addr $limit_key` にあります。
+- 両方の API 用 location でセキュリティヘッダーを `server` ブロックから継承し、`Cache-Control` は API の応答ヘッダーを使います。
+- `CF-Connecting-IP`、`CF-Connecting-IPv6`、`X-Forwarded-For` は API に渡しません。`/api/visit` に限り、Nginx が判定した `$remote_addr` で `X-Real-IP` を上書きし、それ以外では削除します。`/api/visit` のリクエスト本文は上限を 1 KiB とし、本文と `Content-Length` は API に転送しません。
+- `/api/visit` は毎分 10 回、ほかの `/api/` は毎秒 10 回に制限します。どちらも `burst=20 nodelay` です。`/api/visit` は `limit_req_log_level info` を指定し、拒否時に元の IP アドレスがエラーログに残るのを防ぎます。拒否件数はアクセスログの 429 で確認します。
+- 制限のキー（`$limit_key`）には IPv6 を先頭 64 ビット（先頭 4 グループ）にまとめた値を使い、IPv4 と IPv4 射影アドレス（`::ffff:a.b.c.d`）は `$remote_addr` をそのまま使います。`::` による省略は展開してからまとめます（例：`2001:db8:1::5` のキーは `2001:db8:1:0`）。変換規則は `nginx.conf` の `map $remote_addr $limit_key` にあります。
 
 レート制限の超過や上流 API の異常時に Nginx が直接返すエラー応答（`429`・`502`・`504`）は、`Content-Type: application/json`、`Cache-Control: no-store`、セキュリティヘッダー付きの JSON です（API が返す 503 などはそのまま通します）。`/api/` 全体に適用されます。本文と意味は [`../api/README.md`](../api/README.md) の「`/api/health` の応答」を参照してください。
 

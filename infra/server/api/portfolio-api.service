@@ -26,11 +26,14 @@ Restart=on-failure
 RestartSec=2
 # SIGTERM 後のグレースフルシャットダウン（10 秒）に余裕を持たせて 15 秒で強制終了する。
 TimeoutStopSec=15
-# ソケット配置用の /run/portfolio-api ディレクトリを systemd に作成・管理させる。
-RuntimeDirectory=portfolio-api
-# Nginx（www-data）がディレクトリをたどれるようパーミッションを 0755 にする。
+# ソケットと訪問者数の保存先を /run に作成し、API の停止後も集計を引き継ぐ。
+RuntimeDirectory=portfolio-api portfolio-visits
+RuntimeDirectoryPreserve=yes
+# 両方に適用されるため、Nginx（www-data）がソケットに到達できる 0755 にする。
+# 訪問者数のファイルは API が 0600 で作成する。
 RuntimeDirectoryMode=0755
-# Go ランタイムのソフトメモリ上限。検証用 VM での計測（負荷時のピークが約 8MiB）から決めた。
+# Go ランタイムのソフトメモリ上限。検証用 VM での計測から決めた。
+# 訪問者のハッシュを上限の 10 万個まで入れたとき、保存先の tmpfs の分を含めたピークが約 17MiB だった。
 Environment=GOMEMLIMIT=32MiB
 # これを超えると、カーネルがメモリの回収を強める。
 MemoryHigh=48M
@@ -38,7 +41,7 @@ MemoryHigh=48M
 MemoryMax=64M
 # execve 等による新たな特権の獲得を禁止する。
 NoNewPrivileges=yes
-# ファイルシステム全体を読み取り専用でマウントする（書き込み先は RuntimeDirectory と、PrivateTmp による専用の /tmp・/var/tmp のみ）。
+# 書き込み先を /run/portfolio-api、/run/portfolio-visits と PrivateTmp の /tmp・/var/tmp に限定する。
 ProtectSystem=strict
 # /home・/root・/run/user へのアクセスを遮断する。
 ProtectHome=yes
