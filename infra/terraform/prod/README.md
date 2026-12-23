@@ -35,7 +35,7 @@ foreach ($n in 'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','CLOUDFLARE_API_TOKEN
 - 設定済みの環境変数はスキップします。環境変数は、現在のターミナルでだけ有効です。
 - 値は表示せず、貼り間違いを確認できるように長さだけを表示します（未設定なら `0`）。
 - 再入力するとき（貼り間違い、キーの変更）は、`Remove-Item env:<変数名>` で削除してから、もう一度実行します。
-- `CLOUDFLARE_API_TOKEN` に state 用の R2 のトークンを貼り付けると、認証は通りますが、ゾーンのリソースの `plan` がすべて `403`（code 9109 と 10000）で失敗します。長さは同じなので、次のコマンドで確認します。ゾーン名が表示されなければ、貼り間違いです。
+- `CLOUDFLARE_API_TOKEN` に、state 用の R2 のアクセスキーと一緒に発行された API トークンを貼り付けると、認証は通りますが、Zone のリソースの `plan` がすべて `403`（code 9109 と 10000）で失敗します。長さが同じで見分けられないため、次のコマンドで確認します。対象の Zone の名前が表示されれば、正しいトークンです。エラーが出ずに何も表示されなければ、貼り間違いです。エラーが出た場合は、トークンの期限切れや無効化も確認します。
 
   ```powershell
   (Invoke-RestMethod https://api.cloudflare.com/client/v4/zones -Headers @{ Authorization = "Bearer $env:CLOUDFLARE_API_TOKEN" }).result.name
