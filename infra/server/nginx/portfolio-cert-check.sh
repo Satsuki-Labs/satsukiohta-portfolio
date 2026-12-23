@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）の TLS 証明書の有効期限を読み取り専用で確認する（portfolio-cert-check.service から実行）。
+# 本番 VM（portfolio-web）の TLS 証明書と、/etc/portfolio/expires.d/ に書いた URL の期限を、
+# 読み取り専用で確認する（portfolio-cert-check.service から実行）。
 # 検証用に環境変数 CERT_CHECK_NOW で現在時刻を外から渡せる（UNIX 秒または date -d が解釈できる形式）。
 # 対象ファイルは既定で 3 つ。テスト用に CERT_CHECK_FILES（コロン区切り）で上書きできる。
 set -euo pipefail
@@ -38,6 +39,9 @@ else
     "/etc/nginx/portfolio/aop-client.crt"
   )
 fi
+
+EXPIRES_DIR="/etc/portfolio/expires.d"
+BACKUP_TIMER="/etc/systemd/system/portfolio-backup.timer"
 
 ok_count=0
 warn_count=0
@@ -100,6 +104,58 @@ check_cert() {
 for cert_file in "${cert_files[@]}"; do
   check_cert "${cert_file}"
 done
+
+# 中身は期限の日付 1 行（YYYY-MM-DD、UTC）。その日の 0:00 に切れるものとして、証明書と同じ基準で判定する。
+check_expiry_date() {
+  local expiry_path="$1"
+  local content="" expiry_epoch="" remaining_days=0
+
+  if [[ ! -r "${expiry_path}" ]]; then
+    ng_count=$((ng_count + 1))
+    printf 'portfolio-cert-check: [NG] %s: ファイルを読み取れない\n' "${expiry_path}"
+    return
+  fi
+
+  # 誤って URL を書いた場合に備えて、中身は出力しない。
+  IFS= read -r -d '' content < "${expiry_path}" || true
+  content="${content%$'\n'}"
+  if [[ ! "${content}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || \
+     ! expiry_epoch="$(LC_ALL=C date -u -d "${content}" +%s 2>/dev/null)"; then
+    ng_count=$((ng_count + 1))
+    printf 'portfolio-cert-check: [NG] %s: 期限の日付の形式が不正（YYYY-MM-DD の 1 行ではない）\n' "${expiry_path}"
+    return
+  fi
+
+  if (( expiry_epoch <= now_epoch )); then
+    ng_count=$((ng_count + 1))
+    printf 'portfolio-cert-check: [NG] %s: 期限切れ\n' "${expiry_path}"
+    return
+  fi
+
+  remaining_days=$(((expiry_epoch - now_epoch) / 86400))
+  if (( remaining_days <= 60 )); then
+    warn_count=$((warn_count + 1))
+    printf 'portfolio-cert-check: [要確認] %s: 残り %d 日\n' "${expiry_path}" "${remaining_days}"
+  else
+    ok_count=$((ok_count + 1))
+    printf 'portfolio-cert-check: [OK] %s: 残り %d 日\n' "${expiry_path}" "${remaining_days}"
+  fi
+}
+
+shopt -s nullglob
+for expiry_file in "${EXPIRES_DIR}"/*; do
+  if [[ -f "${expiry_file}" && ! -L "${expiry_file}" ]]; then
+    check_expiry_date "${expiry_file}"
+  fi
+done
+shopt -u nullglob
+
+# バックアップのジョブを適用した後で、期限のファイルが消えたことに気づけるようにする。
+backup_expiry_file="${EXPIRES_DIR}/backup-write-url"
+if [[ -e "${BACKUP_TIMER}" ]] && [[ ! -f "${backup_expiry_file}" || -L "${backup_expiry_file}" ]]; then
+  ng_count=$((ng_count + 1))
+  printf 'portfolio-cert-check: [NG] %s: 期限の日付のファイルが存在しない\n' "${backup_expiry_file}"
+fi
 
 printf 'portfolio-cert-check: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 

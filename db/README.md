@@ -26,8 +26,9 @@
 | `portfolio_metrics` | 使用率とロードアベレージの追加。計測時刻は DB が設定 |
 | `portfolio_daily` | 日次集計のための使用率の参照と保存期間を過ぎた行の削除 |
 | `portfolio_health` | root で動く日次ヘルスチェックからの訪問者数の参照 |
+| `portfolio_backup` | [毎日のバックアップ](../infra/server/backup/README.md)での全テーブルの参照 |
 
-DB `portfolio` では `PUBLIC` の権限をすべて外し、処理用ロールには `CONNECT` だけを付与します。処理用ロールは通常のテーブルも一時テーブルも作成できません。
+DB `portfolio` では `PUBLIC` の権限をすべて外し、処理用ロールには `CONNECT` だけを付与します。例外は `portfolio_backup` で、テーブルを増やしたときの付与漏れでバックアップが失敗しないよう、定義済みロールの `pg_read_all_data` も付与します。処理用ロールは通常のテーブルも一時テーブルも作成できません。
 
 ## マイグレーションのルール
 
