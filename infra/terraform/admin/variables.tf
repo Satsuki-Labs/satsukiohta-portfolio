@@ -31,6 +31,25 @@ variable "simulate" {
   default     = true
 }
 
+variable "egress_simulate" {
+  description = "true のときは送信量が上限を超えても VM を停止せず、テスト通知だけを送る"
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "egress_stop_bytes" {
+  description = "直近 24 時間の送信量がこのバイト数を超えたら VM を停止する"
+  type        = number
+  default     = 5368709120
+  nullable    = false
+
+  validation {
+    condition     = var.egress_stop_bytes >= 1 && var.egress_stop_bytes <= 5368709120 && floor(var.egress_stop_bytes) == var.egress_stop_bytes
+    error_message = "egress_stop_bytes は 1 以上 5368709120（5GiB）以下の整数にしてください。"
+  }
+}
+
 variable "test_project_id" {
   description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string
