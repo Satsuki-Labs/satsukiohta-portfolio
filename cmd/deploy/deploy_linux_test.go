@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -329,4 +330,45 @@ func Test手動で戻したバージョンも含めて成功が新しい順に�
 	f.deploy(4)
 	f.checkCurrent(4)
 	f.checkVersions(1, 3, 4)
+}
+
+func Testページのcommitが違うと前のバージョンに戻る(t *testing.T) {
+	f := setup(t)
+	f.deploy(1)
+	f.publish(2, "page")
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkEvents("started,succeeded,started,rolled_back")
+	f.checkSent(2, 2)
+}
+
+func Testサイトがないバージョンにも手動と自動の両方で戻せる(t *testing.T) {
+	f := setup(t)
+	f.deploy(1)
+	// サイトの配信を始める前のリリースと同じ中身にする。
+	must(t, os.RemoveAll(filepath.Join(f.path(1), "site")))
+	f.deploy(2)
+	f.runOK("rollback", f.name(1))
+	f.checkCurrent(1)
+	f.publish(3, "page")
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkEvents(strings.Repeat("started,succeeded,", 3) + "started,rolled_back")
+}
+
+func Test残っているバージョンが使う静的ファイルだけを共通ディレクトリに残す(t *testing.T) {
+	f := setup(t)
+	for n := 1; n <= 4; n++ {
+		f.deploy(n)
+	}
+	f.checkVersions(2, 3, 4)
+	entries, err := os.ReadDir(filepath.Join(f.root, "assets", "_astro"))
+	must(t, err)
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if want := []string{"2.css", "3.css", "4.css", "common.css"}; !slices.Equal(got, want) {
+		t.Fatalf("_astro=%v、期待=%v", got, want)
+	}
 }

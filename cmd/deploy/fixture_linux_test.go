@@ -56,6 +56,7 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(func() { must(t, os.RemoveAll(dir)) })
 	c.root = dir
 	c.socket = filepath.Join(c.root, "api.sock")
+	c.nginxSocket = filepath.Join(c.root, "nginx.sock")
 	c.healthTimeout = 300 * time.Millisecond
 	c.interval = 15 * time.Millisecond
 	c.probeTimeout = 150 * time.Millisecond
@@ -112,12 +113,18 @@ echo sent >> "$(dirname "$0")/heartbeats"
 	f.baseURL = pages.URL + "/site/"
 	f.transport = pages.Client().Transport.(*http.Transport).Clone()
 	f.transport.Proxy = nil
-	listener, err := net.Listen("unix", c.socket)
-	must(t, err)
-	api := &http.Server{Handler: http.HandlerFunc(f.serveAPI)}
-	go api.Serve(listener)
-	t.Cleanup(func() { api.Close() })
+	f.listen(c.socket, f.serveAPI)
+	f.listen(c.nginxSocket, f.serveNginx)
 	return f
+}
+
+func (f *fixture) listen(socket string, handler http.HandlerFunc) {
+	f.Helper()
+	listener, err := net.Listen("unix", socket)
+	must(f.T, err)
+	server := &http.Server{Handler: handler}
+	go server.Serve(listener)
+	f.Cleanup(func() { server.Close() })
 }
 
 func (f *fixture) servePages(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +164,23 @@ func (f *fixture) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(200)
+}
+
+// serveNginx は Nginx の確認用ソケットと同じく、current が指すバージョンのページを返す。
+func (f *fixture) serveNginx(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/nginx-status":
+		w.WriteHeader(http.StatusNoContent)
+	case "/":
+		b, err := os.ReadFile(filepath.Join(f.root, "current", "site", "index.html"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(b)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func (f *fixture) running() (string, error) {
@@ -201,13 +225,20 @@ func (f *fixture) publish(n int, defect string) {
 	add("VERSION", version+"\n", tar.TypeReg)
 	add("bin/", "", tar.TypeDir)
 	add("bin/portfolio-api", "api", tar.TypeReg)
+	page := f.sha(n)
+	if defect == "page" {
+		page = f.sha(n + 1)
+	}
+	add("site/index.html", `<meta name="commit" content="`+page+`">`, tar.TypeReg)
+	add("site/_astro/common.css", "common", tar.TypeReg)
+	add(fmt.Sprintf("site/_astro/%d.css", n), "page", tar.TypeReg)
 	switch defect {
 	case "parent":
 		add("bin/../escape", "bad", tar.TypeReg)
 	case "link":
 		must(f.T, tw.WriteHeader(&tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "VERSION"}))
 	case "count":
-		for i := 0; i < maxEntries-2; i++ {
+		for i := 0; i < maxEntries-5; i++ {
 			add("empty/", "", tar.TypeDir)
 		}
 	case "expanded", "download":

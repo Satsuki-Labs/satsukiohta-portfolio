@@ -104,7 +104,7 @@ if [[ ! -d "${RULE_DIR}" ]] || ! systemctl is-active --quiet polkit.service; the
   echo "[NG] ${RULE_DIR} がないか、polkit.service が稼働していません。" >&2
   exit 1
 fi
-if [[ -L "${OPT_ROOT}" || -L "${OPT_ROOT}/releases" ]]; then
+if [[ -L "${OPT_ROOT}" || -L "${OPT_ROOT}/releases" || -L "${OPT_ROOT}/assets" || -L "${OPT_ROOT}/assets/_astro" ]]; then
   echo "[NG] 配置先がシンボリックリンクです。" >&2
   exit 1
 fi
@@ -125,7 +125,8 @@ else
   adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin "${DEPLOY_USER}"
 fi
 
-install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "${OPT_ROOT}" "${OPT_ROOT}/releases"
+install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "${OPT_ROOT}" "${OPT_ROOT}/releases" \
+  "${OPT_ROOT}/assets" "${OPT_ROOT}/assets/_astro"
 echo "[OK] ${DEPLOY_USER} と配置先を用意しました。"
 
 # 4. 実行ファイル、ユニット、API のユニットだけを操作できる polkit のルールを配置する。

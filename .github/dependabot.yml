@@ -9,3 +9,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+    # 公開直後のバージョンは取り込まず、3 日待つ。
+    cooldown:
+      default-days: 3
