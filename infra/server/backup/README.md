@@ -162,7 +162,12 @@ age --version
 age-keygen --version
 ```
 
-VM への接続には Windows の OpenSSH（`ssh.exe`）を使います。Git Bash の `ssh` は Windows の `ssh-agent` に登録した鍵を使えず、SSH 鍵のパスフレーズと age の秘密鍵の入力待ちが重なるためです。
+VM への接続には Windows の OpenSSH（`ssh.exe`）を使います。Git Bash の `ssh` は Windows の `ssh-agent` に登録した鍵を使えず、SSH 鍵のパスフレーズと age の秘密鍵の入力待ちが重なるためです。先に 1 回ログインし、パスフレーズを聞かれないことを確認します。
+
+```bash
+read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
+/c/Windows/System32/OpenSSH/ssh.exe "$vm" hostname
+```
 
 ## 鍵の作成と取り替え
 
@@ -188,7 +193,7 @@ VM への接続には Windows の OpenSSH（`ssh.exe`）を使います。Git Ba
    read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    read -rs -p '秘密鍵（画面には表示されません）: ' key; echo
    public_key="$(printf '%s\n' "$key" | age-keygen -y)" &&
-     printf '%s\n' "$public_key" | /c/Windows/System32/OpenSSH/ssh.exe "$vm" 'sudo tee /etc/portfolio/backup-recipient.txt > /dev/null && sudo chmod 0644 /etc/portfolio/backup-recipient.txt'
+     printf '%s\n' "$public_key" | /c/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes "$vm" 'sudo tee /etc/portfolio/backup-recipient.txt > /dev/null && sudo chmod 0644 /etc/portfolio/backup-recipient.txt'
    unset key
    ```
 
@@ -219,13 +224,13 @@ VM への接続には Windows の OpenSSH（`ssh.exe`）を使います。Git Ba
      sudo -u postgres psql -X -d postgres -c 'ALTER DATABASE portfolio RENAME TO portfolio_old'
      ```
 
-5. PC のリポジトリのルートで、復号して戻します。`restore-db.sh` が `db/roles.sql` を適用し、ロールと空の DB を作成します。DB `portfolio` にテーブルが 1 つでもあれば、何も変更せずに終了します。
+5. PC のリポジトリのルートで、復号して戻します。ファイルのパスは絶対パスで、引用符を付けずに入力します（`~` は使えません）。`restore-db.sh` が `db/roles.sql` を適用し、ロールと空の DB を作成します。DB `portfolio` にテーブルが 1 つでもあれば、何も変更せずに終了します。
 
    ```bash
    set -o pipefail
    read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    read -r -p 'ダウンロードしたファイルのパス: ' file
-   bash infra/server/backup/decrypt-backup.sh "$file" | /c/Windows/System32/OpenSSH/ssh.exe "$vm" 'sudo bash ~/server/backup/restore-db.sh' && echo '[OK] リストアが完了しました'
+   bash infra/server/backup/decrypt-backup.sh "$file" | /c/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes "$vm" 'sudo bash ~/server/backup/restore-db.sh' && echo '[OK] リストアが完了しました'
    ```
 
 6. 表示された件数とマイグレーションの番号を確認し、VM で権限を確認してから、未適用のマイグレーションを適用します。
@@ -262,7 +267,7 @@ sudo -u postgres psql -X -d postgres -c 'DROP DATABASE portfolio_old'
    sudo bash ~/server/backup/count-rows.sh
    ```
 
-2. 上の手順 2 でダウンロードしたファイルと、`infra/server/`、`db/` を、ローカルの VM のホームディレクトリにコピーします。ローカルの VM に age をインストールし、VM の中のターミナルで復号して戻します。秘密鍵は Bitwarden から取り出し、案内が出たら貼り付けます。
+2. 上の手順 2 でダウンロードしたファイルと、`infra/server/`、`db/` を、ローカルの VM のホームディレクトリにコピーします。ローカルの VM に age をインストールし、VM の中のターミナルで復号して戻します。秘密鍵は Bitwarden から取り出し、案内が出たら貼り付けます。ファイルのパスは絶対パスで入力します。
 
    ```bash
    set -o pipefail
@@ -271,7 +276,11 @@ sudo -u postgres psql -X -d postgres -c 'DROP DATABASE portfolio_old'
    bash ~/server/backup/decrypt-backup.sh "$file" | sudo bash ~/server/backup/restore-db.sh && echo '[OK] リストアが完了しました'
    ```
 
-3. 件数を比べます。直前と直後で変わらないテーブルは同じ件数、増えたテーブルは直前以上、直後以下であることを確認します。表示された所要時間も記録します。終わったら、ローカルの VM の DB とダウンロードしたファイルを削除します。
+3. 件数を比べます。直前と直後で変わらないテーブルは同じ件数、増えたテーブルは直前以上、直後以下であることを確認します。表示された所要時間も記録します。終わったら、PC とローカルの VM のファイルを削除し、**ローカルの VM で**戻した DB を削除します。
+
+   ```bash
+   sudo -u postgres dropdb portfolio
+   ```
 
 ## テストの実行方法
 
