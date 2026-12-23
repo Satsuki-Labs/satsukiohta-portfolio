@@ -328,6 +328,33 @@ VALUES ($1,7,3,true,$2)`, d.start.Format(time.DateOnly), d.start)
 		check(t, d.row(t, d.start), totals{3, 1, false, d.start})
 	})
 
+	t.Run("集計が確定した日に時計が戻った状態で起動しても、確定した数を変えず、次の日の分として数える", func(t *testing.T) {
+		d := setup(t, db)
+		offline, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := offline.Close(); err != nil {
+			t.Fatal(err)
+		}
+		d.cfg.DB = offline
+		c := d.run()
+		c.Record(ip, agent)
+		c.Record(ip, agent)
+		d.stop()
+		next := d.midnight()
+		d.run()
+		d.stop()
+		if err := os.Remove(d.path(next)); err != nil {
+			t.Fatal(err)
+		}
+		d.clock.Store(d.start.Unix())
+		d.run().Record(ip, agent)
+		d.stop()
+		check(t, saved(t, d.path(d.start)), totals{2, 1, false, d.start})
+		check(t, saved(t, d.path(next)), totals{1, 1, false, next})
+	})
+
 	t.Run("DB にもファイルにも書き込めない状態で起動し直しても、書き込み待ちの日のファイルは消えない", func(t *testing.T) {
 		d := setup(t, db)
 		offline, err := sql.Open("pgx", dsn)

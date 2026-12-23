@@ -98,6 +98,11 @@ func (s *storage) restore(c *Counter) {
 		}
 	}
 	if c.today.key == nil {
+		// 時計が戻っていても、集計が確定した日を数え直さず、その次の日の 0:00 から始める。
+		if n := len(s.pending); n > 0 && s.pending[n-1].Date >= today {
+			last := s.pending[n-1].Started.In(jst)
+			now = time.Date(last.Year(), last.Month(), last.Day()+1, 0, 0, 0, 0, jst)
+		}
 		c.today = newDay(now)
 	}
 	c.dirty = true
