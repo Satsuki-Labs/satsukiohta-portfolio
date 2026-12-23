@@ -213,8 +213,8 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 3. DB だけを戻すときは、VM で、DB を使うサービスとタイマーを停止します。再構築した VM にはまだないので、手順 4 に進みます。
 
    ```bash
-   sudo systemctl stop portfolio-deploy.timer portfolio-backup.timer portfolio-health.timer portfolio-api.service
-   systemctl is-active portfolio-deploy.service portfolio-backup.service portfolio-health.service
+   sudo systemctl stop portfolio-deploy.timer portfolio-backup.timer portfolio-health.timer portfolio-metrics.timer portfolio-api.service
+   systemctl is-active portfolio-deploy.service portfolio-backup.service portfolio-health.service portfolio-metrics.service
    ```
 
    2 行目の結果に `activating` があれば、終わるまで待ちます。実行中だったデプロイが API を起動し直すことがあるので、待った後に、もう一度 1 行目を実行します。
@@ -262,7 +262,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 8. サービスとタイマーを再開します。再構築のときは、代わりに、API などのサービスを各 README の手順で適用し、最後に[バックアップのジョブを適用](#適用)します。
 
    ```bash
-   sudo systemctl start portfolio-api.service portfolio-health.timer portfolio-deploy.timer portfolio-backup.timer
+   sudo systemctl start portfolio-api.service portfolio-health.timer portfolio-deploy.timer portfolio-metrics.timer portfolio-backup.timer
    ```
 
 9. 手順 1 で URL を削除したときは、先に[新しい URL を作って配置](#url-の作成と作り直し)します。[手動で 1 回実行](#手動で-1-回実行する)し、新しいバックアップが成功したことを確認します。残しておくファイルを PC にダウンロードしてから、ライフサイクルポリシーのルールを有効に戻します。戻すと、30 日を過ぎたファイルが削除されます。一時停止した Healthchecks.io のチェックも再開します。
