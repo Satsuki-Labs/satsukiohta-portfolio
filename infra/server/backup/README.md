@@ -209,7 +209,29 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 復号は手元の PC（ローカルの VM を含む）で行い、復号した中身を SSH で渡します。秘密鍵を本番 VM に置きません。PC では、[準備](#pc-の準備)を済ませた Git Bash を使います。PowerShell のパイプはバイナリを壊すことがあるため使いません。
 
 1. 侵入が疑われるときは、最初に Oracle のコンソールで、書き込み用の URL（事前認証済みリクエスト）をすべて削除します。取得から 30 日を過ぎたファイルは保持ルールで保護されず、漏れた URL で上書きできるためです。VM が止まっているか、すぐに戻せないときは、続けてバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。DB だけを戻すときも含めて、停止するジョブ（デプロイ、日次ヘルスチェック、使用率の取得、バックアップ）の Healthchecks.io のチェックも一時停止します。
-2. Oracle のコンソールで使うファイルを選び、すぐに PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
+2. 使うファイルを選び、すぐに PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
+   - Oracle の Cloud Shell で、ファイル名と更新時刻の一覧を表示します。
+
+     ```bash
+     oci os object list --bucket-name portfolio-db-backup --prefix portfolio- --all --query 'data[].{name:name,modified:"time-modified",size:size}' --output table
+     ```
+
+   - 続けて、選んだファイルだけを読み取れる、期限 1 時間の URL を作ります。
+
+     ```bash
+     read -r -p 'ファイル名: ' name
+     ns="$(oci os ns get --query data --raw-output)"
+     uri="$(oci os preauth-request create --bucket-name portfolio-db-backup --name restore --access-type ObjectRead --object-name "$name" --time-expires "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" --query 'data."access-uri"' --raw-output)"
+     printf 'https://%s.objectstorage.ap-tokyo-1.ds.oci.customer-oci.com%s\n' "$ns" "$uri"
+     ```
+
+   - PC の Git Bash で、表示された URL を貼り付けてダウンロードします。
+
+     ```bash
+     read -rs -p 'URL（画面には表示されません）: ' url
+     curl -q -fS -o ~/Downloads/restore.dump.age -K - <<< "url = \"$url\""
+     ```
+
 3. DB だけを戻すときは、VM で、DB を使うサービスとタイマーを停止します。再構築した VM にはまだないので、手順 4 に進みます。
 
    ```bash

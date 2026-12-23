@@ -113,8 +113,9 @@ case "${cred_name}" in
     fi
     ;;
   hc-ping-health|hc-ping-cert-check|hc-ping-deploy|hc-ping-metrics|hc-ping-backup)
-    if [[ "${trimmed}" != https://hc-ping.com/* || "${trimmed}" == "https://hc-ping.com/" ]]; then
-      printf 'put-credential: %s は https://hc-ping.com/ で始まり、その後ろが空でない必要があります。何も変更せず終了します。\n' "${cred_name}" >&2
+    # 入力は画面に表示されないため、2 回貼り付けても気づけるように、UUID 1 つだけの形式を確認する。
+    if [[ ! "${trimmed}" =~ ^https://hc-ping\.com/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
+      printf 'put-credential: %s は https://hc-ping.com/ の後ろに UUID が 1 つだけ続く URL である必要があります（2 回貼り付けていないかも確認してください）。何も変更せず終了します。\n' "${cred_name}" >&2
       exit 1
     fi
     ;;
