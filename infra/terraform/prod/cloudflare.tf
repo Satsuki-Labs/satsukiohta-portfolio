@@ -78,7 +78,7 @@ resource "cloudflare_ruleset" "cache" {
     {
       ref         = "bypass_dynamic_api"
       description = "動的な確認・計測用 API はキャッシュしない"
-      expression  = "(http.request.uri.path eq \"/api/health\") or (http.request.uri.path eq \"/api/visit\") or starts_with(http.request.uri.path, \"/api/rollups/\")"
+      expression  = "(http.request.uri.path eq \"/api/health\") or (http.request.uri.path eq \"/api/visit\")"
       action      = "set_cache_settings"
       enabled     = true
 
