@@ -92,7 +92,9 @@ sudo journalctl -u portfolio-backup.service -n 20 --no-pager
 
 ## 失敗したとき
 
-自動の再実行は翌日の 10:30 です。原因を直したら、手動で 1 回実行します。
+自動の再実行は翌日の 10:30 です。初回の適用で失敗したときは、タイマーが無効のままなので、自動では再実行されません。原因を直したら、手動で 1 回実行します（初回の適用では `apply-backup.sh` をもう一度実行します）。
+
+失敗が続いている間も、古いバックアップは取得から 30 日で削除されます。すぐに直せないときは、Oracle のコンソールでライフサイクルポリシーのルールを無効にします。
 
 ```bash
 sudo journalctl -u portfolio-backup.service -n 50 --no-pager
@@ -205,8 +207,8 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 
 復号は手元の PC（ローカルの VM を含む）で行い、復号した中身を SSH で渡します。秘密鍵を本番 VM に置きません。PC では、[準備](#pc-の準備)を済ませた Git Bash を使います。PowerShell のパイプはバイナリを壊すことがあるため使いません。
 
-1. VM が止まっているか、すぐに戻せないときは、最初に Oracle のコンソールでバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。Healthchecks.io のチェックも一時停止します。
-2. Oracle のコンソールで使うファイルを選び、PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
+1. 侵入が疑われるときは、最初に Oracle のコンソールで、書き込み用の URL（事前認証済みリクエスト）をすべて削除します。取得から 30 日を過ぎたファイルは保持ルールで保護されず、漏れた URL で上書きできるためです。VM が止まっているか、すぐに戻せないときは、続けてバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。Healthchecks.io のチェックも一時停止します。
+2. Oracle のコンソールで使うファイルを選び、すぐにPC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
 3. DB だけを戻すときは、VM で、DB を使うサービスとタイマーを停止します。再構築した VM にはまだないので、手順 4 に進みます。
 
    ```bash
@@ -214,7 +216,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    systemctl is-active portfolio-deploy.service portfolio-backup.service portfolio-health.service
    ```
 
-   2 行目の結果に `activating` があれば、終わるまで待ちます。
+   2 行目の結果に `activating` があれば、終わるまで待ちます。実行中だったデプロイが API を起動し直すことがあるので、待った後に、もう一度 1 行目を実行します。
 
 4. 戻し先を用意します。
    - 再構築のとき：[PostgreSQL の README](../postgres/README.md) の手順 3 まで行います。手順 4 のマイグレーションは、まだ適用しません。
@@ -231,6 +233,18 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    read -r -p 'ダウンロードしたファイルのパス: ' file
    bash infra/server/backup/decrypt-backup.sh "$file" | /c/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes "$vm" 'sudo bash ~/server/backup/restore-db.sh' && echo '[OK] リストアが完了しました'
+   ```
+
+   DB だけを戻す途中で中止し、元の DB に戻すときは、VM で次を実行してから手順 8 に進みます。`DROP DATABASE` の対象は、途中まで作った新しい DB です。残した `portfolio_old` がなければ、何も削除しません。
+
+   ```bash
+   if [[ "$(sudo -u postgres psql -X -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'portfolio_old'")" == 1 ]]; then
+     sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d postgres \
+       -c 'DROP DATABASE IF EXISTS portfolio' \
+       -c 'ALTER DATABASE portfolio_old RENAME TO portfolio'
+   else
+     echo '[NG] portfolio_old がないため、何も変更していません' >&2
+   fi
    ```
 
 6. 表示された件数とマイグレーションの番号を確認し、VM で権限を確認してから、未適用のマイグレーションを適用します。
