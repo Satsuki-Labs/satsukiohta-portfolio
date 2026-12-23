@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	defaultSocketPath = "/run/portfolio-api-rollback-test/api.sock"
+	defaultSocketPath = "/run/portfolio-api/api.sock"
 	defaultDSN        = "host=/var/run/postgresql dbname=portfolio"
 
 	maxOpenConns    = 5
