@@ -66,10 +66,11 @@ jobs:
           sudo bash db/tests/test-deploys.sh
           sudo bash db/tests/test-visitors-usage.sh
 
-      - name: Create API and deploy users
+      - name: Create API, deploy, and metrics users
         run: |
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_api
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_deploy
+          sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_metrics
 
       - name: Run API integration tests
         run: |
@@ -82,6 +83,18 @@ jobs:
           go test -c -o /tmp/deploy.test ./cmd/deploy/
           cd /tmp
           sudo -u portfolio_deploy env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/deploy.test -test.v
+
+      - name: Run metrics integration tests
+        run: |
+          # portfolio_metrics は行を参照も削除もできないため、CI でだけ portfolio_daily での接続も許可する。
+          echo 'portfolio portfolio_metrics portfolio_daily' | sudo tee -a /etc/postgresql/16/main/pg_ident.conf >/dev/null
+          sudo systemctl reload postgresql@16-main.service
+          go test -c -o /tmp/metrics.test ./cmd/metrics/
+          cd /tmp
+          sudo -u portfolio_metrics env \
+            PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' \
+            PORTFOLIO_TEST_ADMIN_DSN='host=/var/run/postgresql dbname=portfolio user=portfolio_daily' \
+            /tmp/metrics.test -test.v
 
       - name: Test release scripts
         run: |

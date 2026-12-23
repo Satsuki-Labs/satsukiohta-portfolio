@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample Portfolio resource usage every minute
+
+[Timer]
+OnCalendar=*:*:00
+# 既定の 1 分のままだと、実行の間隔が最大で 1 分ずれる。
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

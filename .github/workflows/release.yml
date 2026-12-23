@@ -8,6 +8,7 @@ on:
     # 変更時は build と deploy の is-latest.sh の引数もそろえます。
     paths:
       - 'cmd/api/**'
+      - 'cmd/metrics/**'
       - 'internal/**'
       - 'go.mod'
       - 'go.sum'
@@ -42,7 +43,7 @@ jobs:
           git fetch origin main
           # 変更時は on.push.paths と deploy の is-latest.sh の引数もそろえます。
           if bash infra/release/is-latest.sh \
-            'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' \
+            'cmd/api/**' 'cmd/metrics/**' 'internal/**' 'go.mod' 'go.sum' \
             'infra/release/*.sh' '.github/workflows/release.yml'; then
             echo "latest=true" >> "$GITHUB_OUTPUT"
           else
@@ -116,7 +117,7 @@ jobs:
           git fetch origin main
           # 変更時は on.push.paths と build の is-latest.sh の引数もそろえます。
           bash infra/release/is-latest.sh \
-            'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' \
+            'cmd/api/**' 'cmd/metrics/**' 'internal/**' 'go.mod' 'go.sum' \
             'infra/release/*.sh' '.github/workflows/release.yml' || {
             status=$?
             if (( status == 1 )); then
