@@ -53,7 +53,12 @@ UPTIMEROBOT_MONITOR_ID=123
 UPTIMEROBOT_START_DATE=2001-01-19
 ```
 
-モニターを作り直して ID を変える前に、復旧を保存していないダウンがないことを確認します。次のクエリが行を返す間は ID を変えません。ID を変えたり、UptimeRobot の障害の記録を削除したりすると、対応する復旧を取得できず、以後の日が `invalid_response` で失敗します。
+モニターを作り直して ID を変えるときは、変える前に次の 2 つを確認し、`UPTIMEROBOT_START_DATE` も ID を変えた日の翌日にします。ID を変えた日の確定値は作られません。
+
+- 前日までの取り込みがすべて成功していること（[取り込めなかったとき](#取り込めなかったとき)の 1 つ目のクエリ）。取り込んでいない日のダウンは、新しいモニターからは取得できません。
+- 復旧を保存していないダウンがないこと（次のクエリが行を返さないこと）
+
+ID を変えたり、UptimeRobot の障害の記録を削除したりすると、対応する復旧を取得できず、以後の日が `invalid_response` で失敗します。
 
 ```bash
 sudo -u postgres psql -X -d portfolio -c "SELECT d.incident_id, d.occurred_at FROM outage_events d LEFT JOIN outage_events r ON r.down_event_id = d.outage_event_id WHERE d.event = 'down' AND r.outage_event_id IS NULL"
@@ -93,6 +98,7 @@ sudo journalctl -u 'portfolio-daily@*.service' --since yesterday --no-pager
 - `wrong_monitor` は監視先 URL とモニター ID、`not_measured` は対象日の監視状態と開始日を確認します。
 - `credential_error` と `unauthorized` はキーの配置と権限を確認します。`rate_limited` は次の試行を待ちます。`timeout`、`network_error`、`http_error`、`invalid_response` は journal で通信エラー、HTTP ステータス、応答形式を確認します。
 - `db_error`、`internal_error` や開始履歴だけが残った場合は、同じ時刻の PostgreSQL とサービスのログを調べます。`expired` の日は、自動取り込みの対象外です。原因を解消してから手動で取り込みます。
+- 復旧を保存していないダウンが UptimeRobot の記録から消えた場合は、`invalid_response` が続きます。復旧した時刻を確認し、DB のオーナー権限で `outage_events` に `recovered` の行を 1 件追加してから取り込みます。
 
 ## 止め方
 
