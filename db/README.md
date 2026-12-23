@@ -13,8 +13,13 @@
 - `migrations/0005_grant_schema_migrations.sql`：適用済みの番号を確認するため、`portfolio_deploy` に `schema_migrations` の SELECT だけを付与
 - `migrations/0006_create_resource_usage_samples.sql`：分ごとの使用率とロードアベレージを保存する `resource_usage_samples` の作成と権限の付与
 - `migrations/0007_create_visitor_counts.sql`：日ごとの表示数と訪問者数を保存する `visitor_counts` の作成と権限の付与
+- `migrations/0008_create_daily_job_runs.sql`：日次ジョブの実行履歴を保存する `daily_job_runs` の作成と権限の付与
+- `migrations/0009_create_daily_resource_usage.sql`：日ごとの使用率とロードアベレージの確定値を保存する `daily_resource_usage` の作成と権限の付与
+- `migrations/0010_create_nginx_request_duration_counts.sql`：Nginx の処理時間ごとのリクエスト数を保存する `nginx_request_duration_counts` の作成と権限の付与
+- `migrations/0011_create_server_block_counts.sql`：本番のサーバーでのブロック数を保存する `server_block_counts` と、参照テーブルの `defense_layers`・`destination_port_groups` の作成、初期値の追加、権限の付与
 - `tests/test-deploys.sh`：`deploys` の制約と権限（16 項目）を 1 トランザクション内で検証し `ROLLBACK` するテストスクリプト（本番では実行しない）
 - `tests/test-visitors-usage.sh`：使用率と訪問者数の制約と権限を検証するテスト（15 項目、本番では実行しない）
+- `tests/test-daily-job.sh`：日次ジョブの履歴と日次の集計のテーブルの制約と権限を検証するテスト（18 項目、本番では実行しない）
 
 ## ロール
 
@@ -22,9 +27,9 @@
 |---|---|
 | `portfolio_owner` | DB とテーブルの所有者（ログイン不可） |
 | `portfolio_deploy` | デプロイ履歴の参照・追加とマイグレーションの適用履歴の参照 |
-| `portfolio_api` | デプロイ履歴・使用率の参照と訪問者数の参照・追加 |
+| `portfolio_api` | デプロイ履歴・使用率・日次ジョブの履歴・日次の集計・参照テーブルの参照と、訪問者数の参照・追加 |
 | `portfolio_metrics` | 使用率とロードアベレージの追加。計測時刻は DB が設定 |
-| `portfolio_daily` | 日次集計のための使用率の参照と保存期間を過ぎた行の削除 |
+| `portfolio_daily` | 日次集計のための使用率の参照と保存期間を過ぎた行の削除、日次ジョブの履歴と使用率の確定値の参照・追加、処理時間ごとのリクエスト数とブロック数の追加 |
 | `portfolio_health` | root で動く日次ヘルスチェックからの訪問者数の参照 |
 | `portfolio_backup` | [毎日のバックアップ](../infra/server/backup/README.md)での全テーブルの参照 |
 
@@ -98,6 +103,7 @@ sudo ~/db/migrate.sh --step
 ```bash
 sudo bash ~/db/tests/test-deploys.sh
 sudo bash ~/db/tests/test-visitors-usage.sh
+sudo bash ~/db/tests/test-daily-job.sh
 ```
 
-すべての項目が `[OK]` で、順に `OK: 16 / NG: 0`、`OK: 15 / NG: 0` となることを確認します。
+すべての項目が `[OK]` で、順に `OK: 16 / NG: 0`、`OK: 15 / NG: 0`、`OK: 18 / NG: 0` となることを確認します。

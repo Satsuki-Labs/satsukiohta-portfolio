@@ -65,6 +65,7 @@ jobs:
           sudo bash db/migrate.sh
           sudo bash db/tests/test-deploys.sh
           sudo bash db/tests/test-visitors-usage.sh
+          sudo bash db/tests/test-daily-job.sh
 
       - name: Create API, deploy, and metrics users
         run: |
