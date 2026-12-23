@@ -132,4 +132,4 @@ sudo systemctl daemon-reload
 あわせて次を行います：
 
 - Healthchecks.io の 2 つのチェックが通知を送らないよう、管理画面で **Pause** にします。
-- Worker を削除する場合は、`infra/terraform/prod/workers.tf` の `cloudflare_workers_script.slack_relay` と `cloudflare_workers_script_subdomain.slack_relay` を削除して `terraform apply` を実行します（同じファイルの `data "cloudflare_zone" "main"` は `r2.tf` が参照しているため残します）。
+- Worker を削除する場合は、`infra/terraform/prod/workers.tf` を削除して `terraform apply` を実行します。

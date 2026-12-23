@@ -54,5 +54,3 @@ cat "$out/site/latest.json"
 ```
 
 `build.sh` は `web/` で `npm ci --ignore-scripts` を実行するため、`web/node_modules/` は作り直されます。標準出力はアーカイブのパスだけで、ログは標準エラー出力に出ます。
-
-`publish.sh` と `select-old-versions.sh` は使っていません。R2 の配布用バケットと一緒に削除します。
