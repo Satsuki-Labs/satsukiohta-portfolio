@@ -46,6 +46,7 @@ func main() {
 }
 
 func run(ctx context.Context, c config) error {
+	cleanErr := c.removeLeftovers()
 	cpu, cpuErr := c.readCPU()
 	memory, memoryErr := c.readMemory()
 	disk, diskErr := c.readDisk()
@@ -69,7 +70,7 @@ func run(ctx context.Context, c config) error {
 	if diskErr == nil {
 		alertErr = c.alertDisk(send, s, disk)
 	}
-	if err := errors.Join(readErr, loadStateErr, saveErr, insertErr, alertErr); err != nil {
+	if err := errors.Join(cleanErr, readErr, loadStateErr, saveErr, insertErr, alertErr); err != nil {
 		return err
 	}
 	return c.script(send, "", c.ping, "hc-ping-metrics")

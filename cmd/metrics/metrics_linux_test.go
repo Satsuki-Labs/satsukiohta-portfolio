@@ -81,6 +81,24 @@ func TestDBに接続できないときはハートビートを送らずに失敗
 	f.checkSent(1, 1)
 }
 
+func TestDBが再起動していても時間の上限までに接続できれば行を追加する(t *testing.T) {
+	f := setup(t)
+	f.runOK()
+	f.tick(60, quarter)
+	const socketDir = "/var/run/postgresql"
+	link := filepath.Join(f.dir, "socket")
+	if !strings.Contains(f.dsn, socketDir) {
+		t.Fatalf("PORTFOLIO_TEST_DSN の host に %s を指定してください", socketDir)
+	}
+	f.dsn = strings.Replace(f.dsn, socketDir, link, 1)
+	f.retry = 50 * time.Millisecond
+	linked := make(chan error, 1)
+	time.AfterFunc(300*time.Millisecond, func() { linked <- os.Symlink(socketDir, link) })
+	f.runOK()
+	must(t, <-linked)
+	f.checkRows("25.00 75.00 50.00 1.25")
+}
+
 func Test同じ分の行があるときは行を増やさずに成功する(t *testing.T) {
 	f := setup(t)
 	f.runOK()

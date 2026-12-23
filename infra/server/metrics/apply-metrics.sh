@@ -32,7 +32,9 @@ changing=0
 
 cleanup() {
   local rc=$?
-  trap '' INT TERM HUP
+  # SSH の切断などでメッセージを出力できなくても、タイマーの再開か無効化は必ず行う。
+  set +e
+  trap '' INT TERM HUP PIPE
   if (( rc == 0 )); then
     return
   fi
