@@ -1,0 +1,48 @@
+# 本番 VM（portfolio-web）の DB portfolio を暗号化して、Oracle の Object Storage に送る。
+[Unit]
+Description=Daily encrypted backup of the portfolio database
+After=network-online.target postgresql@16-main.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=portfolio_backup
+Group=portfolio_backup
+ExecStart=/usr/local/sbin/portfolio-run-report.sh --name backup --ping hc-ping-backup --slack-on ng -- /usr/local/sbin/portfolio-backup.sh
+# 送信は最大 4 回（各 150 秒）で、リトライの間隔は合計 130 秒。
+TimeoutStartSec=900
+# 値はコマンドラインに渡さず、バックアップと通知のスクリプトだけが読み込む。
+LoadCredential=backup-write-url
+LoadCredential=slack-relay-url
+LoadCredential=slack-relay-key
+LoadCredential=hc-ping-backup
+# age は Go で実装されているため、ヒープの目標値を指定する。
+Environment=GOMEMLIMIT=32MiB
+MemoryHigh=64M
+MemoryMax=96M
+# 専用の一時領域だけに書き込みを許す。
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# DB との通信と、送信先・通知先への接続に使う。
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallArchitectures=native
+UMask=0077

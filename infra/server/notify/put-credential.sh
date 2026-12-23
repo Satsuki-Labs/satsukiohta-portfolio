@@ -21,10 +21,12 @@ ALLOWED_NAMES=(
   "hc-ping-health"
   "hc-ping-cert-check"
   "hc-ping-deploy"
+  "hc-ping-backup"
+  "backup-write-url"
 )
 
 if [[ $# -ne 1 ]]; then
-  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy のいずれか）。" >&2
+  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-backup、backup-write-url のいずれか）。" >&2
   exit 2
 fi
 
@@ -58,7 +60,7 @@ for name in "${ALLOWED_NAMES[@]}"; do
 done
 
 if (( ! valid_name )); then
-  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy のみ）。" >&2
+  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-backup、backup-write-url のみ）。" >&2
   exit 2
 fi
 
@@ -109,9 +111,17 @@ case "${cred_name}" in
       exit 1
     fi
     ;;
-  hc-ping-health|hc-ping-cert-check|hc-ping-deploy)
+  hc-ping-health|hc-ping-cert-check|hc-ping-deploy|hc-ping-backup)
     if [[ "${trimmed}" != https://hc-ping.com/* || "${trimmed}" == "https://hc-ping.com/" ]]; then
       printf 'put-credential: %s は https://hc-ping.com/ で始まり、その後ろが空でない必要があります。何も変更せず終了します。\n' "${cred_name}" >&2
+      exit 1
+    fi
+    ;;
+  backup-write-url)
+    # 別の用途の URL を誤って配置すると、送信が成功し続けて気づけないため、接続先とバケットを確認する。
+    backup_url_regex='^https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/([^][:space:]"\?#]*/)?b/portfolio-db-backup/o/$'
+    if [[ ! "${trimmed}" =~ ${backup_url_regex} ]]; then
+      echo "put-credential: backup-write-url は、ホスト名が .oci.customer-oci.com で終わり、パスが /p/ で始まって /b/portfolio-db-backup/o/ で終わる https:// の URL である必要があります。何も変更せず終了します。" >&2
       exit 1
     fi
     ;;

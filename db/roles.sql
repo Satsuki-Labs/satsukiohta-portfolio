@@ -42,6 +42,12 @@ BEGIN
     CREATE ROLE portfolio_health
       LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
   END IF;
+
+  -- バックアップ用ロール
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'portfolio_backup') THEN
+    CREATE ROLE portfolio_backup
+      LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
 END
 $$;
 
@@ -50,4 +56,7 @@ WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'portfolio') \gexec
 
 REVOKE ALL ON DATABASE portfolio FROM PUBLIC;
 GRANT CONNECT ON DATABASE portfolio TO portfolio_deploy, portfolio_api,
-  portfolio_metrics, portfolio_daily, portfolio_health;
+  portfolio_metrics, portfolio_daily, portfolio_health, portfolio_backup;
+
+-- pg_dump はすべてのテーブルを読むため、テーブルごとではなく定義済みロールで付与する。
+GRANT pg_read_all_data TO portfolio_backup;
