@@ -64,7 +64,7 @@ sudo apt-get install -y --no-install-recommends postgresql-16
 - `portfolio.conf` または `portfolio-oom.conf` が変わった場合は `postgresql@16-main.service` を再起動します。既存の接続が切れ、数秒間は DB に接続できません。
 - `pg_hba.conf` と `pg_ident.conf` の片方または両方だけが変わった場合は、接続を維持したままリロードします。`pg_conf_load_time()` が進むまで最大 10 秒待ちます。
 - 変更がない場合は再起動もリロードもしません。
-- 前回の実行が途中で中断したか、確認で `[NG]` が出ていた場合は、変更の有無にかかわらず再起動します。`/var/lib/portfolio/postgres-apply-pending` の有無で判断します。このファイルは配置の前に作り、すべての確認が `[OK]` になったら削除します。
+- 再起動またはリロードを伴う前回の実行が、途中で中断したか、確認で `[NG]` が出ていた場合は、変更の有無にかかわらず再起動します。`/var/lib/portfolio/postgres-apply-pending` の有無で判断します。このファイルは、再起動またはリロードを行うときだけ配置の前に作り、すべての確認が `[OK]` になったら削除します。
 
 いずれの場合も配置後に認証設定を検証し、誤りがあれば反映前にファイルを元に戻します。
 
