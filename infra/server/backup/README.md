@@ -208,12 +208,12 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 
 復号は手元の PC（ローカルの VM を含む）で行い、復号した中身を SSH で渡します。秘密鍵を本番 VM に置きません。PC では、[準備](#pc-の準備)を済ませた Git Bash を使います。PowerShell のパイプはバイナリを壊すことがあるため使いません。
 
-1. 侵入が疑われるときは、最初に Oracle のコンソールで、書き込み用の URL（事前認証済みリクエスト）をすべて削除します。取得から 30 日を過ぎたファイルは保持ルールで保護されず、漏れた URL で上書きできるためです。VM が止まっているか、すぐに戻せないときは、続けてバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。Healthchecks.io のチェックも一時停止します。
+1. 侵入が疑われるときは、最初に Oracle のコンソールで、書き込み用の URL（事前認証済みリクエスト）をすべて削除します。取得から 30 日を過ぎたファイルは保持ルールで保護されず、漏れた URL で上書きできるためです。VM が止まっているか、すぐに戻せないときは、続けてバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。DB だけを戻すときも含めて、停止するジョブ（デプロイ、日次ヘルスチェック、使用率の取得、バックアップ）の Healthchecks.io のチェックも一時停止します。
 2. Oracle のコンソールで使うファイルを選び、すぐに PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
 3. DB だけを戻すときは、VM で、DB を使うサービスとタイマーを停止します。再構築した VM にはまだないので、手順 4 に進みます。
 
    ```bash
-   sudo systemctl stop portfolio-deploy.timer portfolio-backup.timer portfolio-health.timer portfolio-metrics.timer portfolio-api.service
+   sudo systemctl stop portfolio-reboot.timer portfolio-deploy.timer portfolio-backup.timer portfolio-health.timer portfolio-metrics.timer portfolio-api.service
    systemctl is-active portfolio-deploy.service portfolio-backup.service portfolio-health.service portfolio-metrics.service
    ```
 
@@ -262,7 +262,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 8. サービスとタイマーを再開します。再構築のときは、代わりに、API などのサービスを各 README の手順で適用し、最後に[バックアップのジョブを適用](#適用)します。
 
    ```bash
-   sudo systemctl start portfolio-api.service portfolio-health.timer portfolio-deploy.timer portfolio-metrics.timer portfolio-backup.timer
+   sudo systemctl start portfolio-api.service portfolio-health.timer portfolio-deploy.timer portfolio-metrics.timer portfolio-backup.timer portfolio-reboot.timer
    ```
 
 9. 手順 1 で URL を削除したときは、先に[新しい URL を作って配置](#url-の作成と作り直し)します。[手動で 1 回実行](#手動で-1-回実行する)し、新しいバックアップが成功したことを確認します。残しておくファイルを PC にダウンロードしてから、ライフサイクルポリシーのルールを有効に戻します。戻すと、30 日を過ぎたファイルが削除されます。一時停止した Healthchecks.io のチェックも再開します。
