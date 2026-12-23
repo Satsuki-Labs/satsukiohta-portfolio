@@ -12,7 +12,7 @@ resource "google_storage_bucket" "source" {
   depends_on = [google_project_service.admin_apis["storage.googleapis.com"]]
 }
 
-# 設定ファイル（notify.json・monthly-limit.json）の保存先。billing-guard のみが読む。
+# 設定ファイルの保存先。egress-guard は egress-notify.json だけを読む。
 resource "google_storage_bucket" "config" {
   project                     = var.admin_project_id
   name                        = "${var.admin_project_id}-billing-guard-config"
@@ -24,7 +24,7 @@ resource "google_storage_bucket" "config" {
   depends_on = [google_project_service.admin_apis["storage.googleapis.com"]]
 }
 
-# 当月の状態ファイル（month-state.json）の保存先。billing-guard のみが読み書きする。
+# 状態ファイルの保存先。egress-guard は egress-state.json だけを読み書きする。
 resource "google_storage_bucket" "state" {
   project                     = var.admin_project_id
   name                        = "${var.admin_project_id}-billing-guard-state"
@@ -143,7 +143,7 @@ resource "google_cloudfunctions2_function" "billing_guard" {
       TARGET_PROJECT_ID  = var.test_project_id != "" ? var.test_project_id : var.prod_project_id
       ADMIN_PROJECT_ID   = var.admin_project_id
       IS_TEST_TARGET     = var.test_project_id != "" ? "true" : "false"
-      STOP_AMOUNT_JPY    = "1500"
+      STOP_AMOUNT_JPY    = tostring(local.billing_stop_amount_jpy)
       BUDGET_ID          = reverse(split("/", google_billing_budget.portfolio.name))[0]
       BILLING_ACCOUNT_ID = var.billing_account_id
       SIMULATE           = tostring(var.simulate)

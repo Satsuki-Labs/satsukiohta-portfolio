@@ -1,3 +1,8 @@
+locals {
+  billing_stop_amount_jpy = 3000
+  billing_budget_jpy      = 1000
+}
+
 # 予算からのプログラムによる通知を受ける Pub/Sub トピック。
 # Cloud Billing が発行者権限を自動で付けるため、トピックの IAM は Terraform で上書きしない。
 resource "google_pubsub_topic" "billing_guard" {
@@ -30,7 +35,7 @@ resource "google_billing_budget" "portfolio" {
   amount {
     specified_amount {
       currency_code = "JPY"
-      units         = "1000"
+      units         = tostring(local.billing_budget_jpy)
     }
   }
 
@@ -46,6 +51,11 @@ resource "google_billing_budget" "portfolio" {
 
   threshold_rules {
     threshold_percent = 1.5
+    spend_basis       = "CURRENT_SPEND"
+  }
+
+  threshold_rules {
+    threshold_percent = local.billing_stop_amount_jpy / local.billing_budget_jpy
     spend_basis       = "CURRENT_SPEND"
   }
 

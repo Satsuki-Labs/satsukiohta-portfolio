@@ -11,3 +11,9 @@ simulate = true
 
 # 請求先アカウントのリンク解除を実際に試すときだけテスト用の一時プロジェクトの ID を入れ、終わったら "" に戻す。
 test_project_id = ""
+
+# 送信量の監視は simulate、test_project_id とは独立している。動作確認後に false にすると本番の VM を停止する。
+egress_simulate = true
+
+# 直近 24 時間の送信量の上限（バイト）。停止の試験で下げた後は、既定の 5GiB に戻す。
+# egress_stop_bytes = 5368709120

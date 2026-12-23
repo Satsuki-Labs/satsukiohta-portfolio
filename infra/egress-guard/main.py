@@ -1,0 +1,143 @@
+"""Cloud Run functions の HTTP 入口と外部 API の呼び出し。"""
+
+from datetime import datetime, timezone
+from functools import cached_property
+import json
+import os
+import time
+
+import functions_framework
+import google.auth
+from google.auth.transport.requests import AuthorizedSession
+from google.api_core import exceptions
+from google.cloud import storage
+from google.cloud.storage.retry import DEFAULT_RETRY
+import requests
+
+from decide import Config, StateConflictError, handle_request, timestamp, utc
+
+_GCS = {"timeout": 10, "retry": DEFAULT_RETRY.with_timeout(20.0)}
+_TIMEOUT = 15
+
+
+class Api:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.instance = (
+            f"https://compute.googleapis.com/compute/v1/projects/{cfg.prod}"
+            f"/zones/{cfg.zone}/instances/{cfg.name}"
+        )
+
+    @cached_property
+    def session(self):
+        credentials, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        return AuthorizedSession(credentials, max_refresh_attempts=0)
+
+    @cached_property
+    def storage(self):
+        return storage.Client()
+
+    def request(self, method, url, params=None):
+        for attempt in range(3):
+            try:
+                response = self.session.request(
+                    method, url, params=params, timeout=_TIMEOUT, allow_redirects=False
+                )
+                if not 200 <= response.status_code < 300:
+                    raise requests.HTTPError(response=response)
+                return response
+            except requests.HTTPError as exc:
+                status = exc.response.status_code
+                if attempt == 2 or not (status == 429 or 500 <= status < 600):
+                    raise
+            except requests.ConnectionError:
+                if attempt == 2:
+                    raise
+            time.sleep(2**attempt)
+
+    def get_vm(self):
+        return self.request(
+            "GET", self.instance, {"fields": "id,status,lastStartTimestamp"}
+        ).json()
+
+    def stop_vm(self):
+        self.request("POST", f"{self.instance}/stop")
+
+    def sent_bytes(self, instance_id, start, end):
+        url = f"https://monitoring.googleapis.com/v3/projects/{self.cfg.prod}/timeSeries"
+        params = {
+            "filter": (
+                'metric.type="compute.googleapis.com/instance/network/sent_bytes_count" '
+                'AND resource.type="gce_instance" '
+                f'AND resource.labels.instance_id="{instance_id}"'
+            ),
+            "interval.startTime": utc(start),
+            "interval.endTime": utc(end),
+            "view": "FULL",
+        }
+        total, latest = 0, None
+        while True:
+            page = self.request("GET", url, params).json()
+            if page.get("executionErrors"):
+                raise RuntimeError("incomplete time series")
+            for series in page.get("timeSeries", []):
+                for point in series["points"]:
+                    total += int(point["value"]["int64Value"])
+                    at = timestamp(point["interval"]["endTime"])
+                    if latest is None or at > latest:
+                        latest = at
+            if not page.get("nextPageToken"):
+                return total, latest
+            params["pageToken"] = page["nextPageToken"]
+
+    def read_config(self):
+        blob = self.storage.bucket(self.cfg.config_bucket).blob("egress-notify.json")
+        return json.loads(blob.download_as_text(encoding="utf-8", **_GCS))
+
+    def read_state(self):
+        blob = self.storage.bucket(self.cfg.state_bucket).blob("egress-state.json")
+        try:
+            blob.reload(**_GCS)
+        except exceptions.NotFound:
+            return {}, 0
+        generation = int(blob.generation)
+        content = blob.download_as_text(
+            encoding="utf-8", if_generation_match=generation, **_GCS
+        )
+        return json.loads(content), generation
+
+    def write_state(self, state, generation):
+        blob = self.storage.bucket(self.cfg.state_bucket).blob("egress-state.json")
+        try:
+            blob.upload_from_string(
+                json.dumps(state), content_type="application/json",
+                if_generation_match=generation, **_GCS
+            )
+        except exceptions.PreconditionFailed as exc:
+            raise StateConflictError from exc
+        return int(blob.generation)
+
+    def slack(self, url, text):
+        response = requests.post(
+            url, json={"text": text}, timeout=_TIMEOUT, allow_redirects=False
+        )
+        if response.status_code != 200 or response.text.strip() != "ok":
+            raise RuntimeError("slack")
+
+    def ping(self, url):
+        response = requests.get(url, timeout=_TIMEOUT, allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            raise RuntimeError("ping")
+
+
+@functions_framework.http
+def check_egress(request):
+    try:
+        code = handle_request(os.environ, Api, lambda: datetime.now(timezone.utc), time.sleep)
+    except Exception as exc:
+        # 例外の本文には通知先の URL が含まれることがある。
+        print(f"ERROR: unexpected {type(exc).__name__}")
+        return "error", 500
+    return ("ok" if code == 200 else "error"), code
