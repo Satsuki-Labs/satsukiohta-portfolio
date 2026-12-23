@@ -137,6 +137,8 @@ def validate_state(data: dict, now: datetime) -> None:
             continue
         record = data[key]
         timestamp(record["at"])
+        if "acceptedAt" in record:
+            timestamp(record["acceptedAt"])
         if key == "lastFailureNotification":
             if not isinstance(record["reason"], str):
                 raise ValueError(key)
@@ -252,7 +254,8 @@ class Check:
 
     def wait_for_stop(self):
         deadline = self.now() + timedelta(seconds=180)
-        timeout = timestamp(self.state["pendingStop"]["at"]) + STOP_TIMEOUT
+        pending = self.state["pendingStop"]
+        timeout = timestamp(pending.get("acceptedAt", pending["at"])) + STOP_TIMEOUT
         while (now := self.now()) < deadline:
             if now >= timeout:
                 return self.failed("StopTimeout")
@@ -271,9 +274,8 @@ class Check:
 
     def stop(self):
         pending = self.state.get("pendingStop")
-        self.state["pendingStop"] = {
-            "at": pending["at"] if pending else utc(self.now()),
-            "bytes": self.total,
+        self.state["pendingStop"] = (pending or {"at": utc(self.now())}) | {
+            "bytes": self.total
         }
         self.save()
         try:
@@ -281,6 +283,8 @@ class Check:
         except Exception as exc:
             self.save()
             return self.failed(error_name(exc))
+        # 要求の失敗が続いた時間を StopTimeout に含めないよう、受け付けられた時刻から数える。
+        self.state["pendingStop"] = {"acceptedAt": utc(self.now())} | self.state["pendingStop"]
         self.save()
         return self.wait_for_stop()
 
@@ -323,6 +327,7 @@ class Check:
                 return self.wait_for_stop()
             return "idle", 200
 
+        stale = False
         try:
             self.total, latest = self.api.sent_bytes(vm["id"], self.start, now)
             # 起動時刻は計測異常の判定にだけ使い、集計期間は短縮しない。
@@ -330,7 +335,7 @@ class Check:
                 started = vm.get("lastStartTimestamp")
                 if not started or timestamp(started) <= now - FRESHNESS:
                     self.error("missing_recent_metrics")
-                    return "stale_metrics", 200
+                    stale = True
         except Exception as exc:
             self.error("read_metrics", exc)
             if pending and not self.cfg.simulate:
@@ -341,6 +346,12 @@ class Check:
 
         if self.total > self.cfg.limit:
             return self.simulate() if self.cfg.simulate else self.stop()
+        if stale:
+            # 値が欠けた合計では、上限以下になったと判断できない。停止の途中なら続ける。
+            if pending and not self.cfg.simulate:
+                self.total = pending["bytes"]
+                return self.stop()
+            return "stale_metrics", 200
         if not self.cfg.simulate:
             self.state.pop("pendingStop", None)
             self.state.pop("lastFailureNotification", None)

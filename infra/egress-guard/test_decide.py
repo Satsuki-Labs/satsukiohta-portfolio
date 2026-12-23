@@ -212,9 +212,54 @@ class EgressTest(unittest.TestCase):
         a.started = NOW - timedelta(minutes=15)
         self.assertEqual(a.check(), 200)
         a.started = NOW - timedelta(days=1)
-        a.points = [(NOW - timedelta(minutes=16), LIMIT + 1)]
+        a.points = [(NOW - timedelta(minutes=16), LIMIT)]
         self.assertEqual(a.check(), 200)
         self.assertEqual((a.pings, a.stops), (1, 0))
+
+    def test_直近15分の値がなくても読めた合計が上限を超えていれば停止する(self):
+        a = self.api
+        a.points = [(NOW - timedelta(minutes=16), LIMIT + 1)]
+        self.assertEqual(a.check(), 200)
+        self.assertEqual((a.pings, a.stops), (0, 1))
+
+    def test_停止の途中なら直近15分の値がなくても停止を要求する(self):
+        a = self.api
+        a.state = {"pendingStop": {"at": utc(NOW), "bytes": LIMIT + 1}}
+        a.points = []
+        self.assertEqual(a.check(), 200)
+        self.assertEqual((a.pings, a.stops), (0, 1))
+        self.assertIn("VM を止めました", a.messages[0][1])
+
+    def test_停止の要求の失敗が続いても受け付けられてから10分たつまで時間切れにしない(self):
+        a = self.api
+        a.stop_error = 403
+        self.assertEqual(a.check(), 500)
+        a.sleep(900)
+        a.points.append((a.now, 1))
+        a.stop_error = None
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(len(a.messages), 2)
+        self.assertIn("VM を止めました", a.messages[1][1])
+
+    def test_状態ファイルの世代が変わっていてもほかの実行の変更を消さずに停止を記録する(self):
+        a = self.api
+        other = {"at": utc(NOW), "reason": "Forbidden"}
+        read = a.read_state
+
+        def read_then_change():
+            result = read()
+            a.read_state = read
+            a.state["lastSimulateNotification"] = utc(NOW)
+            a.generation += 1
+            return result
+
+        a.state = {"lastFailureNotification": other}
+        a.read_state = read_then_change
+        a.stop_delay = 200
+        self.assertEqual(a.check(), 500)
+        self.assertEqual(a.state["lastSimulateNotification"], utc(NOW))
+        self.assertEqual(a.state["lastFailureNotification"], other)
+        self.assertEqual(a.state["pendingStop"]["bytes"], LIMIT + 1)
 
     def test_テスト設定では停止せず停止記録を変えず6時間に1回だけ通知する(self):
         a = self.api

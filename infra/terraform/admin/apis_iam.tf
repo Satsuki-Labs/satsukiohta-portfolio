@@ -15,7 +15,6 @@ locals {
     "pubsub.googleapis.com",
     "storage.googleapis.com",
     "logging.googleapis.com",
-    "compute.googleapis.com",
     "monitoring.googleapis.com",
     "cloudscheduler.googleapis.com",
   ])

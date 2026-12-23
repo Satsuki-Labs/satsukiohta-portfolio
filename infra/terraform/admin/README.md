@@ -2,7 +2,7 @@
 
 Google Cloud の管理用プロジェクトに、予算と 2 つの Cloud Run functions（第2世代）を構築します。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
 
-- `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止額未満なら未送信の 100% の通知を Slack に送ります。
+- `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB を超えると VM だけを停止します。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後は前回の停止より後の送信だけを数えます。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL などの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
@@ -130,12 +130,12 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
 1. `egress_simulate = true`（既定）で `apply` し、`egress-notify.json` を配置します。関数のログで直近 24 時間の送信量（`bytes`）と集計開始時刻（`countFrom`）を、Healthchecks.io でハートビートを確認します。
 2. `egress_stop_bytes` を実測値より小さい正の整数に変更して `plan` / `apply` します。Slack にテスト通知が届き、VM が稼働したままであることを確認します。テスト通知は 6 時間に 1 回までです。
-3. **ここからは実際に本番の VM が停止します。事前に承認を得てください。** `egress_simulate = false` に変更して `plan` / `apply` します。停止と Slack の通知を確認し、下の手順で再開します。再開直後には停止せず、再び上限を超えると停止することを確認します。
+3. **ここからは実際に本番の VM が停止します。事前に承認を得てください。** 状態用バケットの `egress-state.json` に `pendingStop` がないことを確認し（残っていると、手動で停止しても「送信量が上限を超えたため」と通知されます）、`egress_simulate = false` に変更して `plan` / `apply` します。停止と Slack の通知を確認し、下の手順で再開します。再開直後には停止せず、再び上限を超えると停止することを確認します。
 4. `egress_stop_bytes` の指定を外して既定の 5GiB に戻し、`plan` / `apply` します。再度 VM を手動で起動し、`terraform plan` で差分がないことを確認します。
 
 ## 送信量で VM が止まった後に再開する手順
 
-Slack に「送信量が上限を超えたため、prod の VM を止めました」の通知が届いたときの手順です。コマンドは `infra/terraform/admin/` の PowerShell で、上から順に実行します。
+Slack に「送信量が上限を超えたため、prod の VM を止めました」の通知が届いたときの手順です。コマンドは手元の PowerShell で、上から順に実行します。認証が切れていれば、先に `gcloud auth login` を実行します。
 
 1. **必ず原因を調べて直す**。Cloudflare の管理画面で、同じ 24 時間にキャッシュを使わずに返した通信量を見て、通知にある送信量と比べます。訪問者のアクセスはすべて Cloudflare を通るので、VM の送信量だけが大きければ、VM が自分で送信しています。
 
@@ -158,10 +158,10 @@ Slack に「送信量が上限を超えたため、prod の VM を止めまし�
    $adminProjectId = Read-Host "管理用の Google Cloud プロジェクト ID"
    ```
 
-3. 状態ファイルの `countFrom` に、VM が停止した時刻（UTC）が入っていることを確認します。
+3. 状態ファイルの `countFrom` に、VM が停止した時刻が入っていることを確認します。`countFrom` は UTC、Slack の通知の日時は日本時間なので、通知の日時から 9 時間引いた時刻と比べます。
 
    ```powershell
-   gcloud storage cat "gs://$(terraform output -raw state_bucket_name)/egress-state.json"
+   gcloud storage cat "gs://$adminProjectId-billing-guard-state/egress-state.json"
    ```
 
    `countFrom` がない、または停止した時刻より古いときは、再開しても停止前の送信量を数えて再び停止します。次のコマンドで、関数の定期実行を一時停止し、`countFrom` に現在の時刻を書きます。
@@ -169,14 +169,14 @@ Slack に「送信量が上限を超えたため、prod の VM を止めまし�
    ```powershell
    & {
      $ErrorActionPreference = "Stop"
-     $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
-     if ($LASTEXITCODE -ne 0 -or !$stateBucket) { throw "状態用バケット名を取得できません" }
+     if (!$adminProjectId) { throw "手順 2 で管理用のプロジェクト ID を設定してください" }
+     $stateFile = "gs://$adminProjectId-billing-guard-state/egress-state.json"
      gcloud scheduler jobs pause egress-guard --location=us-west1 --project=$adminProjectId
      if ($LASTEXITCODE -ne 0) { throw "定期実行を一時停止できません" }
      $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-     @{ countFrom = $now } | ConvertTo-Json -Compress | gcloud storage cp - "gs://$stateBucket/egress-state.json"
+     @{ countFrom = $now } | ConvertTo-Json -Compress | gcloud storage cp - $stateFile
      if ($LASTEXITCODE -ne 0) { throw "egress-state.json を書き込めません" }
-     gcloud storage cat "gs://$stateBucket/egress-state.json"
+     gcloud storage cat $stateFile
    }
    ```
 

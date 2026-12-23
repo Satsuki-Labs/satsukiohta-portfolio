@@ -133,7 +133,6 @@ resource "google_cloudfunctions2_function" "egress_guard" {
     google_project_service.admin_apis["cloudfunctions.googleapis.com"],
     google_project_service.admin_apis["run.googleapis.com"],
     google_project_service.admin_apis["cloudbuild.googleapis.com"],
-    google_project_service.admin_apis["compute.googleapis.com"],
     google_project_service.admin_apis["monitoring.googleapis.com"],
     google_project_iam_member.billing_guard_build_log_writer,
     google_project_iam_member.billing_guard_build_ar_writer,
