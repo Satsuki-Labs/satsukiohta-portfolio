@@ -193,6 +193,53 @@ func TestDaily(t *testing.T) {
 		f.run("auto", 0)
 		f.check("SELECT array_agg(downtime_seconds ORDER BY target_date)=ARRAY[600,1800] FROM daily_availability")
 	})
+	t.Run("停止している間の計測は、応答時間の平均、p95、件数に入れず、生データには残す。ダウンの 5 分前ちょうどの計測は入れず、復旧の時刻ちょうどの計測は入れる", func(t *testing.T) {
+		f := setup(t)
+		f.events(incidentJSON("a", "2001-01-19T14:00", "2001-01-19T14:30"))
+		f.sample("2001-01-19T13:54:59", 200)
+		f.sample("2001-01-19T13:55:00", 1)
+		f.sample("2001-01-19T14:10:00", 1)
+		f.sample("2001-01-19T14:29:59", 1)
+		f.sample("2001-01-19T14:30:00", 600)
+		f.run("auto", 0)
+		f.check(`SELECT count(*)=1 FROM daily_availability WHERE target_date='2001-01-19' AND downtime_seconds=1800
+ AND response_time_ms_avg=300 AND response_time_ms_p95=555 AND sample_count=4`)
+		f.check("SELECT count(*)=7 FROM response_time_samples")
+	})
+	t.Run("翌日の 0:00〜0:05 に始まったダウンでも、5 分前までの計測を外し、前日の停止秒数は変えない", func(t *testing.T) {
+		f := setup(t)
+		f.events(incidentJSON("a", "2001-01-20T00:02", "2001-01-20T00:03"), incidentJSON("b", "2001-01-20T00:04", ""))
+		f.sample("2001-01-19T23:56:59", 500)
+		f.sample("2001-01-19T23:57:00", 1)
+		f.sample("2001-01-19T23:59:59", 1)
+		f.run("auto", 0)
+		f.check(`SELECT count(*)=1 FROM daily_availability WHERE target_date='2001-01-19' AND downtime_seconds=0
+ AND response_time_ms_avg=300 AND response_time_ms_p95=480 AND sample_count=3`)
+		f.check("SELECT count(*)=0 FROM outage_events")
+	})
+	t.Run("前日に始まったダウンが対象日の終わりまで復旧していない日は、平均と p95 を NULL、件数を 0 にして保存する", func(t *testing.T) {
+		f := setup(t)
+		f.events(incidentJSON("a", "2001-01-18T23:00", ""))
+		f.run("auto", 0)
+		f.check(`SELECT count(*)=1 FROM daily_availability WHERE target_date='2001-01-19' AND downtime_seconds=86400
+ AND num_nulls(response_time_ms_avg,response_time_ms_p95)=2 AND sample_count=0`)
+		f.check("SELECT count(*)=2 FROM response_time_samples")
+	})
+	t.Run("停止がない日は、応答時間が null の計測だけを飛ばし、残りの計測の平均、p95、件数を保存する", func(t *testing.T) {
+		for _, count := range []int{2, 3} {
+			t.Run(fmt.Sprintf("data_points=%d", count), func(t *testing.T) {
+				f := setup(t)
+				f.respond(statsPath, 200, fmt.Sprintf(`{"data_points":%d,"time_series":[
+ {"timestamp":"2001-01-19T13:00:00+09:00","value":100},
+ {"timestamp":"2001-01-19T14:00:00+09:00","value":null},
+ {"timestamp":"2001-01-19T15:00:00+09:00","value":300}]}`, count))
+				f.run("auto", 0)
+				f.check(`SELECT count(*)=1 FROM daily_availability WHERE target_date='2001-01-19' AND downtime_seconds=0
+ AND response_time_ms_avg=200 AND response_time_ms_p95=290 AND sample_count=2`)
+				f.check("SELECT count(*)=2 FROM response_time_samples")
+			})
+		}
+	})
 	t.Run("応答時間は、23 時間 55 分前より新しい分だけを保存し（ちょうど 23 時間 55 分前は保存しない）、同じ時刻の行を増やさない", func(t *testing.T) {
 		f := setup(t)
 		f.respond(statsPath, 200, `{"data_points":3,"time_series":[
@@ -253,6 +300,7 @@ func TestDaily(t *testing.T) {
 			{"タイムアウト", monitorPath, 0, "", "timeout"},
 			{"JSON以外", statsPath, 200, "<html>", "invalid_response"},
 			{"時刻", statsPath, 200, `{"data_points":1,"time_series":[{"timestamp":"yesterday","value":1}]}`, "invalid_response"},
+			{"応答時間の欠落", statsPath, 200, `{"data_points":1,"time_series":[{"timestamp":"2001-01-19T00:00:00Z"}]}`, "invalid_response"},
 			{"別のモニター", "/incidents", 200, `{"data":[{"id":"a","monitor":{"id":2},"startedAt":"2001-01-19T01:00:00Z","resolvedAt":null}]}`, "invalid_response"},
 			{"復旧時刻の欠落", "/incidents", 200, `{"data":[{"id":"a","monitor":{"id":1},"startedAt":"2001-01-19T01:00:00Z"}]}`, "invalid_response"},
 			{"復旧が先", "/incidents", 200, `{"data":[` + incidentJSON("a", "2001-01-19T12:00", "2001-01-19T11:00") + `]}`, "invalid_response"},

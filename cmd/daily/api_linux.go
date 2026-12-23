@@ -115,28 +115,42 @@ func (u *uptimeRobot) checkMonitor(ctx context.Context) error {
 }
 
 type point struct {
-	Timestamp time.Time `json:"timestamp"`
-	Value     *int32    `json:"value"`
+	at time.Time
+	ms int32
 }
 
+// points は、応答時間が null の計測を除いて返す。
 func (u *uptimeRobot) points(ctx context.Context, from, to time.Time) ([]point, error) {
 	var stats struct {
-		Count  *int    `json:"data_points"`
-		Series []point `json:"time_series"`
+		Count  *int `json:"data_points"`
+		Series []struct {
+			Timestamp time.Time       `json:"timestamp"`
+			Value     json.RawMessage `json:"value"`
+		} `json:"time_series"`
 	}
 	params := url.Values{"from": {from.UTC().Format(time.RFC3339)}, "to": {to.UTC().Format(time.RFC3339)}, "includeTimeSeries": {"true"}}
 	if err := u.get(ctx, "/monitors/"+u.monitorID+"/stats/response-time", params, &stats); err != nil {
 		return nil, err
 	}
-	if stats.Count == nil || stats.Series == nil || *stats.Count != len(stats.Series) {
+	if stats.Count == nil || stats.Series == nil {
 		return nil, invalid("応答時間の件数が不正です")
 	}
+	points := make([]point, 0, len(stats.Series))
 	for _, p := range stats.Series {
-		if p.Timestamp.IsZero() || p.Value == nil || *p.Value < 0 {
+		// value のキーがない計測は、null と区別してここでエラーにする。API の項目名が変わったときに、全件を黙って飛ばさないため。
+		var ms *int32
+		if p.Timestamp.IsZero() || json.Unmarshal(p.Value, &ms) != nil || (ms != nil && *ms < 0) {
 			return nil, invalid("計測時刻または応答時間が不正です")
 		}
+		if ms != nil {
+			points = append(points, point{p.Timestamp, *ms})
+		}
 	}
-	return stats.Series, nil
+	// data_points が null の計測を数えるかは、API のドキュメントに書かれていない。
+	if *stats.Count != len(stats.Series) && *stats.Count != len(points) {
+		return nil, invalid("応答時間の件数が不正です")
+	}
+	return points, nil
 }
 
 type incident struct {
