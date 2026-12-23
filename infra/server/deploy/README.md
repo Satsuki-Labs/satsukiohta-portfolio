@@ -84,7 +84,7 @@ sudo systemctl enable --now portfolio-deploy.timer
 
 ## 手動のロールバック
 
-通常は main で変更を revert し、新しいバージョンとして公開します。急ぐ場合は VM で一覧を確認し、`<番号>-<SHA>` を実際のディレクトリ名に置き換えて実行します。
+通常は main で変更を revert し、新しいバージョンとして公開します。この場合も[公開の承認](../../release/README.md#公開の承認と再実行)が必要です。急ぐ場合は VM で一覧を確認し、`<番号>-<SHA>` を実際のディレクトリ名に置き換えて実行します。
 
 ```bash
 ls -la /opt/portfolio/releases/
@@ -125,7 +125,7 @@ test -x "$target/bin/portfolio-api" &&
 
 DB を復元するときは、先に[タイマーを止めます](#止め方と戻し方)。復元の後に、`deploy-state.json` に対応する開始の行が DB にないと、デプロイジョブは `current`、`releases/`、DB の履歴を変えずにエラーで終了します。次の順に対応してください。
 
-1. 使用中のバージョンと `deploy-state.json` を確認し、`previous` と `target` の値を控えます。ファイルがなければ手順 3 に進みます。
+1. 使用中のバージョンと `deploy-state.json` を確認し、`previous`、`target`、`manual` の値を控えます。ファイルがなければ手順 3 に進みます。
 
    ```bash
    readlink /opt/portfolio/current
@@ -139,7 +139,9 @@ DB を復元するときは、先に[タイマーを止めます](#止め方と�
    sudo -u portfolio_deploy /usr/local/bin/portfolio-deploy rollback "$(basename "$(readlink /opt/portfolio/current)")"
    ```
 
-4. 控えた `target` をもう一度適用する場合は、[リリースをもう一度適用する場合](#リリースをもう一度適用する場合)の手順で、`releases/` にそのディレクトリがあれば削除します。残っていると、次の番号が公開されるまで適用されません。
+4. 控えた `target` をもう一度適用する場合は、`manual` の値に応じて手順を選びます。
+   - `true` の場合はディレクトリを削除せず、控えた `target` を指定して[手動のロールバック](#手動のロールバック)を実行します。
+   - `false` の場合は、[リリースをもう一度適用する場合](#リリースをもう一度適用する場合)の手順で、`releases/` にそのディレクトリがあれば削除します。残っていると、次の番号が公開されるまで適用されません。
 5. タイマーを再開し、次回の実行が成功することを確認します。
 
 `previous` が `null` の場合は、最初のデプロイの途中です。手順 2〜4 の代わりに次を実行し、`[OK]` と表示されたらタイマーを再開すると、最初のデプロイからやり直します。`name=` には `target` の値を指定します。
