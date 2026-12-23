@@ -1,10 +1,11 @@
 name: Release
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
-    # 変更時は build の is-latest.sh の引数もそろえます。
+    # 変更時は build と deploy の is-latest.sh の引数もそろえます。
     paths:
       - 'cmd/api/**'
       - 'internal/**'
@@ -14,12 +15,6 @@ on:
       - '.github/workflows/release.yml'
 
 permissions: {}
-
-concurrency:
-  group: release
-  cancel-in-progress: false
-  # 待機中の実行を保持します。既定では、後から来た実行に取り消されます。
-  queue: max
 
 jobs:
   test:
@@ -45,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch origin main
-          # 変更時は on.push.paths もそろえます。
+          # 変更時は on.push.paths と deploy の is-latest.sh の引数もそろえます。
           if bash infra/release/is-latest.sh \
             'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' \
             'infra/release/*.sh' '.github/workflows/release.yml'; then
@@ -57,6 +52,23 @@ jobs:
             fi
             echo "main に新しいリリース対象の変更があるため、ビルドと公開をスキップします。"
             echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Show changes since the published release
+        if: steps.check.outputs.latest == 'true'
+        # 差分を表示できなくても、ビルドを続けます。
+        continue-on-error: true
+        env:
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if published=$(curl -fsS --max-time 10 https://satsuki-labs.github.io/satsukiohta-portfolio/latest.json |
+            jq -ers 'select(length == 1) | .[0].commit | strings | select(test("\\A[0-9a-f]{40}\\z"))'); then
+            printf '公開中のリリースからの差分：<https://github.com/%s/compare/%s...%s>\n' \
+              "$REPOSITORY" "$published" "$COMMIT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "公開中のリリースを確認できませんでした" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -76,17 +88,42 @@ jobs:
         if: steps.check.outputs.latest == 'true'
         with:
           path: ${{ runner.temp }}/site
+          retention-days: 30
 
   deploy:
     needs: build
-    if: needs.build.outputs.latest == 'true'
+    if: needs.build.outputs.latest == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: true
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check for newer releases after approval
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          # 変更時は on.push.paths と build の is-latest.sh の引数もそろえます。
+          bash infra/release/is-latest.sh \
+            'cmd/api/**' 'internal/**' 'go.mod' 'go.sum' \
+            'infra/release/*.sh' '.github/workflows/release.yml' || {
+            status=$?
+            if (( status == 1 )); then
+              echo "::error::main に新しいリリースがあるため、公開しません。新しい実行を承認してください"
+            fi
+            exit "$status"
+          }
+
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment
