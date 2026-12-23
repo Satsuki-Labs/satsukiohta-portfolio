@@ -94,7 +94,7 @@ sudo journalctl -u portfolio-backup.service -n 20 --no-pager
 
 自動の再実行は翌日の 10:30 です。初回の適用で失敗したときは、タイマーが無効のままなので、自動では再実行されません。原因を直したら、手動で 1 回実行します（初回の適用では `apply-backup.sh` をもう一度実行します）。
 
-失敗が続いている間も、古いバックアップは取得から 30 日で削除されます。すぐに直せないときは、Oracle のコンソールでライフサイクルポリシーのルールを無効にします。
+失敗が続いている間も、古いバックアップは取得から 30 日で削除されます。すぐに直せないときは、Oracle のコンソールでライフサイクルポリシーのルールを無効にします。新しいバックアップが成功し、残しておくファイルを PC にダウンロードしたら、有効に戻します。
 
 ```bash
 sudo journalctl -u portfolio-backup.service -n 50 --no-pager
@@ -209,7 +209,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 復号は手元の PC（ローカルの VM を含む）で行い、復号した中身を SSH で渡します。秘密鍵を本番 VM に置きません。PC では、[準備](#pc-の準備)を済ませた Git Bash を使います。PowerShell のパイプはバイナリを壊すことがあるため使いません。
 
 1. 侵入が疑われるときは、最初に Oracle のコンソールで、書き込み用の URL（事前認証済みリクエスト）をすべて削除します。取得から 30 日を過ぎたファイルは保持ルールで保護されず、漏れた URL で上書きできるためです。VM が止まっているか、すぐに戻せないときは、続けてバケットのライフサイクルポリシーのルールを無効にします。バックアップが 30 日で削除されるのを止めるためです。Healthchecks.io のチェックも一時停止します。
-2. Oracle のコンソールで使うファイルを選び、すぐにPC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
+2. Oracle のコンソールで使うファイルを選び、すぐに PC にダウンロードします。侵入の後は、ファイル名の日時ではなく、Oracle が記録した更新時刻が侵入より前のものを選びます。URL と公開鍵が漏れると、偽のバックアップを置けるためです。
 3. DB だけを戻すときは、VM で、DB を使うサービスとタイマーを停止します。再構築した VM にはまだないので、手順 4 に進みます。
 
    ```bash
@@ -227,6 +227,8 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
      sudo -u postgres psql -X -d postgres -c 'ALTER DATABASE portfolio RENAME TO portfolio_old'
      ```
 
+     `portfolio_old` がすでにあるというエラーになったときは、前回のリストアで残した DB があります。今の DB は変わっていません。残っている DB が不要なことを確認して削除してから、もう一度実行します。
+
 5. PC のリポジトリのルートで、復号して戻します。ファイルのパスは絶対パスで、引用符を付けずに入力します（`~` は使えません）。`restore-db.sh` が `db/roles.sql` を適用し、ロールと空の DB を作成します。DB `portfolio` にテーブルが 1 つでもあれば、何も変更せずに終了します。
 
    ```bash
@@ -236,16 +238,15 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    bash infra/server/backup/decrypt-backup.sh "$file" | /c/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes "$vm" 'sudo bash ~/server/backup/restore-db.sh' && echo '[OK] リストアが完了しました'
    ```
 
-   DB だけを戻す途中で中止し、元の DB に戻すときは、VM で次を実行してから手順 8 に進みます。`DROP DATABASE` の対象は、途中まで作った新しい DB です。残した `portfolio_old` がなければ、何も削除しません。
+   手順 4 で `ALTER DATABASE` と表示された後に中止し、元の DB に戻すときは、VM で次を実行してから手順 8 に進みます。途中まで作った DB は `portfolio_failed` に名前を変えて残し、何も削除しません。動作を確認した後で、`portfolio_failed` を削除します。
 
    ```bash
-   if [[ "$(sudo -u postgres psql -X -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'portfolio_old'")" == 1 ]]; then
-     sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d postgres \
-       -c 'DROP DATABASE IF EXISTS portfolio' \
-       -c 'ALTER DATABASE portfolio_old RENAME TO portfolio'
-   else
-     echo '[NG] portfolio_old がないため、何も変更していません' >&2
-   fi
+   sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+   SELECT 'ALTER DATABASE portfolio RENAME TO portfolio_failed'
+   WHERE EXISTS (SELECT FROM pg_database WHERE datname = 'portfolio')
+     AND EXISTS (SELECT FROM pg_database WHERE datname = 'portfolio_old') \gexec
+   ALTER DATABASE portfolio_old RENAME TO portfolio;
+   SQL
    ```
 
 6. 表示された件数とマイグレーションの番号を確認し、VM で権限を確認してから、未適用のマイグレーションを適用します。
@@ -262,7 +263,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    sudo systemctl start portfolio-api.service portfolio-health.timer portfolio-deploy.timer portfolio-backup.timer
    ```
 
-9. [手動で 1 回実行](#手動で-1-回実行する)し、新しいバックアップが成功したことを確認します。残しておくファイルを PC にダウンロードしてから、ライフサイクルポリシーのルールを有効に戻します。戻すと、30 日を過ぎたファイルが削除されます。一時停止した Healthchecks.io のチェックも再開します。
+9. 手順 1 で URL を削除したときは、先に[新しい URL を作って配置](#url-の作成と作り直し)します。[手動で 1 回実行](#手動で-1-回実行する)し、新しいバックアップが成功したことを確認します。残しておくファイルを PC にダウンロードしてから、ライフサイクルポリシーのルールを有効に戻します。戻すと、30 日を過ぎたファイルが削除されます。一時停止した Healthchecks.io のチェックも再開します。
 
 DB だけを戻したときは、結果を確認した後で、残した DB を削除します。削除すると元に戻せません。
 
