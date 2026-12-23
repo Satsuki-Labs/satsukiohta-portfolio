@@ -7,7 +7,7 @@ export LC_ALL=C
 
 # アーカイブに含めるプログラム（cmd/<名前> -> bin/portfolio-<名前>）。
 # デプロイジョブなど pull 型で配布しないものはここに追加しない。
-PROGRAMS=(api)
+PROGRAMS=(api metrics)
 
 if (( $# != 1 )) || [[ -z $1 ]]; then
   echo "出力先ディレクトリを 1 つ指定してください。" >&2

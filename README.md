@@ -19,6 +19,7 @@
 ```
 cmd/api/             # Go の API サーバーのエントリポイント
 cmd/deploy/          # GitHub Pages から新しいバージョンを取得・適用するジョブと結合テスト
+cmd/metrics/         # 使用率を 1 分ごとに DB に保存するプログラムと結合テスト
 db/                  # PostgreSQL のロール・マイグレーション・権限と制約のテスト
 infra/
 ├── terraform/
@@ -33,6 +34,7 @@ infra/
     ├── base/        # VM の初期設定（sshd、zram）
     ├── deploy/      # デプロイジョブの配置、定期実行、手動ロールバック
     ├── firewall/    # iptables / ip6tables / ipset
+    ├── metrics/     # 使用率の取得の systemd ユニット、タイマー、適用スクリプト
     ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の有効期限の監視）
     ├── postgres/    # PostgreSQL 16（Unix ソケット・peer 認証・メモリ設定）
     ├── updates/     # セキュリティ更新、再起動、日次ヘルスチェック

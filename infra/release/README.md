@@ -2,7 +2,7 @@
 
 `main` への push で次のいずれかが変わると、[release.yml](../../.github/workflows/release.yml) が動きます。
 
-- `cmd/api/**`、`internal/**`、`go.mod`、`go.sum`
+- `cmd/api/**`、`cmd/metrics/**`、`internal/**`、`go.mod`、`go.sum`
 - `web/**`
 - `infra/release/*.sh`、`.github/workflows/release.yml`
 
@@ -13,7 +13,7 @@
 1. `test` が [go.yml](../../.github/workflows/go.yml) を呼び、Go とリリース用スクリプトをテストします。
 2. `build` が最新の `main` を取得します。対象の commit より後に上記のパスを変更した commit があれば、古い実行を再実行してもビルドと公開をスキップします。変更が revert されていても同じです。
 3. `build` が公開中のリリースとの差分を確認できる URL をジョブサマリーに出力します。公開中の commit を取得できなくても、ビルドは続けます。
-4. `build.sh` が Linux amd64 用の `bin/portfolio-api`、`web/` を Astro でビルドした `site/`、commit SHA を記した `VERSION` をアーカイブにまとめます。全ページの `<meta name="commit">` にも同じ SHA が入ります。`make-site.sh` が公開用のディレクトリを作り、ワークフローがその中身を Pages 用の成果物としてアップロードします。保存期間は 30 日です。
+4. `build.sh` が Linux amd64 用の `bin/portfolio-api` と `bin/portfolio-metrics`、`web/` を Astro でビルドした `site/`、commit SHA を記した `VERSION` をアーカイブにまとめます。全ページの `<meta name="commit">` にも同じ SHA が入ります。`make-site.sh` が公開用のディレクトリを作り、ワークフローがその中身を Pages 用の成果物としてアップロードします。保存期間は 30 日です。
 5. `main` 以外のブランチで実行した場合、`deploy` はスキップされ、公開されません。`main` の場合は公開の承認を待ちます。承認後、`deploy` が最新の `main` を取得し、手順 2 と同じ確認をします。後続の commit が上記のパスを変更していれば、公開せずにジョブが失敗します。
 6. 確認が通ると、`deploy` が GitHub Pages のサイト全体を次の 2 ファイルで置き換えます。
 
@@ -38,7 +38,7 @@ Actions の実行ページで、`build` のジョブサマリーにあるリン�
 
 拒否しても変更は `main` に残り、次のリリースに含まれます。公開したくない変更は revert してから、次のリリースを承認します。期限切れや拒否の後は、**Run workflow** で `main` を選び、最新の commit から実行し直します。この場合も承認が必要です。
 
-手順 2 と 5 の確認では、上記のパスを変更していない commit は検出されません。そのため、そのような commit を手動で公開した後に、それより前のリリースの実行を承認すると、`latest.json` の `release` と `migration` が前の値に戻ります。ビルドするソースは同じなので、API の動作は変わりません。新しい番号を適用した VM が、前の番号に戻ることもありません。
+手順 2 と 5 の確認では、上記のパスを変更していない commit は検出されません。そのため、そのような commit を手動で公開した後に、それより前のリリースの実行を承認すると、`latest.json` の `release` と `migration` が前の値に戻ります。ビルドするソースは同じなので、API と使用率の取得の動作は変わりません。新しい番号を適用した VM が、前の番号に戻ることもありません。
 
 同じ実行をやり直すときは **Re-run all jobs** を選びます。失敗したジョブだけを再実行すると、`build` の確認が省略されます。`main` に上記のパスを変更した新しい commit がある場合、古い実行は公開前に失敗しますが、新しいリリースの承認待ちが取り消されることがあります。取り消された場合は、新しいリリースの実行で **Re-run all jobs** を選びます。
 

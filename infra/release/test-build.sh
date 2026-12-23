@@ -67,11 +67,11 @@ else
   record_fail "$label1" "2 つのアーカイブのバイト列が一致しない"
 fi
 
-# 2. アーカイブの中身は VERSION、bin/portfolio-api、site/ だけで、VERSION は今の commit の SHA
+# 2. アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA
 cases=$((cases + 1))
-label2="アーカイブの中身は VERSION、bin/portfolio-api、site/ だけで、VERSION は今の commit の SHA"
+label2="アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA"
 entries=$(tar -tzf "$archive1" | sed '/^site\/./d')
-expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api\nsite/')
+expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api\nbin/portfolio-metrics\nsite/')
 
 tar_verbose=$(tar -tvzf "$archive1")
 detail_lines=()
@@ -80,12 +80,13 @@ while IFS= read -r line; do
 done <<< "$tar_verbose"
 
 perm_ok=1
-if (( ${#detail_lines[@]} < 4 )); then
+if (( ${#detail_lines[@]} < 5 )); then
   perm_ok=0
 else
   read -r mode0 _ _ _ _ name0 <<< "${detail_lines[0]}"
   read -r mode1 _ _ _ _ name1 <<< "${detail_lines[1]}"
   read -r mode2 _ _ _ _ name2 <<< "${detail_lines[2]}"
+  read -r mode3 _ _ _ _ name3 <<< "${detail_lines[3]}"
   if [[ $mode0 != '-rw-r--r--' || $name0 != 'VERSION' ]]; then
     perm_ok=0
   fi
@@ -95,8 +96,11 @@ else
   if [[ $mode2 != '-rwxr-xr-x' || $name2 != 'bin/portfolio-api' ]]; then
     perm_ok=0
   fi
+  if [[ $mode3 != '-rwxr-xr-x' || $name3 != 'bin/portfolio-metrics' ]]; then
+    perm_ok=0
+  fi
   # site/ のファイル名はページの変更で変わるため、種類と権限だけを確かめる。
-  for line in "${detail_lines[@]:3}"; do
+  for line in "${detail_lines[@]:4}"; do
     if [[ $line != '-rw-r--r-- '* && ! ( $line == 'drwxr-xr-x '* && $line == */ ) ]]; then
       perm_ok=0
     fi
@@ -120,21 +124,23 @@ else
   record_pass "$label2"
 fi
 
-# 3. bin/portfolio-api は Linux amd64 の実行ファイル
-cases=$((cases + 1))
-label3="bin/portfolio-api は Linux amd64 の実行ファイル"
-api_bin="${extract_dir}/bin/portfolio-api"
+# 3. bin/portfolio-api と bin/portfolio-metrics は、それぞれ Linux amd64 の実行ファイル
+for name in portfolio-api portfolio-metrics; do
+  cases=$((cases + 1))
+  label3="bin/${name} は Linux amd64 の実行ファイル"
+  bin="${extract_dir}/bin/${name}"
 
-elf_head_raw=$(od -An -tx1 -N 6 -- "$api_bin")
-read -ra elf_head_bytes <<< "$elf_head_raw"
-elf_machine_raw=$(od -An -tx1 -j 18 -N 2 -- "$api_bin")
-read -ra elf_machine_bytes <<< "$elf_machine_raw"
+  elf_head_raw=$(od -An -tx1 -N 6 -- "$bin")
+  read -ra elf_head_bytes <<< "$elf_head_raw"
+  elf_machine_raw=$(od -An -tx1 -j 18 -N 2 -- "$bin")
+  read -ra elf_machine_bytes <<< "$elf_machine_raw"
 
-if [[ ${elf_head_bytes[*]} == '7f 45 4c 46 02 01' && ${elf_machine_bytes[*]} == '3e 00' ]]; then
-  record_pass "$label3"
-else
-  record_fail "$label3" "ELF ヘッダーが期待値と一致しない (head=${elf_head_bytes[*]}, machine=${elf_machine_bytes[*]})"
-fi
+  if [[ ${elf_head_bytes[*]} == '7f 45 4c 46 02 01' && ${elf_machine_bytes[*]} == '3e 00' ]]; then
+    record_pass "$label3"
+  else
+    record_fail "$label3" "ELF ヘッダーが期待値と一致しない (head=${elf_head_bytes[*]}, machine=${elf_machine_bytes[*]})"
+  fi
+done
 
 # 4. ページに今の commit の SHA が入り、外部 CSS のファイルが含まれる
 cases=$((cases + 1))

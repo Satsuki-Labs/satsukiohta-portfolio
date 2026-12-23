@@ -1,0 +1,55 @@
+# 本番 VM（portfolio-web）の使用率を読み取り、DB に 1 行追加する。
+[Unit]
+Description=Portfolio resource usage sampling
+After=postgresql@16-main.service
+
+[Service]
+Type=oneshot
+User=portfolio_metrics
+Group=portfolio_metrics
+ExecStart=/opt/portfolio/current/bin/portfolio-metrics
+# 次の分の実行を妨げないよう、1 分以内に終わらせる。
+TimeoutStartSec=55
+# 前回の CPU の値と通知の状態を次の実行で使うため、終了後もディレクトリを残す。
+RuntimeDirectory=portfolio-metrics
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# 値はコマンドラインに渡さず、通知とハートビートのスクリプトだけが読み込む。
+LoadCredential=slack-relay-url
+LoadCredential=slack-relay-key
+LoadCredential=hc-ping-metrics
+# 毎分の開始と終了を journal に残さない。プログラムの出力は warning として残す。
+LogLevelMax=notice
+SyslogLevel=warning
+# ルートディスクに空きがなくても、通知のスクリプトが一時ファイルを作れるようにする。
+Environment=TMPDIR=/run/portfolio-metrics
+Environment=GOMEMLIMIT=32MiB
+MemoryHigh=64M
+MemoryMax=96M
+# RuntimeDirectory と専用の一時領域だけに書き込みを許す。
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# /proc/stat などを読むので、ProcSubset=pid は付けない。
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# DB との通信と、通知先への接続に使う。
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallArchitectures=native
+UMask=0077
