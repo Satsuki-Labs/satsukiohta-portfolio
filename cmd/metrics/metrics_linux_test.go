@@ -149,6 +149,21 @@ func Test通知に失敗するとハートビートを送らずに失敗し次�
 	f.checkSent(1, 2)
 }
 
+func Test前回の強制終了で残った認証キーの一時ファイルを消し状態ファイルは残す(t *testing.T) {
+	f := setup(t)
+	f.runOK()
+	f.write("portfolio-notify.x", "key")
+	f.write("portfolio-ping.x", "key")
+	f.tick(60, quarter)
+	f.runOK()
+	for _, name := range []string{"portfolio-notify.x", "portfolio-ping.x"} {
+		if _, err := os.Stat(filepath.Join(f.dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s が残っています: %v", name, err)
+		}
+	}
+	f.checkRows("25.00 75.00 50.00 1.25")
+}
+
 func Test通知とハートビートのスクリプトが終わらないときはタイムアウトして失敗し子プロセスも残らない(t *testing.T) {
 	for _, name := range []string{"notify", "ping"} {
 		t.Run(name, func(t *testing.T) {
