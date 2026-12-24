@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch important files for changes every minute
+
+[Timer]
+# 毎分 0 秒に動く portfolio-metrics.timer と重ねない。
+OnCalendar=*-*-* *:*:30
+# 既定の 1 分のままだと、実行の間隔が最大で 1 分ずれる。
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

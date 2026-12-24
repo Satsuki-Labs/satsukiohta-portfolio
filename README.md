@@ -35,6 +35,7 @@ infra/
     ├── base/        # VM の初期設定（sshd、zram）
     ├── daily/       # 日次ジョブの systemd ユニット、タイマー、適用スクリプト
     ├── deploy/      # デプロイジョブの配置、定期実行、手動ロールバック
+    ├── file-watch/  # 重要なファイルの変更の監視（1 分ごとの走査と Slack への通知）
     ├── firewall/    # iptables / ip6tables / ipset
     ├── metrics/     # 使用率の取得の systemd ユニット、タイマー、適用スクリプト
     ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の有効期限の監視）

@@ -349,6 +349,47 @@ check_visitors() {
   esac
 }
 
+# 11. 重要なファイルの変更の監視（portfolio-file-watch.timer が active で、最後の成功が 10 分より新しいか）
+check_file_watch() {
+  local label="重要なファイルの変更の監視"
+  local stamp="/var/lib/portfolio-file-watch/last-success"
+  local state="" mtime current age_sec age_min uptime_sec
+
+  state="$(systemctl is-active portfolio-file-watch.timer 2>/dev/null || true)"
+  if [[ "${state}" != "active" ]]; then
+    report_ng "${label}" "portfolio-file-watch.timer が active ではない (state=${state:-不明})"
+    return
+  fi
+  if [[ ! -e "${stamp}" ]]; then
+    report_ng "${label}" "${stamp} が存在しない"
+    return
+  fi
+  if ! mtime="$(stat -c %Y "${stamp}" 2>/dev/null)"; then
+    report_ng "${label}" "${stamp} の時刻を取得できない"
+    return
+  fi
+
+  # ここまでの確認に時間がかかることがあるので、開始時の now_epoch ではなく、現在の時刻と比べる。
+  current="$(date +%s)"
+  age_sec=$((current - mtime))
+  age_min=$((age_sec / 60))
+  if (( age_sec < -60 )); then
+    report_ng "${label}" "${stamp} の時刻が未来になっている"
+    return
+  fi
+  if (( age_sec < 600 )); then
+    report_ok "${label}" "timer は active、最後の成功は約 ${age_min} 分前（10分未満）"
+    return
+  fi
+
+  # 再起動の直後は、まだ最初の走査が終わっていないことがある。
+  if read -r uptime_sec _ < /proc/uptime && (( ${uptime_sec%%.*} < 600 )); then
+    report_warn "${label}" "最後の成功が約 ${age_min} 分前（VM の起動から10分未満）"
+  else
+    report_ng "${label}" "最後の成功が約 ${age_min} 分前（10分以上前）"
+  fi
+}
+
 check_apt_stamp "パッケージ一覧の取得" update-stamp
 check_apt_stamp "更新の実行" upgrade-stamp
 check_unattended_log
@@ -360,6 +401,7 @@ check_firewall
 check_failed_units
 check_upgradable_packages
 check_visitors
+check_file_watch
 
 printf 'portfolio-health: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 
