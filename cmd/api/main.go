@@ -21,7 +21,8 @@ import (
 
 const (
 	defaultSocketPath = "/run/portfolio-api/api.sock"
-	defaultDSN        = "host=/var/run/postgresql dbname=portfolio"
+	// API のキャンセルが DB に届かなくても、5 秒で SQL を打ち切る。
+	defaultDSN = "host=/var/run/postgresql dbname=portfolio statement_timeout=5000"
 
 	maxOpenConns    = 5
 	maxIdleConns    = 2

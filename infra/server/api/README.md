@@ -21,7 +21,7 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 | 変数名 | 既定値 | 内容 |
 |---|---|---|
 | `PORTFOLIO_API_SOCKET` | `/run/portfolio-api/api.sock` | 待ち受ける Unix ドメインソケットのパス |
-| `PORTFOLIO_API_DSN` | `host=/var/run/postgresql dbname=portfolio` | PostgreSQL の接続文字列（peer 認証） |
+| `PORTFOLIO_API_DSN` | `host=/var/run/postgresql dbname=portfolio statement_timeout=5000` | PostgreSQL の接続文字列（peer 認証） |
 | `PORTFOLIO_API_VISITS_DIR` | `/run/portfolio-visits` | 訪問者数の保存先。API が読み書きできる tmpfs のディレクトリを使います。 |
 
 ## `/api/health` の応答
@@ -47,6 +47,47 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 | `429` | Nginx | `{"status":"rate_limited"}` | レート制限を超過（`Retry-After: 1` を付与） |
 | `502` | Nginx | `{"status":"unavailable","failed":["api"]}` | API の停止などでソケットに接続できない |
 | `504` | Nginx | `{"status":"unavailable","failed":["api"]}` | API からの応答がタイムアウトした |
+
+## 状況・使用率・デプロイ履歴の読み取り
+
+成功時は `200` と JSON を返します。`generated_at` は応答の生成時刻です。時刻は秒単位の RFC 3339（例 `2027-01-20T12:03:20+09:00`）、日付は日本時間の `YYYY-MM-DD`、割合は百分率です。
+
+| GET | 本文の主な項目 | Cloudflare のキャッシュ時間 |
+|---|---|---|
+| `/api/status` | `health_check`、`server_uptime_seconds`、`resource_usage`、`current_month`、`last_deploy`、`outage` | 60 秒 |
+| `/api/metrics/{range}` | `range` と、区間ごとの `buckets` または日ごとの `days` | `1d`・`7d` は 60 秒、`30d`・`1y` は 1 時間 |
+| `/api/deploys` | `deploys`（新しい順に最大 50 件。履歴がなければ `[]`） | 300 秒 |
+
+成功時は `Cache-Control: public, max-age=0, s-maxage=<秒数>` を付け、ブラウザには毎回再検証させます。エラー時は `Cache-Control: no-store` を付けます。Nginx のエラーは `/api/health` と同じです。
+
+| ステータス | 本文 | 意味 |
+|---|---|---|
+| `404` | `{"status":"not_found"}` | 使用率の期間が対象外 |
+| `503` | `{"status":"unavailable","failed":["database"]}` | DB から読み取れないか、時間内に完了しなかった |
+| `500` | `{"status":"error"}` | JSON への変換失敗などの内部エラー |
+
+### `/api/status`
+
+- `health_check` は DB に接続できたことを示す `status`（`ok`）と確認時刻 `checked_at` を返します。`server_uptime_seconds` はサーバーの稼働秒数で、取得できない場合は `null` です。
+- `resource_usage` は直近 5 分以内の最新の `sampled_at` と、CPU・メモリ・ディスクの使用率（`cpu_percent`、`memory_percent`、`disk_percent`）、1 分のロードアベレージ（`load_average`）です。計測がなければ `null` です。
+- `current_month` は当月 `month`（`YYYY-MM`）、目標 `target_percent`（99.5）、確定日だけで計算した稼働率 `uptime_percent`（小数第 3 位までで切り捨て）、前日までの確定・確定待ち・欠損の日数（`measured_days`、`pending_days`、`missing_days`）です。計測開始前は `current_month` が、当月の確定日がなければ `uptime_percent` が `null` です。
+- `last_deploy` は `/api/deploys` の最新の 1 件です。履歴がなければ `null` です。
+- `outage` は最後に取り込みに成功した対象日 `last_imported_date` と、最後のイベント `last_event`（`event` は `down` か `recovered`、`occurred_at` は発生時刻）です。記録がない項目は `null` です。
+
+### `/api/metrics/{range}`
+
+期間はパスで指定します。区間も日付も古い順です。指標名は `resource_usage` と同じで、末尾に平均は `_avg`、最大は `_max`、95 パーセンタイルは `_p95` が付きます。`sample_count` は実際の計測件数、`expected_sample_count` は欠損がない場合の件数です。
+
+- `1d` は 5 分ごとに 288 区間、`7d` は 1 時間ごとに 168 区間です。本文に区間の秒数 `bucket_seconds` と `expected_sample_count`、`buckets` の各要素に開始時刻 `bucket_at`、`sample_count`、4 指標の平均と最大が入ります。最後は現在を含む区間です。未計測の区間は 0 件で、平均と最大は `null` です。
+- `30d` と `1y` は前日までの 30 日分と 365 日分です。本文に `from_date` と `to_date`、`days` の各要素に `target_date` と `status` が入ります。`ok` は件数の 2 項目と 4 指標の平均・最大・95 パーセンタイルを返します。計測開始前は `not_started`、直近 7 日間の確定待ちは `pending`、それ以前の欠損は `missing` で、件数と指標を省きます。0 件で確定した日は `missing` で件数の 2 項目だけを加えます。
+
+### `/api/deploys`
+
+各要素は 1 回分の開始時刻 `started_at`、終了時刻 `finished_at`、結果 `result`（`succeeded`、`failed`、`rolled_back`）、変更前後のコミット SHA（`previous_version`、`new_version`）です。終了記録がなければ `finished_at` と `result` は `null`、初回の `previous_version` は `null` です。
+
+### DB への負荷の上限
+
+DB 接続は最大 5 本です。上記 3 つの API の読み取りは合計で同時に 3 件までとし、`/api/health` と訪問者数の保存に 2 本を残します。リクエストごとに読み取り専用の `REPEATABLE READ` トランザクションを使い、順番待ちと SQL を合わせて 3 秒で打ち切ります。キャンセルが DB に届かなかった場合に備え、既定の DSN では SQL ごとの上限も 5 秒に設定します。
 
 ## 訪問者数の保存と API の停止
 
