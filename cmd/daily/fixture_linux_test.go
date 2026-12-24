@@ -23,6 +23,33 @@ const (
 	emptyStats  = `{"data_points":0,"time_series":[]}`
 )
 
+const minuteStats = `{"data_points":12,"time_series":[
+ {"timestamp":"2001-01-19T23:58:00+09:00","value":295},
+ {"timestamp":"2001-01-20T00:03:00+09:00","value":332},
+ {"timestamp":"2001-01-20T00:08:00+09:00","value":252},
+ {"timestamp":"2001-01-20T00:13:00+09:00","value":246},
+ {"timestamp":"2001-01-20T00:18:00+09:00","value":246},
+ {"timestamp":"2001-01-20T00:23:00+09:00","value":64},
+ {"timestamp":"2001-01-20T00:24:00+09:00","value":96},
+ {"timestamp":"2001-01-20T00:29:00+09:00","value":41},
+ {"timestamp":"2001-01-20T00:34:00+09:00","value":114},
+ {"timestamp":"2001-01-20T00:39:00+09:00","value":333},
+ {"timestamp":"2001-01-20T00:44:00+09:00","value":153},
+ {"timestamp":"2001-01-20T00:45:00+09:00","value":205} ]}`
+
+const fiveMinuteStats = `{"data_points":11,"time_series":[
+ {"timestamp":"2001-01-19T23:55:00+09:00","value":295},
+ {"timestamp":"2001-01-20T00:00:00+09:00","value":332},
+ {"timestamp":"2001-01-20T00:05:00+09:00","value":252},
+ {"timestamp":"2001-01-20T00:10:00+09:00","value":246},
+ {"timestamp":"2001-01-20T00:15:00+09:00","value":246},
+ {"timestamp":"2001-01-20T00:20:00+09:00","value":80},
+ {"timestamp":"2001-01-20T00:25:00+09:00","value":41},
+ {"timestamp":"2001-01-20T00:30:00+09:00","value":114},
+ {"timestamp":"2001-01-20T00:35:00+09:00","value":333},
+ {"timestamp":"2001-01-20T00:40:00+09:00","value":153},
+ {"timestamp":"2001-01-20T00:45:00+09:00","value":205} ]}`
+
 // journal の各行は「時刻（マイクロ秒）、_TRANSPORT、出力する JSON」のタブ区切り。
 const fakeJournalctl = `#!/bin/sh
 set -eu

@@ -21,6 +21,7 @@
 - `migrations/0013_create_outage_events.sql`：ダウンと復旧のイベントを保存する `outage_events` の作成と権限の付与
 - `migrations/0014_create_response_time_samples.sql`：応答時間の生データを保存する `response_time_samples` の作成と権限の付与
 - `migrations/0015_create_daily_availability.sql`：日ごとの停止秒数と応答時間の統計を保存する `daily_availability` の作成と権限の付与
+- `migrations/0016_add_response_time_samples_sampled_at_check.sql`：`response_time_samples` の計測時刻を 5 分刻みに制限する CHECK 制約の追加
 - `tests/test-deploys.sh`：`deploys` の制約と権限（16 項目）を 1 トランザクション内で検証し `ROLLBACK` するテストスクリプト（本番では実行しない）
 - `tests/test-visitors-usage.sh`：使用率と訪問者数の制約と権限を検証するテスト（15 項目、本番では実行しない）
 - `tests/test-daily-job.sh`：日次ジョブの履歴と日次の集計のテーブルの制約と権限を検証するテスト（18 項目、本番では実行しない）

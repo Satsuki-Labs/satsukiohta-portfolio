@@ -9,6 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const (
+	sampleInterval = 5 * time.Minute
+	outageLead     = 10 * time.Minute
+)
+
 func (u *uptimeRobot) saveSamples(ctx context.Context, db *pgx.Conn, now time.Time) error {
 	if err := u.checkMonitor(ctx); err != nil {
 		return err
@@ -19,15 +24,19 @@ func (u *uptimeRobot) saveSamples(ctx context.Context, db *pgx.Conn, now time.Ti
 	}
 	var times []time.Time
 	var values []int32
+	cutoff := now.Add(-day + sampleInterval)
 	for _, p := range points {
-		if p.at.Before(u.start) || !p.at.After(now.Add(-day+5*time.Minute)) || p.at.After(now) {
+		// 同じ計測が後の取得では 5 分刻みの時刻で返る。
+		at := p.at.Truncate(sampleInterval)
+		if at.Before(u.start) || !at.After(cutoff) || at.Add(sampleInterval).After(now) {
 			continue
 		}
-		times = append(times, p.at)
+		times = append(times, at)
 		values = append(values, p.ms)
 	}
 	_, err = db.Exec(ctx, `INSERT INTO response_time_samples(sampled_at,response_time_ms)
- SELECT * FROM unnest($1::timestamptz[], $2::integer[]) ON CONFLICT (sampled_at) DO NOTHING`, times, values)
+ SELECT at_time,round(avg(ms))::integer FROM unnest($1::timestamptz[], $2::integer[]) AS s(at_time,ms)
+ GROUP BY at_time ON CONFLICT (sampled_at) DO NOTHING`, times, values)
 	return dbError(err)
 }
 
@@ -74,8 +83,8 @@ func (u *uptimeRobot) collect(ctx context.Context, tx pgx.Tx, id int64, date tim
 	samplesEnd := end
 	for _, e := range u.incidents {
 		if !e.start.Before(end) {
-			// 翌日の 0:05 より前に始まったダウンは、対象日の計測にも 5 分前からかかる。
-			if from := e.start.Add(-5 * time.Minute); from.Before(samplesEnd) {
+			// 翌日のダウンはまだ保存しないが、対象日の末尾の計測に影響する。
+			if from := e.start.Add(-outageLead); from.Before(samplesEnd) {
 				samplesEnd = from
 			}
 			continue
@@ -120,14 +129,14 @@ func (u *uptimeRobot) collect(ctx context.Context, tx pgx.Tx, id int64, date tim
 		}
 	}
 	// 停止中は Cloudflare がすぐにエラーを返すことがあり、数えると応答時間が実際より速く見える。
-	// 最初に失敗した計測はダウンの開始より前になるため、計測間隔の 5 分だけ前から除く。
+	// 最初の失敗がダウンの開始より早く、計測時刻も切り捨てるため、10 分前から除く。
 	_, err = tx.Exec(ctx, `INSERT INTO daily_availability
  (target_date,downtime_seconds,response_time_ms_avg,response_time_ms_p95,sample_count,expected_sample_count,daily_job_run_id)
  SELECT $1,$2,avg(response_time_ms),percentile_cont(0.95) WITHIN GROUP (ORDER BY response_time_ms),count(*),288,$3
  FROM response_time_samples s WHERE sampled_at >= $4 AND sampled_at < $5 AND NOT EXISTS (
  SELECT FROM outage_events d LEFT JOIN outage_events r ON r.down_event_id=d.outage_event_id
- WHERE d.event='down' AND d.occurred_at < $6 AND s.sampled_at >= d.occurred_at - interval '5 minutes'
- AND (r.occurred_at IS NULL OR s.sampled_at < r.occurred_at))`, date, seconds, id, date, samplesEnd, end)
+ WHERE d.event='down' AND d.occurred_at < $6 AND s.sampled_at >= d.occurred_at - $7::interval
+ AND (r.occurred_at IS NULL OR s.sampled_at < r.occurred_at))`, date, seconds, id, date, samplesEnd, end.Add(outageLead), outageLead)
 	return dbError(err)
 }
 
