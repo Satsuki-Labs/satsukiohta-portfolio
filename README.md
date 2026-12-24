@@ -18,7 +18,7 @@
 
 ```
 cmd/api/             # Go の API サーバーのエントリポイント
-cmd/daily/           # UptimeRobot の応答時間と障害を取り込む日次ジョブと結合テスト
+cmd/daily/           # 外部サービスとログの取り込み、日ごとの集計を行う日次ジョブと結合テスト
 cmd/deploy/          # GitHub Pages から新しいバージョンを取得・適用するジョブと結合テスト
 cmd/metrics/         # 使用率を 1 分ごとに DB に保存するプログラムと結合テスト
 db/                  # PostgreSQL のロール・マイグレーション・権限と制約のテスト

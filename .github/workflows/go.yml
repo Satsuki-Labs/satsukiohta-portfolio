@@ -67,6 +67,7 @@ jobs:
           sudo bash db/tests/test-visitors-usage.sh
           sudo bash db/tests/test-daily-job.sh
           sudo bash db/tests/test-availability.sh
+          sudo bash db/tests/test-cloudflare.sh
 
       - name: Create API, deploy, metrics, and daily users
         run: |
