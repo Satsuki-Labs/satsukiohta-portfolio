@@ -57,6 +57,7 @@ func (a *API) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	body := map[string]any{"generated_at": toJST(now), "range": period}
+	maxAge := time.Minute
 	if period == "1d" || period == "7d" {
 		width, count := 5*time.Minute, 288
 		if period == "7d" {
@@ -66,6 +67,8 @@ func (a *API) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		body["expected_sample_count"] = int(width / time.Minute)
 		body["buckets"], err = usageBuckets(ctx, tx, now, width, count)
 	} else {
+		// 確定値は 1 日に 1 回しか変わらない。
+		maxAge = time.Hour
 		body["from_date"] = from.Format(time.DateOnly)
 		body["to_date"] = to.Format(time.DateOnly)
 		body["days"], err = usageDays(ctx, tx, from, to)
@@ -74,7 +77,7 @@ func (a *API) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		a.writeUnavailable(w, r, err)
 		return
 	}
-	a.writeCached(w, r, time.Minute, body)
+	a.writeCached(w, r, maxAge, body)
 }
 
 func usageBuckets(ctx context.Context, tx *sql.Tx, now time.Time, width time.Duration, count int) ([]bucket, error) {

@@ -108,8 +108,11 @@ func getJSON(t *testing.T, h http.Handler, path string, code int) object {
 	cache := "no-store"
 	if code == 200 {
 		cache = "public, max-age=0, s-maxage=60"
-		if path == "/api/deploys" {
+		switch path {
+		case "/api/deploys":
 			cache = "public, max-age=0, s-maxage=300"
+		case "/api/metrics/30d", "/api/metrics/1y":
+			cache = "public, max-age=0, s-maxage=3600"
 		}
 	}
 	w := request(h, http.MethodGet, path)
@@ -160,7 +163,7 @@ func TestRead(t *testing.T) {
 	})
 	t.Run("成功の応答は、決めた時間だけ Cloudflare にキャッシュさせ、ブラウザには毎回確かめさせる", func(t *testing.T) {
 		f := setupRead(t)
-		for _, path := range paths {
+		for _, path := range append(paths, "/api/metrics/7d", "/api/metrics/30d", "/api/metrics/1y") {
 			t.Run(path, func(t *testing.T) {
 				getJSON(t, f.handler, path, 200)
 			})

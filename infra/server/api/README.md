@@ -55,7 +55,7 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 | GET | 本文の主な項目 | Cloudflare のキャッシュ時間 |
 |---|---|---|
 | `/api/status` | `health_check`、`server_uptime_seconds`、`resource_usage`、`current_month`、`last_deploy`、`outage` | 60 秒 |
-| `/api/metrics/{range}` | `range` と、区間ごとの `buckets` または日ごとの `days` | 60 秒 |
+| `/api/metrics/{range}` | `range` と、区間ごとの `buckets` または日ごとの `days` | `1d`・`7d` は 60 秒、`30d`・`1y` は 1 時間 |
 | `/api/deploys` | `deploys`（新しい順に最大 50 件。履歴がなければ `[]`） | 300 秒 |
 
 成功時は `Cache-Control: public, max-age=0, s-maxage=<秒数>` を付け、ブラウザには毎回再検証させます。エラー時は `Cache-Control: no-store` を付けます。Nginx のエラーは `/api/health` と同じです。
