@@ -29,15 +29,18 @@ ALLOWED_NAMES=(
   "cloudflare-api-token"
   "honeypot-read-url"
 )
+allowed_names_text="$(printf '、%s' "${ALLOWED_NAMES[@]}")"
+allowed_names_text="${allowed_names_text#、}"
 
 if [[ $# -ne 1 ]]; then
-  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token、honeypot-read-url のいずれか）。" >&2
+  echo "put-credential: 引数は 1 つだけ指定してください（--list、${allowed_names_text} のいずれか）。" >&2
   exit 2
 fi
 
 arg="$1"
 
 if [[ "${arg}" == "--list" ]]; then
+  comparable=()
   for name in "${ALLOWED_NAMES[@]}"; do
     path="${CREDSTORE_DIR}/${name}"
     if [[ ! -e "${path}" && ! -L "${path}" ]]; then
@@ -48,11 +51,47 @@ if [[ "${arg}" == "--list" ]]; then
       meta="$(stat -c '%u:%g %a' "${path}" 2>/dev/null || true)"
       if [[ "${meta}" == "0:0 600" ]]; then
         printf '%s: あり（root:root 0600）\n' "${name}"
+        comparable+=("${name}")
       else
         printf '%s: あり（持ち主または許可が root:root 0600 ではない: %s）\n' "${name}" "${meta:-不明}"
       fi
     fi
   done
+
+  # 同じ値を 2 か所に貼り付けた誤りは形式の検査では見つからないため、中身を比べる。値やハッシュ値は出力しない。
+  has_same=0
+  compare_failed=0
+  declare -A grouped=()
+  for (( i = 0; i < ${#comparable[@]}; i++ )); do
+    name="${comparable[i]}"
+    if [[ -n "${grouped[${name}]:-}" ]]; then
+      continue
+    fi
+    same_names="${name}"
+    for other in "${comparable[@]:i+1}"; do
+      cmp_status=0
+      cmp -s -- "${CREDSTORE_DIR}/${name}" "${CREDSTORE_DIR}/${other}" 2>/dev/null || cmp_status=$?
+      if (( cmp_status == 0 )); then
+        same_names+=", ${other}"
+        grouped["${other}"]=1
+      elif (( cmp_status != 1 )); then
+        compare_failed=1
+      fi
+    done
+    if [[ "${same_names}" != "${name}" ]]; then
+      has_same=1
+      printf '同じ中身: %s\n' "${same_names}"
+    fi
+  done
+
+  if (( compare_failed )); then
+    printf '同じ中身: 比較に失敗\n'
+  elif (( ! has_same )); then
+    printf '同じ中身: なし\n'
+  fi
+  if (( has_same || compare_failed )); then
+    exit 1
+  fi
   exit 0
 fi
 
@@ -65,7 +104,7 @@ for name in "${ALLOWED_NAMES[@]}"; do
 done
 
 if (( ! valid_name )); then
-  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token、honeypot-read-url のみ）。" >&2
+  echo "put-credential: 受け付けない名前です（${allowed_names_text} のみ）。" >&2
   exit 2
 fi
 
