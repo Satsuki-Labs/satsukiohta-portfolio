@@ -181,7 +181,7 @@ sudo journalctl --verify
 
 ### ハニーポットの取り込みに失敗したとき
 
-- `file_missing` は Oracle のコンソールでハニーポットの VM の状態を確認します。停止していれば起動し、稼働中ならその VM で `sudo journalctl -u honeypot-export.service -u honeypot-upload.service --since yesterday` を実行し、対象日の生成・送信結果を確認します。
+- `file_missing` は Oracle のコンソールでハニーポットの VM の状態を確認します。侵入への対応で意図して停止した VM は、起動しません。それ以外の理由で停止していれば起動し、稼働中ならその VM で `sudo journalctl -u honeypot-export.service -u honeypot-upload.service --since yesterday` を実行し、対象日の生成・送信結果を確認します。
 - `url_unusable` は期限と読み取り権限を確認し、必要なら URL を作り直して[読み取りを確認](#ハニーポットの読み取り用の-url-の確認)します。URL はログやコマンドの引数に含めません。
 - `file_too_large` は生成側でファイルが 10,000,000 バイトを超えていないか、`invalid_file` は journal に記録された項目と生成側の形式・件数・時刻を照合します。`unknown_field` は余分なフィールドです。通信エラーやタイムアウトは IPv6 接続と取得時間を確認します。
 
