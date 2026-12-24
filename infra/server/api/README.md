@@ -62,8 +62,9 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 | `/api/visitors/{range}` | `launch_date` と、日ごとの `days` | 1 時間 |
 | `/api/requests/{range}` | 成功率の `success` と、処理時間の分布の `duration` | 1 時間 |
 | `/api/defense/{range}` | 本番環境のサーバーでのブロック数の `server` と、Cloudflare でのブロック数の `cloudflare` | 1 時間 |
+| `/api/honeypot/{range}` | ハニーポットの日ごとの `days` と、時間帯・国・攻撃の種類などで分けた期間の合計 | 1 時間 |
 
-期間 `{range}` は、`/api/metrics` では `1d`・`7d`・`30d`・`1y`、`/api/visitors`・`/api/requests`・`/api/defense` では `7d`・`30d`・`1y` を受け付けます。
+期間 `{range}` は、`/api/metrics` では `1d`・`7d`・`30d`・`1y`、`/api/visitors`・`/api/requests`・`/api/defense`・`/api/honeypot` では `7d`・`30d`・`1y` を受け付けます。
 
 成功時は `Cache-Control: public, max-age=0, s-maxage=<秒数>` を付け、ブラウザには毎回再検証させます。エラー時は `Cache-Control: no-store` を付けます。Nginx のエラーは `/api/health` と同じです。
 
@@ -94,11 +95,12 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 
 ### 日ごとの値
 
-`/api/slo`・`/api/visitors`・`/api/requests`・`/api/defense` の `days` は、前日までの期間の日を古い順にすべて返します。各要素に `target_date` と `status` が入り、`status` が `ok` ではない日は値の項目を省きます。期間のあるエンドポイントは、本文に `range`、`from_date`、`to_date` も返します。
+`/api/slo`・`/api/visitors`・`/api/requests`・`/api/defense`・`/api/honeypot` の `days` は、前日までの期間の日を古い順にすべて返します。各要素に `target_date` と `status` が入り、`status` が `ok` と `partial` のどちらでもない日は値の項目を省きます。期間のあるエンドポイントは、本文に `range`、`from_date`、`to_date` も返します。
 
 | `status` | 意味 |
 |---|---|
 | `ok` | 値がある。0 件を含む |
+| `partial` | 値はあるが、Cowrie が合計 1 時間以上停止していた日（`/api/honeypot` だけ） |
 | `not_started` | 計測開始前 |
 | `pending` | 直近 7 日間の確定待ち |
 | `missing` | それ以前の欠損 |
@@ -131,6 +133,21 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 - `cloudflare` は、ブロックするアクションだけを数えた件数です。日ごとの `days`（`block_count`）と、期間の合計を検知元ごとに分けた `sources`（`cloudflare_source`、`display_name`、`block_count`）、国ごとに分けた `countries`（`country`、`display_name`、`block_count`）を返します。サンプリングを補正した推定値で、検証用のサブドメインを含むゾーン全体の件数です。
 
 期間の合計の一覧は件数の多い順で、0 件のものは返しません。参照テーブルで `display_as` を設定した値は、集約先の値に足して返します。
+
+### `/api/honeypot/{range}`
+
+`days` だけが日ごとの値で、ほかは期間の合計です。`partial` の日の値も合計に含めます。
+
+- `days` の各要素は、セッション数 `session_count`、ログインに成功したセッション数 `login_succeeded_session_count`、ログインの失敗回数 `login_failure_count`、送信元数 `source_count`、分類ルールのバージョン `ruleset_version` です。
+- `hours` は日本時間の 0〜23 時（`hour`）の `session_count` です。24 個を時刻の順に返し、セッションがない時間帯は 0 です。
+- `countries`（`country`）、`network_types`（`network_type`）、`bot_families`（`bot_family`）、`ssh_clients`（`ssh_client`）、`attack_types`（`attack_type`）は、括弧の中の値ごとの `session_count` で、`display_name` が付きます。1 つのセッションが複数の攻撃の種類に当てはまるため、`attack_types` の合計はセッション数と一致しません。
+- `attack_type_counts` は、当てはまった攻撃の種類の数 `attack_type_count` ごとの `session_count` で、種類の数の昇順です。
+- `attack_type_pairs` は、同じセッションに当てはまった 2 つの攻撃の種類の組（`attack_type_a`、`display_name_a`、`attack_type_b`、`display_name_b`）ごとの `session_count` です。
+- `commands` は、コマンド（`command_name`、`display_name`）ごとの実行回数 `command_count` です。
+- `sources` は、送信元が来た日数の範囲（`days_seen_range`、`days_seen_display_name`）と、その日のセッション数の範囲（`session_count_range`、`session_count_display_name`）の組み合わせごとの送信元数 `source_day_count` で、範囲の値の昇順です。日ごとの送信元数を足した延べ数で、同じ送信元が 3 日来れば 3 と数えます。
+- `ruleset_versions` は、期間の中の日に使った分類ルールのバージョン（`ruleset_version`、変更日 `changed_date`、変更した分類 `changed_categories`、変更内容 `description`）で、バージョンの昇順です。
+
+順番を書いていない一覧は件数の多い順です。`hours` のほかは 0 件のものを返しません。`display_as` の扱いは `/api/defense` と同じで、集約して同じ種類どうしになった `attack_type_pairs` の組は返しません。
 
 ### DB への負荷の上限
 

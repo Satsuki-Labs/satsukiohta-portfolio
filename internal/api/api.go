@@ -50,6 +50,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/visitors/{range}", a.handleVisitors)
 	mux.HandleFunc("GET /api/requests/{range}", a.handleRequests)
 	mux.HandleFunc("GET /api/defense/{range}", a.handleDefense)
+	mux.HandleFunc("GET /api/honeypot/{range}", a.handleHoneypot)
 
 	return a.recoverPanic(noStoreByDefault(mux))
 }

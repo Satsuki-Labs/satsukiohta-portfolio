@@ -51,6 +51,13 @@ func setupRead(t *testing.T) *readFixture {
 		AND NOT EXISTS(SELECT FROM server_block_counts)
 		AND NOT EXISTS(SELECT FROM cloudflare_status_counts)
 		AND NOT EXISTS(SELECT FROM cloudflare_block_counts)
+		AND NOT EXISTS(SELECT FROM honeypot_session_counts)
+		AND NOT EXISTS(SELECT FROM honeypot_hourly_session_counts)
+		AND NOT EXISTS(SELECT FROM honeypot_attack_type_counts)
+		AND NOT EXISTS(SELECT FROM honeypot_attack_type_pair_counts)
+		AND NOT EXISTS(SELECT FROM honeypot_command_counts)
+		AND NOT EXISTS(SELECT FROM honeypot_source_counts)
+		AND NOT EXISTS(SELECT FROM honeypot_daily_summaries)
 		AND NOT EXISTS(SELECT FROM defense_layer_availability WHERE effective_date < '2026-12-24')`).Scan(&empty)
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +79,19 @@ func setupRead(t *testing.T) *readFixture {
 			DELETE FROM cloudflare_block_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
 			DELETE FROM defense_layer_availability WHERE effective_date BETWEEN '2000-12-01' AND '2001-01-19';
 			DELETE FROM destination_port_groups WHERE destination_port_group = 'test';
+			DELETE FROM honeypot_session_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM honeypot_hourly_session_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM honeypot_attack_type_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM honeypot_attack_type_pair_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM honeypot_command_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM honeypot_source_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM honeypot_daily_summaries WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM honeypot_attack_types WHERE attack_type LIKE 'test-%';
+			DELETE FROM honeypot_bot_families WHERE bot_family LIKE 'test-%';
+			DELETE FROM honeypot_command_names WHERE command_name LIKE 'test-%';
+			DELETE FROM honeypot_days_seen_ranges WHERE days_seen_range LIKE 'test-%';
+			DELETE FROM honeypot_session_count_ranges WHERE session_count_range LIKE 'test-%';
+			DELETE FROM honeypot_ruleset_versions WHERE ruleset_version BETWEEN 1000001 AND 1000003;
 			DELETE FROM outage_events WHERE occurred_at BETWEEN '2001-01-01 00:00+09' AND '2001-01-20 00:00+09';
 			DELETE FROM daily_job_runs WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
 			DELETE FROM deploys WHERE occurred_at BETWEEN '2001-01-19 00:00+09' AND '2001-01-20 00:00+09'`)
@@ -166,14 +186,14 @@ func TestRead(t *testing.T) {
 		for _, period := range []string{"2d", "1m", "365d"} {
 			checkJSON(t, getJSON(t, h, "/api/metrics/"+period, 404), object{"status": "not_found"})
 		}
-		for _, path := range []string{"/api/visitors/", "/api/requests/", "/api/defense/"} {
+		for _, path := range []string{"/api/visitors/", "/api/requests/", "/api/defense/", "/api/honeypot/"} {
 			for _, period := range []string{"1d", "2d", "1m", "365d"} {
 				checkJSON(t, getJSON(t, h, path+period, 404), object{"status": "not_found"})
 			}
 		}
 	})
 	paths := []string{"/api/status", "/api/metrics/1d", "/api/deploys",
-		"/api/slo", "/api/incidents", "/api/visitors/7d", "/api/requests/7d", "/api/defense/7d"}
+		"/api/slo", "/api/incidents", "/api/visitors/7d", "/api/requests/7d", "/api/defense/7d", "/api/honeypot/7d"}
 	t.Run("時刻は日本時間で返す", func(t *testing.T) {
 		f := setupRead(t)
 		for _, path := range paths {
@@ -183,7 +203,8 @@ func TestRead(t *testing.T) {
 	t.Run("成功の応答は、決めた時間だけ Cloudflare にキャッシュさせ、ブラウザには毎回確かめさせる", func(t *testing.T) {
 		f := setupRead(t)
 		for _, path := range append(paths, "/api/metrics/7d", "/api/metrics/30d", "/api/metrics/1y",
-			"/api/visitors/30d", "/api/visitors/1y", "/api/requests/30d", "/api/requests/1y", "/api/defense/30d", "/api/defense/1y") {
+			"/api/visitors/30d", "/api/visitors/1y", "/api/requests/30d", "/api/requests/1y", "/api/defense/30d", "/api/defense/1y",
+			"/api/honeypot/30d", "/api/honeypot/1y") {
 			t.Run(path, func(t *testing.T) {
 				getJSON(t, f.handler, path, 200)
 			})
