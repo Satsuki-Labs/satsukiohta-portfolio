@@ -15,6 +15,8 @@
 - `portfolio-firewall.service`：ネットワーク起動前に `portfolio-firewall.sh start` を実行する systemd ユニット（`/etc/systemd/system/` に配置）
 - `apply-firewall.sh`：自動ロールバック（10 分）を設定してからルールとユニットを適用し、DHCP・DHCPv6 によるアドレスの取得と外部への疎通を確認するスクリプト
 - `update-cloudflare-ipset.sh`：Cloudflare の公開 API から IPv6 の IP レンジを取得し、`cloudflare-v6` と比較・反映して保存するスクリプト
+- `portfolio-cloudflare-ips.py`：Cloudflare の公開 API からの IP レンジの取得と検証を行うプログラム。`update-cloudflare-ipset.sh` が同じディレクトリのものを使います。また、[`apply-updates.sh`](../updates/README.md) が `/usr/local/sbin/` に配置し、日次ヘルスチェックが公開されている一覧と VM の設定の照合に使います。VM の設定は書き換えません。
+- `tests/test_cloudflare_ips.py`：`portfolio-cloudflare-ips.py` のテスト（Linux で実行します。CI でも実行します）
 
 ## 実行手順
 
@@ -101,7 +103,69 @@ sudo ipset list cloudflare-v6
 
 ### 7. Cloudflare の IP レンジが変わったとき
 
-Terraform の `plan` に Cloudflare の IP レンジの差分が出たら、Terraform の `apply` とあわせて手順 5 をやり直し、ipset を入れ替えた後、`sudo ~/server/nginx/make-realip-conf.sh` を実行します。
+[日次ヘルスチェック](../updates/README.md)が、毎日 7:20 に、Cloudflare が公開している一覧と VM の設定を照合します。違いがあれば `[NG]` になり、直るまで毎日 Slack に通知が届きます。設定は自動では書き換えません。Terraform の `plan` に Cloudflare の IP レンジの差分が出たときも、この手順で直します。
+
+照合するのは、公開されている一覧と、次の 3 つです。
+
+- ipset：カーネルの `cloudflare-v6`。今の通信の許可に使われています
+- 保存ファイル：`/etc/portfolio/firewall/ipsets`。VM の起動時に ipset を復元するためのファイルです
+- Nginx の設定：`/etc/nginx/portfolio/cloudflare-realip.conf` の `set_real_ip_from`
+
+まず、通知の「Cloudflare の IP アドレスの一覧」の行から、どれが違うかを確かめます。
+
+| 通知に出る違い | 状態 | 直し方 |
+|---|---|---|
+| 「公開されている一覧にだけある範囲」か「ipset にだけある範囲」だけ | Cloudflare が IP レンジを変えた | 下の「Cloudflare の変更を反映する」 |
+| 「保存ファイルが ipset と違う」だけ | 保存ファイルが古いか、書き換えられた。このまま再起動すると、ipset が保存ファイルの中身に戻る | 手順 5 をやり直す。ipset に差分がなくても、`--apply` を付けると保存ファイルを作り直す |
+| 「Nginx の設定が ipset と違う」だけ | Nginx の設定が古いか、書き換えられた | `sudo ~/server/nginx/make-realip-conf.sh` を実行する |
+| 「ipset にだけある範囲」か「公開されている一覧にだけある範囲」があり、保存ファイルと Nginx の設定も ipset と違う | ipset だけが違うなら、Cloudflare の変更ではない | 下の「ipset だけが違うとき」 |
+
+保存ファイルか Nginx の設定を「読めない」「形式が違う」「範囲が 1 件もない」と出たときも、それぞれの行と同じように作り直します。心当たりのない変更であれば、直す前に、重要なファイルの変更の通知と `sudo journalctl` で、誰がいつ変えたかを調べます。
+
+#### Cloudflare の変更を反映する
+
+Google Cloud → ipset → Nginx の順に直します。
+
+1. Google Cloud のファイアウォールルールを直します。手元の PC で [`infra/terraform/prod`](../../terraform/prod/README.md) の `terraform plan` を実行し、`allow-cloudflare-https` の IP レンジの差分が通知の内容と合っていることを確認してから、`apply` します。
+2. 手順 5 をやり直し、ipset と保存ファイルを入れ替えます。
+3. Nginx の設定を作り直します。
+
+   ```bash
+   sudo ~/server/nginx/make-realip-conf.sh
+   ```
+
+この順に直すのは、次の理由からです。
+
+- Google Cloud のファイアウォールルールは VM から読めないため、直し忘れても日次ヘルスチェックでは気づけません。先に直せば、ipset を直すまでは `[NG]` が残るので、途中で止まっても気づけます。
+- Nginx の設定は ipset から生成するため、ipset を先に直す必要があります。
+
+#### ipset だけが違うとき
+
+公開されている一覧、保存ファイル、Nginx の設定が互いに同じで、ipset だけがどれとも違うときは、Cloudflare の変更ではありません。VM の中で `ipset` が直接変更されています。
+
+1. 誰が、いつ、何のために変えたかを、先に調べます。`sudo` を通した操作は、次のコマンドで確認できます。
+
+   ```bash
+   sudo journalctl _COMM=sudo --since '3 days ago' --no-pager | grep ipset
+   ```
+
+2. 原因がわかってから、ipset を保存ファイルの中身に戻します。この場合の保存ファイルは公開されている一覧と同じなので、手順 5 をやり直すと戻ります。
+
+#### 直した後に確かめる
+
+1. 日次ヘルスチェックを手で実行し、「Cloudflare の IP アドレスの一覧」が `[OK]` になったことを確認します。
+
+   ```bash
+   sudo systemctl start portfolio-health.service
+   sudo journalctl -u portfolio-health.service -n 30 --no-pager
+   ```
+
+2. 手元の PC で `terraform plan` を実行し、`allow-cloudflare-https` に差分がないことを確認します。Google Cloud のファイアウォールルールは、VM からは確かめられないためです。
+
+#### 一覧を取得できない、または検証に通らないとき
+
+- 「公開されている一覧を取得できない」は、最後の成功から 36 時間未満なら `[要確認]` で、一時的な障害であれば翌日に解消します。36 時間以上たつか、成功の記録がなければ `[NG]` になります。VM から `curl -6 -sS -o /dev/null -w '%{http_code}\n' https://api.cloudflare.com/client/v4/ips` を実行し、`200` が返るかを確認します。
+- 「公開されている一覧が検証に通らない」は、応答の形式、件数（1〜50 件）、範囲（`2000::/3` の中で、プレフィックス長が 24 以上）のどれかが想定と違うときに出ます。Cloudflare の公式サイトの一覧と見比べ、原因がわかるまで設定は変えません。
 
 ### 8. SSH で接続できなくなったとき
 

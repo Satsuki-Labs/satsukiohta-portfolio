@@ -16,6 +16,8 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename -- "${BASH_SOURCE[0]}")"
 APPLY_SCRIPT="${SCRIPT_DIR}/apply-firewall.sh"
+# 一覧の取得と検証は、日次ヘルスチェックの照合と同じプログラムで行う。
+CLOUDFLARE_IPS="${SCRIPT_DIR}/portfolio-cloudflare-ips.py"
 
 apply_mode=0
 expected_sha256=""
@@ -30,7 +32,6 @@ else
   exit 2
 fi
 
-API_URL="https://api.cloudflare.com/client/v4/ips"
 SET_NAME="cloudflare-v6"
 FW_ETC_DIR="/etc/portfolio/firewall"
 IPSETS_FILE="${FW_ETC_DIR}/ipsets"
@@ -42,67 +43,27 @@ for cmd in ipset curl python3; do
   fi
 done
 
+if [[ ! -f "${CLOUDFLARE_IPS}" ]]; then
+  echo "Error: Required file not found: ${CLOUDFLARE_IPS}" >&2
+  exit 1
+fi
+
 if ! ipset list -n "${SET_NAME}" >/dev/null 2>&1; then
   echo "Error: ipset ${SET_NAME} がまだありません。何も変更せずに終了します。" >&2
   echo "先に sudo ${APPLY_SCRIPT} を実行してください。" >&2
   exit 1
 fi
 
-if ! api_json="$(curl -6 -fsS --max-time 15 "${API_URL}")"; then
-  echo "Error: ${API_URL} の取得に失敗しました。何も変更せずに終了します。" >&2
+fetch_rc=0
+fetched_text="$(/usr/bin/python3 -I "${CLOUDFLARE_IPS}" fetch)" || fetch_rc=$?
+if [[ "${fetch_rc}" -eq 3 ]]; then
+  echo "Error: Cloudflare の IPv6 一覧の取得に失敗しました。何も変更せずに終了します。" >&2
   exit 1
-fi
-
-if ! fetched_text="$(python3 -I -c '
-import ipaddress, json, sys
-
-try:
-    data = json.load(sys.stdin)
-except Exception as exc:
-    print(f"Error: JSON の解析に失敗しました: {exc}", file=sys.stderr)
-    sys.exit(1)
-
-if not isinstance(data, dict) or data.get("success") is not True:
-    print("Error: Cloudflare API の応答が success=true ではありません。", file=sys.stderr)
-    sys.exit(1)
-
-result = data.get("result")
-if not isinstance(result, dict):
-    print("Error: Cloudflare API の応答に result がありません。", file=sys.stderr)
-    sys.exit(1)
-
-cidrs = result.get("ipv6_cidrs")
-if not isinstance(cidrs, list) or len(cidrs) == 0:
-    print("Error: Cloudflare API の ipv6_cidrs が空または不正です。", file=sys.stderr)
-    sys.exit(1)
-
-if len(cidrs) > 50:
-    print(f"Error: Cloudflare API の ipv6_cidrs の件数が上限（50 件）を超えています: {len(cidrs)} 件", file=sys.stderr)
-    sys.exit(1)
-
-global_unicast = ipaddress.IPv6Network("2000::/3")
-networks = {}
-for item in cidrs:
-    if not isinstance(item, str) or not item.strip() or "/" not in item:
-        print(f"Error: 不正な IPv6 CIDR（/ を含まない、または文字列以外）が含まれています: {item!r}", file=sys.stderr)
-        sys.exit(1)
-    try:
-        net = ipaddress.IPv6Network(item, strict=True)
-    except ValueError:
-        print(f"Error: 不正な IPv6 CIDR が含まれています: {item}", file=sys.stderr)
-        sys.exit(1)
-    if not net.subnet_of(global_unicast):
-        print(f"Error: 2000::/3 の範囲外にある IPv6 CIDR は許可しません: {item}", file=sys.stderr)
-        sys.exit(1)
-    if net.prefixlen < 24:
-        print(f"Error: プレフィックス長が 24 より短い広すぎる IPv6 CIDR は許可しません: {item}", file=sys.stderr)
-        sys.exit(1)
-    networks[str(net)] = net
-
-for net in sorted(networks.values(), key=lambda n: (int(n.network_address), n.prefixlen)):
-    print(str(net))
-' <<< "${api_json}")"; then
+elif [[ "${fetch_rc}" -eq 4 ]]; then
   echo "Error: Cloudflare の IPv6 一覧の検証に失敗しました。何も変更せずに終了します。" >&2
+  exit 1
+elif [[ "${fetch_rc}" -ne 0 ]]; then
+  echo "Error: ${CLOUDFLARE_IPS} が異常終了しました (exit=${fetch_rc})。何も変更せずに終了します。" >&2
   exit 1
 fi
 
