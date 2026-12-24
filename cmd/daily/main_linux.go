@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,6 +31,9 @@ type config struct {
 	timeout, dbTimeout, retry, requestTimeout, sendTimeout, killGrace time.Duration
 	logTimeout, manualLogTimeout, manualTimeout                       time.Duration
 	cloudflareTimeout, manualCloudflareTimeout                        time.Duration
+	honeypotStart                                                     string
+	honeypotTransport                                                 http.RoundTripper
+	honeypotTimeout, manualHoneypotTimeout                            time.Duration
 	now                                                               func(context.Context, *pgx.Conn) (time.Time, error)
 }
 
@@ -52,8 +56,8 @@ func defaults() config {
 		firewallEventsStart:     os.Getenv("CLOUDFLARE_FIREWALL_EVENTS_START_DATE"),
 		nginxLogs:               "/var/log/nginx",
 		journalctl:              "/usr/bin/journalctl",
-		timeout:                 9 * time.Minute,
-		manualTimeout:           15 * time.Minute,
+		timeout:                 12 * time.Minute,
+		manualTimeout:           18 * time.Minute,
 		dbTimeout:               10 * time.Second,
 		retry:                   time.Second,
 		requestTimeout:          30 * time.Second,
@@ -63,6 +67,10 @@ func defaults() config {
 		manualLogTimeout:        3 * time.Minute,
 		cloudflareTimeout:       time.Minute,
 		manualCloudflareTimeout: 3 * time.Minute,
+		honeypotStart:           os.Getenv("HONEYPOT_START_DATE"),
+		honeypotTransport:       &http.Transport{DisableCompression: true, DisableKeepAlives: true},
+		honeypotTimeout:         time.Minute,
+		manualHoneypotTimeout:   3 * time.Minute,
 		now: func(ctx context.Context, db *pgx.Conn) (time.Time, error) {
 			var now time.Time
 			err := db.QueryRow(ctx, "SELECT now()").Scan(&now)
@@ -129,13 +137,27 @@ type task struct {
 	run       func(context.Context, pgx.Tx, int64, time.Time) error
 }
 
+func (t task) accepts(target, today time.Time) bool {
+	first, limit := t.firstDate, 30
+	if t.name == honeypotTask {
+		first = time.Date(2026, 12, 22, 0, 0, 0, 0, jst)
+		limit = 60
+	}
+	return !target.Before(first) && !target.Before(today.Add(-time.Duration(limit)*day))
+}
+
 type batch struct {
 	config
 	db         *pgx.Conn
 	now, today time.Time
-	version    string
-	failures   []failure
-	expired    []targetDay
+	// startedAt は now を取得したときの時計。経過時間を now に足して現在時刻を求める。
+	startedAt time.Time
+	version   string
+	failures  []failure
+	expired   []targetDay
+	hpBuffer  []byte
+	// pendingStatus は処理中の日の分。コミットした後に statusLines へ移す。
+	pendingStatus, statusLines []string
 }
 
 func run(ctx context.Context, c config, target time.Time, additional []task) error {
@@ -172,6 +194,10 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	if err != nil {
 		return err
 	}
+	hpStart, err := startDate("HONEYPOT_START_DATE", c.honeypotStart)
+	if err != nil {
+		return err
+	}
 	manual := !target.IsZero()
 
 	var tasks []task
@@ -203,11 +229,18 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	if !requestsStart.IsZero() {
 		tasks = append(tasks, limitedTask(httpRequestsTask, requestsStart, cloudflareTimeout, cf.countStatuses))
 	}
-	// 攻撃で大きくなるファイアウォールのイベントは最後に取得する。
+	// 攻撃で大きくなるファイアウォールのイベントはステータスコードの後に取得する。
 	if !eventsStart.IsZero() {
 		tasks = append(tasks, limitedTask(firewallEventsTask, eventsStart, cloudflareTimeout, cf.countEvents))
 	}
 	tasks = append(tasks, additional...)
+	if !hpStart.IsZero() {
+		limit := c.honeypotTimeout
+		if manual {
+			limit = c.manualHoneypotTimeout
+		}
+		tasks = append(tasks, limitedTask(honeypotTask, hpStart, limit, b.honeypot))
+	}
 	if err := b.connect(ctx); err != nil {
 		return err
 	}
@@ -216,16 +249,16 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	if err != nil {
 		return err
 	}
-	b.now = now.In(jst)
+	b.now, b.startedAt = now.In(jst), time.Now()
 	b.today = time.Date(b.now.Year(), b.now.Month(), b.now.Day(), 0, 0, 0, 0, jst)
 	if manual {
-		if target.Before(b.today.Add(-30*day)) || !target.Before(b.today) ||
+		if !target.Before(b.today) ||
 			target.Equal(b.today.Add(-day)) && b.now.Hour() < 7 {
 			return errors.New("指定日は取り込みの対象外です")
 		}
 		var eligible []task
 		for _, t := range tasks {
-			if !target.Before(t.firstDate) {
+			if t.accepts(target, b.today) {
 				eligible = append(eligible, t)
 			}
 		}
@@ -235,7 +268,7 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 		tasks = eligible
 	}
 
-	if u != nil && (!manual || !target.Before(u.start)) {
+	if u != nil && (!manual || (task{name: uptimeRobotTask, firstDate: u.start}).accepts(target, b.today)) {
 		u.sampleErr = u.saveSamples(ctx, b.db, b.now)
 		if u.sampleErr != nil {
 			log.Printf("%s: %s", uptimeRobotTask, oneLine(u.sampleErr))
@@ -288,23 +321,38 @@ func (b *batch) manual(ctx context.Context, tasks []task, target time.Time) erro
 }
 
 func (b *batch) send(ctx context.Context) error {
-	send, cancel := context.WithTimeout(ctx, b.sendTimeout)
-	defer cancel()
+	send := func(body, script string, args ...string) error {
+		sendCtx, cancel := context.WithTimeout(ctx, b.sendTimeout)
+		defer cancel()
+		return job.Script(sendCtx, b.killGrace, body, script, args...)
+	}
+	var err error
 	if b.now.Hour() >= 10 && len(b.failures)+len(b.expired) > 0 {
-		if err := job.Script(send, b.killGrace, message(b.now, b.failures, b.expired), b.notify); err != nil {
-			return err
+		err = send(message(b.now, b.failures, b.expired), b.notify)
+		if err == nil {
+			err = b.recordExpired(ctx)
 		}
-		for _, d := range b.expired {
-			if _, err := b.db.Exec(send, `WITH started AS (
+	}
+	if len(b.statusLines) > 0 {
+		err = errors.Join(err, send(statusMessage(b.now, b.statusLines), b.notify))
+	}
+	if err != nil {
+		return err
+	}
+	return send("", b.ping, "hc-ping-daily")
+}
+
+func (b *batch) recordExpired(ctx context.Context) error {
+	for _, d := range b.expired {
+		if _, err := b.db.Exec(ctx, `WITH started AS (
  INSERT INTO daily_job_runs(task,target_date,event,job_version) VALUES ($1,$2,'started',$3)
  RETURNING daily_job_run_id,task,target_date)
  INSERT INTO daily_job_runs(task,target_date,event,started_run_id,failure_reason)
  SELECT task,target_date,'failed',daily_job_run_id,'expired' FROM started`, d.name, d.date, b.version); err != nil {
-				return err
-			}
+			return err
 		}
 	}
-	return job.Script(send, b.killGrace, "", b.ping, "hc-ping-daily")
+	return nil
 }
 
 type codedError struct {

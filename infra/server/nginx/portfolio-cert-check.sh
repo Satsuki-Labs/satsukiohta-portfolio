@@ -42,6 +42,7 @@ fi
 
 EXPIRES_DIR="/etc/portfolio/expires.d"
 BACKUP_TIMER="/etc/systemd/system/portfolio-backup.timer"
+DAILY_TIMER="/etc/systemd/system/portfolio-daily.timer"
 
 ok_count=0
 warn_count=0
@@ -155,6 +156,12 @@ backup_expiry_file="${EXPIRES_DIR}/backup-write-url"
 if [[ -e "${BACKUP_TIMER}" ]] && [[ ! -f "${backup_expiry_file}" || -L "${backup_expiry_file}" ]]; then
   ng_count=$((ng_count + 1))
   printf 'portfolio-cert-check: [NG] %s: 期限の日付のファイルが存在しない\n' "${backup_expiry_file}"
+fi
+
+honeypot_expiry_file="${EXPIRES_DIR}/honeypot-read-url"
+if [[ -e "${DAILY_TIMER}" ]] && [[ ! -f "${honeypot_expiry_file}" || -L "${honeypot_expiry_file}" ]]; then
+  ng_count=$((ng_count + 1))
+  printf 'portfolio-cert-check: [NG] %s: 期限の日付のファイルが存在しない\n' "${honeypot_expiry_file}"
 fi
 
 printf 'portfolio-cert-check: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"

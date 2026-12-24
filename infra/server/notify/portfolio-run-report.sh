@@ -163,6 +163,9 @@ format_cert_body() {
     "/etc/nginx/portfolio/aop-ca.crt:"*)
       printf 'mTLS CA 証明書（/etc/nginx/portfolio/aop-ca.crt）%s' "${body#/etc/nginx/portfolio/aop-ca.crt}"
       ;;
+    "/etc/portfolio/expires.d/honeypot-read-url:"*)
+      printf 'ハニーポットの読み取り URL%s' "${body#/etc/portfolio/expires.d/honeypot-read-url}"
+      ;;
     "/etc/portfolio/expires.d/backup-write-url:"*)
       printf 'DB のバックアップの書き込み URL%s' "${body#/etc/portfolio/expires.d/backup-write-url}"
       ;;
@@ -236,14 +239,16 @@ build_message() {
       printf 'prod の VM で、有効期限まで 60 日以内のものが %d 件あります%s。\n' "${warn_count}" "${summary_paren}"
       write_bullet_lines "・" "・" "${warn_lines[@]}"
       printf '\n証明書の期限が切れると、サイトが表示できなくなります。\n'
-      printf '書き込み URL の期限が切れると、サイトは稼働したまま、DB のバックアップが止まります。\n\n'
+      printf 'DB のバックアップの書き込み URL の期限が切れると、DB のバックアップが止まります。サイトは引き続き稼働します。\n'
+      printf 'ハニーポットの読み取り URL の期限が切れると、ハニーポットのデータの取り込みが止まります。サイトは引き続き稼働します。\n\n'
       printf '余裕のあるうちに、この通知を AI に渡して更新を進めてください（更新するまで毎朝届きます）。'
       ;;
     C)
       printf '<!channel> 🚨 *[portfolio-web] 有効期限の確認で異常が見つかりました*\n\n'
       printf 'prod の VM で、有効期限に関する異常が %d 件見つかりました。\n' "${ng_count}"
       printf '証明書が期限切れの場合は、サイトが表示できなくなっているおそれがあります。\n'
-      printf '書き込み URL が期限切れの場合は、サイトは稼働したまま、DB のバックアップが止まります。\n\n'
+      printf 'DB のバックアップの書き込み URL が期限切れの場合は、DB のバックアップが止まります。サイトは引き続き稼働します。\n'
+      printf 'ハニーポットの読み取り URL が期限切れの場合は、ハニーポットのデータの取り込みが止まります。サイトは引き続き稼働します。\n\n'
       printf 'すぐに下のメモを AI に渡して、状況の確認と対応を進めてください。\n\n'
       printf '```\n'
       printf '日時: %s\n' "${now_jst}"
@@ -258,7 +263,8 @@ build_message() {
       fi
       printf 'ログ確認: sudo journalctl -u %s -n 50 --no-pager\n' "${unit_name}"
       printf '手順書（証明書）: %s\n' "${runbook_path}"
-      printf '手順書（DB のバックアップ）: %s\n' "${backup_runbook_path}"
+      printf '手順書（DB のバックアップの書き込み URL）: %s\n' "${backup_runbook_path}"
+      printf '手順書（ハニーポットの読み取り URL）: infra/server/daily/README.md\n'
       printf '```'
       ;;
     D)

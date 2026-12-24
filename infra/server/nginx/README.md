@@ -147,10 +147,9 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 証明書のほかに期限を監視するものは、`/etc/portfolio/expires.d/` に 1 件 1 ファイルで置きます。中身は期限の日付 1 行（`YYYY-MM-DD`、UTC）で、URL などの値は書きません。`portfolio-cert-check.sh` がファイル名の順に読み、その日の 0:00（UTC）に切れるものとして、証明書と同じ基準で判定します。
 
 - 残り 60 日以下は `[要確認]`、期限切れと形式の誤りは `[NG]` です。
-- ディレクトリがないか空のときは、証明書だけを確認します。
-- `portfolio-backup.timer` が配置されているのに `backup-write-url` がなければ、`[NG]` です。
-
-今あるのは、[DB のバックアップ](../backup/README.md)の書き込み用の URL の `backup-write-url` だけです。
+- ディレクトリがないか空で、下の 2 つのタイマーも配置されていないときは、証明書だけを確認します。
+- `portfolio-backup.timer` が配置されているのに [DB のバックアップ](../backup/README.md)の書き込み用 URL の期限ファイル `backup-write-url` がなければ、`[NG]` です。
+- `portfolio-daily.timer` が配置されているのに、[日次ジョブ](../daily/README.md)の読み取り用 URL の期限ファイル `honeypot-read-url` がなければ、取り込みを無効にしていても `[NG]` です。
 
 ## `/api/` のプロキシとレート制限
 
