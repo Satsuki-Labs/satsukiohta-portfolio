@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// maxReads は、DB を同時に読むリクエスト数の上限。
+// cmd/api の maxOpenConns（5）のうち 2 本を、/api/health と訪問者数の保存に残す。
+const maxReads = 3
+
 // API はポートフォリオサイトの HTTP API を構成する。
 type API struct {
 	db     *sql.DB
@@ -27,7 +31,7 @@ func New(db *sql.DB, logger *slog.Logger, visits VisitRecorder) *API {
 		logger: logger,
 		visits: visits,
 		now:    time.Now,
-		reads:  make(chan struct{}, 3),
+		reads:  make(chan struct{}, maxReads),
 	}
 }
 

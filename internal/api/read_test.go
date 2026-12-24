@@ -21,6 +21,7 @@ type object = map[string]any
 type readFixture struct {
 	*testing.T
 	db, admin *sql.DB
+	api       *api.API
 	handler   http.Handler
 }
 
@@ -67,7 +68,7 @@ func setupRead(t *testing.T) *readFixture {
 	})
 	a := api.New(db, newDiscardLogger(), &recordedVisit{})
 	a.SetNow(func() time.Time { return time.Date(2001, 1, 20, 3, 3, 20, 987654321, time.UTC) })
-	return &readFixture{t, db, admin, a.Handler()}
+	return &readFixture{t, db, admin, a, a.Handler()}
 }
 
 func (f *readFixture) exec(query string, args ...any) {
@@ -174,7 +175,7 @@ func TestRead(t *testing.T) {
 			})
 		}
 	})
-	t.Run("読み取りが上限まで集中し、訪問者数を DB に書き込んでいる間も、/api/health と /api/visit は応答する", checkReadLimit)
+	t.Run("読み取りが上限まで集中し、訪問者数を DB に書き込んでいる間も、/api/health と /api/visit は応答し、その後は読み取りも回復する", checkReadLimit)
 }
 
 func checkReadLimit(t *testing.T) {
@@ -240,5 +241,12 @@ func checkReadLimit(t *testing.T) {
 		case <-timeout:
 			t.Fatal("読み取りが 5 秒以内に終了しなかった")
 		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	// 同時に読める数より多く送り、タイムアウトした読み取りの枠がすべて空いたことを確かめる。
+	for range 4 {
+		getJSON(t, f.handler, "/api/metrics/1d", 200)
 	}
 }

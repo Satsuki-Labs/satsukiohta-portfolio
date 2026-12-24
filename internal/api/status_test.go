@@ -3,6 +3,7 @@ package api_test
 import (
 	"runtime"
 	"testing"
+	"time"
 )
 
 func (f *readFixture) availability(date string, down int) int64 {
@@ -56,6 +57,17 @@ func TestStatus(t *testing.T) {
 			"month": "2001-01", "target_percent": 99.5, "uptime_percent": 99.999,
 			"measured_days": 3, "pending_days": 4, "missing_days": 12,
 		})
+	})
+	t.Run("月と日は日本時間で区切り、UTC ではまだ前日の時刻でも、当月と前日を正しく返す", func(t *testing.T) {
+		f := setupRead(t)
+		f.api.SetNow(func() time.Time { return time.Date(2001, 1, 31, 16, 0, 0, 0, time.UTC) })
+		f.availability("2001-01-19", 0)
+		checkJSON(t, f.get("/api/status")["current_month"], object{
+			"month": "2001-02", "target_percent": 99.5, "uptime_percent": nil,
+			"measured_days": 0, "pending_days": 0, "missing_days": 0,
+		})
+		body := f.get("/api/metrics/30d")
+		checkJSON(t, []any{body["from_date"], body["to_date"]}, []string{"2001-01-02", "2001-01-31"})
 	})
 	t.Run("5 分以内の計測、当月の確定値、デプロイ、ダウンの記録がないときは、その項目を null にする", func(t *testing.T) {
 		f := setupRead(t)

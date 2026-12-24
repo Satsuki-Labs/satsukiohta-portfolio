@@ -22,7 +22,7 @@ func (a *API) beginRead(ctx context.Context) (*sql.Tx, func(), error) {
 	select {
 	case a.reads <- struct{}{}:
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return nil, nil, fmt.Errorf("読み取りの順番待ち: %w", ctx.Err())
 	}
 	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
