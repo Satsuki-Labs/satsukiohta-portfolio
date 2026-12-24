@@ -12,6 +12,7 @@ PING_BIN="${PORTFOLIO_PING_BIN:-/usr/local/sbin/portfolio-ping.sh}"
 check_name=""
 ping_name=""
 slack_on=""
+weekly_warn=0
 seen_sep=0
 
 usage_error() {
@@ -39,6 +40,11 @@ while [[ $# -gt 0 ]]; do
       slack_on="$2"
       shift 2
       ;;
+    --weekly-warn)
+      (( ! weekly_warn )) || usage_error "--weekly-warn が重複しています"
+      weekly_warn=1
+      shift
+      ;;
     --)
       shift
       seen_sep=1
@@ -56,6 +62,13 @@ done
 [[ "${slack_on}" == "ng" || "${slack_on}" == "warn" ]] || usage_error "--slack-on は ng または warn を指定してください"
 if [[ "${check_name}" != "cert-check" && "${slack_on}" == "warn" ]]; then
   usage_error "--name ${check_name} では --slack-on warn を指定できません"
+fi
+if (( weekly_warn )) && [[ "${check_name}" != "health" ]]; then
+  usage_error "--weekly-warn は --name health のときだけ指定できます"
+fi
+# 日本時間の曜日（1〜7。月曜が 1）を、テストで差し替えるための環境変数。
+if [[ -n "${PORTFOLIO_REPORT_WEEKDAY+x}" && ! "${PORTFOLIO_REPORT_WEEKDAY}" =~ ^[1-7]$ ]]; then
+  usage_error "PORTFOLIO_REPORT_WEEKDAY は 1〜7 を指定してください"
 fi
 
 cmd=("$@")
@@ -137,6 +150,12 @@ elif (( cmd_rc != 0 )); then
   kind="D"
 elif [[ "${slack_on}" == "warn" ]] && (( warn_count >= 1 )); then
   kind="B"
+elif (( weekly_warn && warn_count >= 1 )); then
+  # 月曜だけは、[NG] がなくても、[要確認] の行を週次点検の材料として送る。
+  weekday="${PORTFOLIO_REPORT_WEEKDAY:-$(TZ=Asia/Tokyo date +%u)}"
+  if [[ "${weekday}" == "1" ]]; then
+    kind="R"
+  fi
 fi
 
 escape_slack() {
@@ -298,6 +317,21 @@ build_message() {
         printf '異常:\n'
         write_bullet_lines "- [NG] " "- " "${ng_lines[@]}"
       fi
+      printf 'ログ確認: sudo journalctl -u %s -n 50 --no-pager\n' "${unit_name}"
+      printf '手順書: %s\n' "${runbook_path}"
+      printf '```'
+      ;;
+    R)
+      printf '[portfolio-web] 週次点検: 要確認が %d 件あります\n\n' "${warn_count}"
+      printf 'prod の VM の状態確認の結果です。異常（NG）はなく、急ぎの対応は不要です。\n'
+      printf '対応するときは、下のメモを AI に渡して進めてください（解消するまで、毎週月曜に届きます）。\n\n'
+      printf '```\n'
+      printf '日時: %s\n' "${now_jst}"
+      printf '対象: portfolio-web（prod の VM / Tailscale 経由の SSH）\n'
+      printf 'ユニット: %s\n' "${unit_name}"
+      printf '結果: %s\n' "${result_line}"
+      printf '要確認:\n'
+      write_bullet_lines "- [要確認] " "- " "${warn_lines[@]}"
       printf 'ログ確認: sudo journalctl -u %s -n 50 --no-pager\n' "${unit_name}"
       printf '手順書: %s\n' "${runbook_path}"
       printf '```'

@@ -21,6 +21,7 @@ SRC_APT_UPGRADE_DROPIN="${SCRIPT_DIR}/apt-daily-upgrade.timer.d/portfolio.conf"
 SRC_REBOOT_SH="${SCRIPT_DIR}/portfolio-reboot.sh"
 SRC_REBOOT_SVC="${SCRIPT_DIR}/portfolio-reboot.service"
 SRC_REBOOT_TMR="${SCRIPT_DIR}/portfolio-reboot.timer"
+SRC_CLOUDFLARE_IPS="${SCRIPT_DIR}/../firewall/portfolio-cloudflare-ips.py"
 SRC_HEALTH_SH="${SCRIPT_DIR}/portfolio-health.sh"
 SRC_HEALTH_SVC="${SCRIPT_DIR}/portfolio-health.service"
 SRC_HEALTH_TMR="${SCRIPT_DIR}/portfolio-health.timer"
@@ -42,6 +43,7 @@ for src in \
   "${SRC_REBOOT_SH}" \
   "${SRC_REBOOT_SVC}" \
   "${SRC_REBOOT_TMR}" \
+  "${SRC_CLOUDFLARE_IPS}" \
   "${SRC_HEALTH_SH}" \
   "${SRC_HEALTH_SVC}" \
   "${SRC_HEALTH_TMR}"; do
@@ -83,6 +85,8 @@ if ! install -d -m 0755 -o root -g root /etc/systemd/system/apt-daily-upgrade.ti
 if ! install -m 0644 -o root -g root "${SRC_APT_UPGRADE_DROPIN}" /etc/systemd/system/apt-daily-upgrade.timer.d/portfolio.conf; then apply_ok=0; fi
 if ! install -d -m 0755 -o root -g root /usr/local/sbin; then apply_ok=0; fi
 if ! install -m 0755 -o root -g root "${SRC_REBOOT_SH}" /usr/local/sbin/portfolio-reboot.sh; then apply_ok=0; fi
+# portfolio-health.sh から実行するので、先に配置する。
+if ! install -m 0755 -o root -g root "${SRC_CLOUDFLARE_IPS}" /usr/local/sbin/portfolio-cloudflare-ips.py; then apply_ok=0; fi
 if ! install -m 0755 -o root -g root "${SRC_HEALTH_SH}" /usr/local/sbin/portfolio-health.sh; then apply_ok=0; fi
 if ! install -d -m 0755 -o root -g root /etc/systemd/system; then apply_ok=0; fi
 if ! install -m 0644 -o root -g root "${SRC_REBOOT_SVC}" /etc/systemd/system/portfolio-reboot.service; then apply_ok=0; fi

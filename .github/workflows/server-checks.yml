@@ -1,0 +1,26 @@
+name: server-checks
+
+on:
+  pull_request:
+    paths:
+      - infra/server/firewall/**
+      - infra/server/notify/**
+      - .github/workflows/server-checks.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # 本番 VM と同じ Ubuntu 24.04 の、OS に入っている Python と bash で実行する。
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test Cloudflare IP range check
+        run: /usr/bin/python3 -B infra/server/firewall/tests/test_cloudflare_ips.py
+
+      - name: Test run report
+        run: bash infra/server/notify/tests/test-run-report.sh

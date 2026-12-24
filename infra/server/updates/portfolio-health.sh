@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# 本番 VM（portfolio-web）の状態を読み取り専用で確認する（portfolio-health.service から実行）。
+# 本番 VM（portfolio-web）の状態を確認する（portfolio-health.service から実行）。確認する対象は変更しない。
+# 記録するのは、Cloudflare の IP アドレスの一覧を最後に取得できた時刻だけ
+# （/var/lib/portfolio-health/cloudflare-ips-last-success。portfolio-cloudflare-ips.py が更新する）。
 # 配置時に apply-updates.sh がホスト名を確認するため、ここではホスト名を確認しない。root で実行する。
 set -euo pipefail
 
@@ -300,35 +302,68 @@ check_failed_units() {
   fi
 }
 
-# 9. 未適用の更新（apt list --upgradable の一覧）
+# 名前を 10 個まで ", " 区切りで並べ、超えた分は「ほか」と書く。
+list_names() {
+  local shown
+  shown="$(join_comma_space "${@:1:10}")"
+  if (( $# > 10 )); then
+    shown="${shown} ほか"
+  fi
+  printf '%s' "${shown}"
+}
+
+# 9. 未適用の更新（apt list --upgradable の一覧を、セキュリティ更新、<codename>-updates、Ubuntu 以外に分ける）
+#    行の形は「パッケージ名/suite,suite バージョン ...」。Ubuntu の最初のリリース（<codename>）には更新が
+#    入らないため、-security も -updates も付かないものは、Ubuntu 以外のリポジトリの更新とみなす。
 check_upgradable_packages() {
-  local apt_out="" apt_rc=0
-  local -a pkgs=() shown=()
+  local label="入っていない更新"
+  local codename="" apt_out="" apt_rc=0 line pkg suites count joined
+  local -a security=() updates=() others=() groups=()
+
+  # shellcheck source=/dev/null
+  codename="$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_CODENAME:-}")" || codename=""
+  if [[ -z "${codename}" ]]; then
+    report_ng "${label}" "/etc/os-release から codename を読めない"
+    return
+  fi
 
   apt_out="$(LC_ALL=C apt list --upgradable 2>/dev/null)" || apt_rc=$?
   if [[ "${apt_rc}" -ne 0 ]]; then
-    report_ng "入っていない更新" "apt list --upgradable の実行に失敗した (exit=${apt_rc})"
+    report_ng "${label}" "apt list --upgradable の実行に失敗した (exit=${apt_rc})"
     return
   fi
 
   while IFS= read -r line; do
-    if [[ "${line}" == */* ]]; then
-      pkgs+=("${line%%/*}")
+    [[ "${line}" == */* ]] || continue
+    pkg="${line%%/*}"
+    suites="${line#*/}"
+    suites=",${suites%% *},"
+    if [[ "${suites}" == *",${codename}-security,"* ]]; then
+      security+=("${pkg}")
+    elif [[ "${suites}" == *",${codename}-updates,"* ]]; then
+      updates+=("${pkg}")
+    else
+      others+=("${pkg}")
     fi
   done <<< "${apt_out}"
 
-  local count=${#pkgs[@]}
+  count=$(( ${#security[@]} + ${#updates[@]} + ${#others[@]} ))
   if (( count == 0 )); then
-    report_ok "入っていない更新" "0 件"
-  else
-    shown=("${pkgs[@]:0:10}")
-    local joined
-    joined="$(join_comma_space "${shown[@]}")"
-    if (( count > 10 )); then
-      joined="${joined} ほか"
-    fi
-    report_warn "入っていない更新" "${count} 件 (${joined})"
+    report_ok "${label}" "0 件"
+    return
   fi
+
+  if (( ${#security[@]} > 0 )); then
+    groups+=("セキュリティ更新 ${#security[@]} 件: $(list_names "${security[@]}")")
+  fi
+  if (( ${#updates[@]} > 0 )); then
+    groups+=("${codename}-updates ${#updates[@]} 件: $(list_names "${updates[@]}")")
+  fi
+  if (( ${#others[@]} > 0 )); then
+    groups+=("Ubuntu 以外 ${#others[@]} 件: $(list_names "${others[@]}")")
+  fi
+  joined="$(printf ' / %s' "${groups[@]}")"
+  report_warn "${label}" "${count} 件（${joined# / }）"
 }
 
 # 10. 訪問者数（JST の前日の行と、ハッシュ数の上限超過の有無）
@@ -390,6 +425,108 @@ check_file_watch() {
   fi
 }
 
+# 12. Cloudflare の IP アドレスの一覧（公開されている一覧、ipset、保存ファイル、Nginx の設定が同じか）
+check_cloudflare_ips() {
+  local label="Cloudflare の IP アドレスの一覧"
+  local program="/usr/local/sbin/portfolio-cloudflare-ips.py"
+  local out="" rc=0 level description
+
+  if [[ ! -f "${program}" ]]; then
+    report_ng "${label}" "${program} が存在しない"
+    return
+  fi
+  out="$(/usr/bin/python3 -I "${program}" check)" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    report_ng "${label}" "${program} が異常終了した (exit=${rc})"
+    return
+  fi
+
+  # 出力は「ok、warn、ng のどれか」<TAB>「説明」の 1 行。
+  level="${out%%$'\t'*}"
+  description="${out#*$'\t'}"
+  if [[ "${out}" != *$'\t'* || "${out}" == *$'\n'* || -z "${description}" ]]; then
+    level=""
+  fi
+  case "${level}" in
+    ok) report_ok "${label}" "${description}" ;;
+    warn) report_warn "${label}" "${description}" ;;
+    ng) report_ng "${label}" "${description}" ;;
+    *) report_ng "${label}" "${program} の出力の形が違う" ;;
+  esac
+}
+
+# 13. 使われていないシークレット（/etc/credstore/ の直下にあって、どのユニットの LoadCredential= にもないもの）
+#     ファイルの中身は開かない。put-credential.sh が強制終了されると、値の入った .tmp.* が残りうるので、
+#     . で始まるものも調べる。使用中のものを「使われていない」と知らせないように、ユニットを読めなければ NG にする。
+check_unused_credentials() {
+  local label="使われていないシークレット"
+  local path name names_out find_rc=0 awk_rc=0
+  local -a unit_files=() unused=()
+  local -A used=()
+
+  while IFS= read -r -d '' path; do
+    # リンク先のないシンボリックリンクは、systemd も読まないので飛ばす。
+    if [[ -L "${path}" && ! -e "${path}" ]]; then
+      continue
+    fi
+    unit_files+=("${path}")
+  done < <(find /etc/systemd/system/ \( -name '*.service' -o -path '*.service.d/*.conf' \) ! -type d -print0 2>/dev/null)
+  wait "$!" || find_rc=$?
+  if [[ "${find_rc}" -ne 0 ]]; then
+    report_ng "${label}" "/etc/systemd/system/ のユニットの検索に失敗した (exit=${find_rc})"
+    return
+  fi
+
+  if (( ${#unit_files[@]} > 0 )); then
+    # 値は「名前」か「名前:パス」。パスがあれば、/etc/credstore/ の中のファイル名を使う。
+    names_out="$(awk '
+      /^[[:space:]]*LoadCredential[[:space:]]*=/ {
+        value = $0
+        sub(/^[^=]*=[[:space:]]*/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        if (index(value, ":") > 0) {
+          value = substr(value, index(value, ":") + 1)
+          sub(/^\/etc\/credstore\//, "", value)
+        }
+        if (value != "" && index(value, "/") == 0) {
+          print value
+        }
+      }
+    ' "${unit_files[@]}" 2>/dev/null)" || awk_rc=$?
+    if [[ "${awk_rc}" -ne 0 ]]; then
+      report_ng "${label}" "ユニットの読み取りに失敗した (exit=${awk_rc})"
+      return
+    fi
+    while IFS= read -r name; do
+      [[ -n "${name}" ]] || continue
+      # 「@」や「*」という名前が、配列全体の指定と解釈されないように、前に文字を付ける。
+      used["name:${name}"]=1
+    done <<< "${names_out}"
+  fi
+  if (( ${#used[@]} == 0 )); then
+    report_ng "${label}" "LoadCredential= を書いたユニットが 1 つも見つからない"
+    return
+  fi
+
+  while IFS= read -r -d '' name; do
+    if [[ -z "${used["name:${name}"]+x}" ]]; then
+      unused+=("${name//[^A-Za-z0-9._-]/?}")
+    fi
+  done < <(find /etc/credstore/ -mindepth 1 -maxdepth 1 -printf '%f\0' 2>/dev/null)
+  wait "$!" || find_rc=$?
+  if [[ "${find_rc}" -ne 0 ]]; then
+    report_ng "${label}" "/etc/credstore/ を読めない (exit=${find_rc})"
+    return
+  fi
+
+  if (( ${#unused[@]} == 0 )); then
+    report_ok "${label}" "なし"
+  else
+    mapfile -t unused < <(printf '%s\n' "${unused[@]}" | LC_ALL=C sort)
+    report_warn "${label}" "${#unused[@]} 件（$(list_names "${unused[@]}")）"
+  fi
+}
+
 check_apt_stamp "パッケージ一覧の取得" update-stamp
 check_apt_stamp "更新の実行" upgrade-stamp
 check_unattended_log
@@ -402,6 +539,8 @@ check_failed_units
 check_upgradable_packages
 check_visitors
 check_file_watch
+check_cloudflare_ips
+check_unused_credentials
 
 printf 'portfolio-health: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 

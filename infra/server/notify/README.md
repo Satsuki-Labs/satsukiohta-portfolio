@@ -3,6 +3,7 @@
 本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書と URL の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。5 分おきの[デプロイジョブ](../deploy/README.md)、毎日 10:30 の [DB のバックアップ](../backup/README.md)、[日次ジョブ](../daily/README.md)も、同じ送信スクリプトを使います。日次ジョブは取り込み失敗とハニーポットの状態を別々に通知します。有効期限の通知では `honeypot-read-url` を「ハニーポットの読み取り URL」と表示します。
 
 - **Slack 通知**：本番 VM は IPv6 のみのため、自分の Cloudflare Worker（`portfolio-slack-relay`）に送り、Worker が Slack の Incoming Webhook に中継します。Slack 中継 Worker への送信処理および接続先情報の参照は `portfolio-notify.sh` のみに集約しています。
+- **月曜の通知（週次点検の材料）**：日次ヘルスチェックは、`[NG]` があった日と、途中で異常終了した日だけ Slack に送ります。月曜（日本時間）だけは、`[NG]` がなくても `[要確認]` が 1 件以上あれば、その行をまとめて 1 通送ります（`portfolio-run-report.sh` の `--weekly-warn`）。`[要確認]` もなければ送りません。急ぎの対応は不要なので、メンションは付けません。月曜に `portfolio-health.service` を手で実行すると、もう一度届きます。
 - **死活監視（Healthchecks.io）**：通知不要な回、または Slack 送信に成功した回のみ ping（HTTP GET）を送信します。Slack 送信に失敗した回は ping を送らないため、Healthchecks.io 側でタイムアウト（未着）として検知できます。
 - **秘密情報の配置**：`/etc/credstore/`（`root:root`、`0700`）に 1 項目 1 ファイル（`root:root`、`0600`）で配置し、systemd の `LoadCredential=` で必要なサービスユニットにのみ渡します。
 
@@ -17,6 +18,7 @@
 | `portfolio-notify-test.service` | `/etc/systemd/system/portfolio-notify-test.service` | 手動実行用の通知テストサービス（タイマーなし） |
 | `portfolio-health.service.d/notify.conf` | `/etc/systemd/system/portfolio-health.service.d/notify.conf` | `portfolio-health.service` の `ExecStart` を `portfolio-run-report.sh` でラップし、必要なクレデンシャルを渡す drop-in |
 | `portfolio-cert-check.service.d/notify.conf` | `/etc/systemd/system/portfolio-cert-check.service.d/notify.conf` | `portfolio-cert-check.service` の `ExecStart` を `portfolio-run-report.sh` でラップし、必要なクレデンシャルを渡す drop-in |
+| `tests/test-run-report.sh` | 配置しない | `portfolio-run-report.sh` の月曜の通知のテスト。送信と ping は行わない（CI でも実行する） |
 | `put-credential.sh` | 配置しない（`~/server/notify/` から実行） | `/etc/credstore/` に秘密情報を 1 つずつ置く（または `--list` で、配置の状態と、中身が同じファイルがないかを確認する） |
 | `apply-notify.sh` | 配置しない（`~/server/notify/` から実行） | 上記 7 ファイルを配置し、drop-in の反映および通知・ping の動作を確認する |
 
