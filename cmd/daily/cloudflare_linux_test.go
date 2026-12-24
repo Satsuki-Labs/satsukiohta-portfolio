@@ -13,7 +13,8 @@ import (
 )
 
 func TestDailyCloudflare(t *testing.T) {
-	const from, to, last = "2001-01-18T15:00:00Z", "2001-01-19T15:00:00Z", "2001-01-19T14:00:00Z"
+	const from, to = "2001-01-18T15:00:00Z", "2001-01-19T15:00:00Z"
+	const nextFrom, nextTo = "2001-01-19T16:00:00Z", "2001-01-20T15:00:00Z"
 	start := func(t *testing.T) *fixture {
 		f := setup(t)
 		f.monitorID = "none"
@@ -26,7 +27,7 @@ func TestDailyCloudflare(t *testing.T) {
 			if q.zones() {
 				return ""
 			}
-			if q.events() || q.Variables.A != from || q.Variables.B != to || q.Variables.C != last {
+			if q.events() || q.Variables.A != from || q.Variables.B != to || q.Variables.C != nextFrom || q.Variables.D != nextTo {
 				t.Errorf("クエリが不正です: %+v", q)
 			}
 			return statsJSON(141, statusJSON(200, 27), statusJSON(403, 32), statusJSON(522, 30))
@@ -45,7 +46,7 @@ func TestDailyCloudflare(t *testing.T) {
 			if q.zones() {
 				return ""
 			}
-			if !q.events() || q.Variables.A != from || q.Variables.B != to || q.Variables.C != last {
+			if !q.events() || q.Variables.A != from || q.Variables.B != to || q.Variables.C != nextFrom || q.Variables.D != nextTo {
 				t.Errorf("クエリが不正です: %+v", q)
 			}
 			return statsJSON(821,
@@ -99,12 +100,12 @@ func TestDailyCloudflare(t *testing.T) {
 					rows = append(rows, eventJSON("block", "firewallcustom", "US", 1))
 				}
 			}
-			// 分けた期間の最後の 1 時間にリクエストがなくても、not_measured にしない。
-			lastHour := 0
+			// 分けた期間の応答では、翌日の統計がなくても、not_measured にしない。
+			nextDay := 0
 			if b.Sub(a) == day {
-				lastHour = 1
+				nextDay = 1
 			}
-			return statsJSON(lastHour, rows...)
+			return statsJSON(nextDay, rows...)
 		})
 		f.run("auto", 0)
 		f.check("SELECT count(*)=1 AND min(event_count)=15000 FROM cloudflare_block_counts")
@@ -117,7 +118,7 @@ func TestDailyCloudflare(t *testing.T) {
 		f.check("SELECT count(*)=1 FROM daily_job_runs WHERE event='succeeded' AND target_date='2001-01-19'")
 		f.check("SELECT NOT EXISTS(SELECT FROM cloudflare_block_counts)")
 	})
-	t.Run("対象日の最後の 1 時間の統計がなければ、その前の統計があっても、何も保存せずに not_measured で失敗する", func(t *testing.T) {
+	t.Run("翌日の 1:00 以降の統計がなければ、対象日の統計があっても、何も保存せずに not_measured で失敗する", func(t *testing.T) {
 		f := start(t)
 		f.httpRequestsStart, f.firewallEventsStart = "2001-01-19", "2001-01-19"
 		f.cloudflare(func(_ *http.Request, q cloudflareQuery) string {

@@ -24,12 +24,12 @@ const (
 const (
 	zonesQuery = `{viewer{zones{zoneTag}}}`
 
-	statusesQuery = `query($z:string!,$a:Time!,$b:Time!,$c:Time!){viewer{zones(filter:{zoneTag:$z}){
- lastHour:httpRequestsAdaptiveGroups(limit:1,filter:{datetime_geq:$c,datetime_lt:$b,clientRequestHTTPHost:"satsukiohta.dev"}){count}
+	statusesQuery = `query($z:string!,$a:Time!,$b:Time!,$c:Time!,$d:Time!){viewer{zones(filter:{zoneTag:$z}){
+ nextDay:httpRequestsAdaptiveGroups(limit:1,filter:{datetime_geq:$c,datetime_lt:$d,clientRequestHTTPHost:"satsukiohta.dev"}){count}
  statuses:httpRequestsAdaptiveGroups(limit:10000,filter:{datetime_geq:$a,datetime_lt:$b,requestSource:"eyeball",clientRequestHTTPHost:"satsukiohta.dev",clientRequestPath_neq:"/api/health",userAgent_notlike:"%UptimeRobot%"}){count dimensions{edgeResponseStatus}}}}}`
 
-	eventsQuery = `query($z:string!,$a:Time!,$b:Time!,$c:Time!){viewer{zones(filter:{zoneTag:$z}){
- lastHour:httpRequestsAdaptiveGroups(limit:1,filter:{datetime_geq:$c,datetime_lt:$b,clientRequestHTTPHost_like:"%satsukiohta.dev%"}){count}
+	eventsQuery = `query($z:string!,$a:Time!,$b:Time!,$c:Time!,$d:Time!){viewer{zones(filter:{zoneTag:$z}){
+ nextDay:httpRequestsAdaptiveGroups(limit:1,filter:{datetime_geq:$c,datetime_lt:$d,clientRequestHTTPHost_like:"%satsukiohta.dev%"}){count}
  events:firewallEventsAdaptive(limit:10000,filter:{datetime_geq:$a,datetime_lt:$b}){action source clientCountryName sampleInterval}}}}`
 )
 
@@ -41,10 +41,10 @@ type cloudflare struct {
 }
 
 type zoneStats struct {
-	Tag      string `json:"zoneTag"`
-	LastHour []struct {
+	Tag     string `json:"zoneTag"`
+	NextDay []struct {
 		Count int64 `json:"count"`
-	} `json:"lastHour"`
+	} `json:"nextDay"`
 	Statuses []struct {
 		Count      int64 `json:"count"`
 		Dimensions struct {
@@ -129,18 +129,18 @@ func (c *cloudflare) stats(ctx context.Context, query string, from, to time.Time
 	}
 	zones, err := c.query(ctx, query, map[string]string{
 		"z": c.zone, "a": from.UTC().Format(time.RFC3339), "b": to.UTC().Format(time.RFC3339),
-		"c": to.Add(-time.Hour).UTC().Format(time.RFC3339)})
+		"c": to.Add(time.Hour).UTC().Format(time.RFC3339), "d": to.Add(day).UTC().Format(time.RFC3339)})
 	if err != nil {
 		return zoneStats{}, err
 	}
-	if len(zones) != 1 || zones[0].LastHour == nil {
+	if len(zones) != 1 || zones[0].NextDay == nil {
 		return zoneStats{}, invalid("ゾーンまたはリクエストの件数が不正です")
 	}
 	// 統計がまだない期間も、API はエラーにせず空の一覧を返す。
-	// 監視のリクエストが 5 分ごとにあるため、対象日の最後の 1 時間が空なら、統計がそろっていないとみなす。
-	last := zones[0].LastHour
-	if to.Sub(from) == day && (len(last) == 0 || last[0].Count < 1) {
-		return zoneStats{}, &codedError{"not_measured", errors.New("対象日の最後の 1 時間の統計がありません")}
+	// 監視のリクエストが 5 分ごとにあるため、翌日の 1:00 以降の統計が 1 件もなければ、対象日の統計もそろっていないとみなす。
+	next := zones[0].NextDay
+	if to.Sub(from) == day && (len(next) == 0 || next[0].Count < 1) {
+		return zoneStats{}, &codedError{"not_measured", errors.New("対象日の翌日の 1:00 以降の統計がありません")}
 	}
 	return zones[0], nil
 }
