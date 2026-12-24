@@ -17,7 +17,7 @@
 | `portfolio-notify-test.service` | `/etc/systemd/system/portfolio-notify-test.service` | 手動実行用の通知テストサービス（タイマーなし） |
 | `portfolio-health.service.d/notify.conf` | `/etc/systemd/system/portfolio-health.service.d/notify.conf` | `portfolio-health.service` の `ExecStart` を `portfolio-run-report.sh` でラップし、必要なクレデンシャルを渡す drop-in |
 | `portfolio-cert-check.service.d/notify.conf` | `/etc/systemd/system/portfolio-cert-check.service.d/notify.conf` | `portfolio-cert-check.service` の `ExecStart` を `portfolio-run-report.sh` でラップし、必要なクレデンシャルを渡す drop-in |
-| `put-credential.sh` | 配置しない（`~/server/notify/` から実行） | `/etc/credstore/` に秘密情報を 1 つずつ置く（または `--list` で状態を確認する） |
+| `put-credential.sh` | 配置しない（`~/server/notify/` から実行） | `/etc/credstore/` に秘密情報を 1 つずつ置く（または `--list` で、配置の状態と、中身が同じファイルがないかを確認する） |
 | `apply-notify.sh` | 配置しない（`~/server/notify/` から実行） | 上記 7 ファイルを配置し、drop-in の反映および通知・ping の動作を確認する |
 
 ## 秘密情報の一覧
@@ -96,6 +96,14 @@
    sudo ~/server/notify/put-credential.sh --list
    ```
 
+   - 最後に、`root:root` / `0600` のファイルどうしで中身を比べた結果が表示されます。値は表示されません。`同じ中身: なし` 以外のときは、終了コードが 1 になります。
+
+   | 表示 | 意味 |
+   |---|---|
+   | `同じ中身: なし` | 中身が同じファイルはない |
+   | `同じ中身: <名前>, <名前>` | 中身が同じファイルがある。同じ値を 2 か所に貼り付けているので、誤っているほうの名前で `put-credential.sh` を実行し、正しい値を登録し直す |
+   | `同じ中身: 比較に失敗` | ファイルを比較できなかった |
+
 6. **配置と動作確認**
    - `apply-notify.sh` を実行します（配置と設定の確認だけ行いたい場合は `--no-run` を付けます）。
 
@@ -111,7 +119,7 @@
    sudo journalctl -u portfolio-notify-test.service -n 50 --no-pager
    ```
 
-   - `/etc/credstore/` に必要なファイルがすべて揃っているか、所有者・グループとパーミッションが `root:root` / `0600` になっているかを確認します。
+   - `/etc/credstore/` に必要なファイルがすべて揃っているか、所有者・グループとパーミッションが `root:root` / `0600` になっているか、最後の行が `同じ中身: なし` になっているかを確認します。
 
    ```bash
    sudo ~/server/notify/put-credential.sh --list
