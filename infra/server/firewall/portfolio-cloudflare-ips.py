@@ -25,16 +25,20 @@ NGINX_CONF = "/etc/nginx/portfolio/cloudflare-realip.conf"
 STAMP_FILE = "/var/lib/portfolio-health/cloudflare-ips-last-success"
 RUNBOOK = "手順は infra/server/firewall/README.md の 7"
 
+MAX_RESPONSE_BYTES = 1024 * 1024
+
 # 本番環境の VM は IPv6 でしか外に出られないため、-6 を付ける。
 CURL_OPTIONS = (
     "-q", "-6", "-fsS", "--proto", "=https",
     "--connect-timeout", "5", "--max-time", "15",
     "--retry", "2", "--retry-max-time", "40",
+    "--max-filesize", str(MAX_RESPONSE_BYTES),
 )
+CURL_EXIT_TOO_LARGE = 63
+TOO_LARGE = "応答が 1 MiB を超えている"
 CURL_TIMEOUT = 90
 IPSET_TIMEOUT = 10
 
-MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_RANGES = 50
 MIN_PREFIX_LENGTH = 24
 GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
@@ -89,6 +93,8 @@ def download(curl):
             raise FetchError("curl が時間内に終わらない") from None
         except OSError as error:
             raise FetchError(f"curl を実行できない: {error.strerror}") from None
+        if result.returncode == CURL_EXIT_TOO_LARGE:
+            raise InvalidListError(TOO_LARGE)
         if result.returncode != 0:
             raise FetchError(f"curl exit={result.returncode}")
         try:
@@ -103,8 +109,9 @@ def download(curl):
 
 def validate(body):
     """応答を検証し、正規化した範囲の一覧を返す。"""
+    # curl は、サイズが事前にわからない応答を、上限を超えても止めないことがあるので、ここでも確かめる。
     if len(body) > MAX_RESPONSE_BYTES:
-        raise InvalidListError("応答が 1 MiB を超えている")
+        raise InvalidListError(TOO_LARGE)
     try:
         data = json.loads(body)
     except (ValueError, RecursionError):

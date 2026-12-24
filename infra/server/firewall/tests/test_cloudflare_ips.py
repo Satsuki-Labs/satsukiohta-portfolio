@@ -22,13 +22,15 @@ A = "2001:db8:a::/48"
 B = "2001:db8:b::/48"
 C = "2001:db8:c::/48"
 
-# 本物の curl と同じように、-o で渡されたファイルに応答を書く。
+# 本物の curl と同じように、-o で渡されたファイルに応答を書く。--max-filesize を超える応答なら 63 で終わる。
 FAKE_CURL = """\
 #!/bin/sh
 while [ "$#" -gt 1 ]; do
   if [ "$1" = -o ]; then out="$2"; fi
+  if [ "$1" = --max-filesize ]; then limit="$2"; fi
   shift
 done
+if [ -n "$limit" ] && [ "$(wc -c < "{work}/response")" -gt "$limit" ]; then exit 63; fi
 cat "{work}/response" > "$out"
 exit "$(cat "{work}/curl-exit")"
 """
@@ -177,6 +179,7 @@ class CloudflareIpsTest(unittest.TestCase):
             "2000::/3 の外": response([A, "fd00:1234::/32"]),
             "広すぎる": response([A, "2001::/16"]),
             "JSON ではない": "<html>not json</html>",
+            "1 MiB を超える": response([A, B]) + " " * 1024 * 1024,
         }
         for name, text in cases.items():
             with self.subTest(name):
