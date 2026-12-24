@@ -33,7 +33,7 @@ DECLARE
     'down・recovered 以外のイベントは追加できない（23514）',
     '復旧の行は、存在しないダウンの行を参照できず、ダウン・復旧の行は、履歴にない ID を参照できない（23503）',
     '日次ジョブ用ロールは、outage_event_id を自分で決められない（42501。OVERRIDING SYSTEM VALUE を付けて試す）',
-    '同じ時刻の 2 回目の応答時間と、負の応答時間は追加できない（23505、23514）',
+    '同じ時刻の 2 回目の応答時間、負の応答時間、5 分刻みでない時刻の応答時間は追加できない（23505、23514）',
     '死活監視の確定値は、範囲を外れた停止秒数、NaN、件数と NULL の組み合わせが合わない行を追加できない（23514）',
     '死活監視の確定値は、別の日の実行を参照できず（23503）、同じ日の 2 回目は追加できない（23505）',
     '日次ジョブ用ロールは、応答時間だけを削除でき、outage_events と daily_availability は書き換えも削除もできない',
@@ -98,6 +98,8 @@ BEGIN
         '23505', 'response_time_samples_pkey'),
       (7, 2, 'portfolio_daily', $q$INSERT INTO response_time_samples VALUES ('2001-01-01 09:05+09', -1)$q$,
         '23514', 'response_time_samples_response_time_ms_check'),
+      (7, 3, 'portfolio_daily', $q$INSERT INTO response_time_samples VALUES ('2001-01-01 09:06+09', 1)$q$,
+        '23514', 'response_time_samples_sampled_at_check'),
 
       (9, 1, 'portfolio_daily', availability_insert || format($q$('2001-01-02', 86400, NULL, NULL, 0, 288, %s)$q$, run_id),
         '23503', 'daily_availability_daily_job_run_fkey'),
