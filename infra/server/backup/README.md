@@ -259,7 +259,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 
    ```bash
    sudo systemctl stop portfolio-reboot.timer portfolio-deploy.timer portfolio-backup.timer portfolio-health.timer portfolio-metrics.timer portfolio-daily.timer portfolio-api.service
-   systemctl is-active portfolio-deploy.service portfolio-backup.service portfolio-health.service portfolio-metrics.service portfolio-daily@auto.service
+   systemctl is-active portfolio-deploy.service portfolio-backup.service portfolio-health.service portfolio-metrics.service 'portfolio-daily@*.service'
    ```
 
    2 行目の結果に `activating` があれば、終わるまで待ちます。実行中だったデプロイが API を起動し直すことがあるので、待った後に、もう一度 1 行目を実行します。
