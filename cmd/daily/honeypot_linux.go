@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -29,8 +30,10 @@ var (
 )
 
 func hpNetworkError(err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return context.DeadlineExceeded
+	// 元のエラーは URL かホスト名を含むので返さない。
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return &codedError{"timeout", errors.New("ファイルの取得がタイムアウトしました")}
 	}
 	return &codedError{"network_error", errors.New("ファイルの取得に失敗しました")}
 }
@@ -84,7 +87,8 @@ func (b *batch) honeypot(ctx context.Context, date time.Time) (dayCounts, error)
 	if err != nil {
 		return nil, hpNetworkError(err)
 	}
-	n, err := decodeHoneypot(buf, date, b.now)
+	// 日次ジョブを始めた後に作られたファイルもあるので、取得した時点の時刻と比べる。
+	n, err := decodeHoneypot(buf, date, b.now.Add(time.Since(b.startedAt)))
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

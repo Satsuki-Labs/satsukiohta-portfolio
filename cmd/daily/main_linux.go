@@ -150,10 +150,12 @@ type batch struct {
 	config
 	db         *pgx.Conn
 	now, today time.Time
-	version    string
-	failures   []failure
-	expired    []targetDay
-	hpBuffer   []byte
+	// startedAt は now を取得したときの時計。経過時間を now に足して現在時刻を求める。
+	startedAt time.Time
+	version   string
+	failures  []failure
+	expired   []targetDay
+	hpBuffer  []byte
 	// pendingStatus は処理中の日の分。コミットした後に statusLines へ移す。
 	pendingStatus, statusLines []string
 }
@@ -247,7 +249,7 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	if err != nil {
 		return err
 	}
-	b.now = now.In(jst)
+	b.now, b.startedAt = now.In(jst), time.Now()
 	b.today = time.Date(b.now.Year(), b.now.Month(), b.now.Day(), 0, 0, 0, 0, jst)
 	if manual {
 		if !target.Before(b.today) ||

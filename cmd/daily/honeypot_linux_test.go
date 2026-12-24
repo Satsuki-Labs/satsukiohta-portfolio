@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -35,6 +37,10 @@ func (h hpTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	req.URL.Scheme, req.URL.Host = h.dest.Scheme, h.dest.Host
 	return (&http.Transport{DisableCompression: true, DisableKeepAlives: true}).RoundTrip(req)
 }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 const testHost = "test-only.oci.customer-oci.com"
 const testPath = "/p/test-secret/n/test-only/b/portfolio-honeypot-transfer/o/"
@@ -269,6 +275,9 @@ func TestHoneypotMessage(t *testing.T) {
 			}
 		}
 	}
+	if body := message(date, nil, []targetDay{{honeypotTask, date}}); !strings.Contains(body, "対象日の 60 日後まで。ただし、ファイルは書き込みから 30 日で削除される") {
+		t.Fatal(body)
+	}
 	for _, tc := range []struct {
 		seconds         int
 		updated, reboot string
@@ -414,7 +423,7 @@ func TestHoneypotRead(t *testing.T) {
 	credential := filepath.Join(dir, "honeypot-read-url")
 	base := "https://" + testHost + testPath
 	must(t, os.WriteFile(credential, []byte(base), 0600))
-	b := batch{config: config{credentials: dir, requestTimeout: time.Second}, today: date.Add(day), now: date.Add(day + 7*time.Hour)}
+	b := batch{config: config{credentials: dir, requestTimeout: time.Second}, today: date.Add(day), now: date.Add(day + 7*time.Hour), startedAt: time.Now()}
 	for _, tc := range []struct {
 		name         string
 		status       int
@@ -463,6 +472,31 @@ func TestHoneypotRead(t *testing.T) {
 			}
 		})
 	}
+	t.Run("日次ジョブを始めた後に作られたファイルを受け付ける", func(t *testing.T) {
+		b := b
+		b.now = date.Add(day + time.Hour)
+		body := strings.Replace(hpFile("2001-01-19", hpRow, hpSource, 1), "T16:00:00Z", "T16:08:00Z", 1)
+		b.honeypotTransport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		b.startedAt = time.Now()
+		if _, err := b.honeypot(t.Context(), date); reason(err) != "invalid_file" {
+			t.Fatal(err)
+		}
+		b.startedAt = time.Now().Add(-10 * time.Minute)
+		_, err := b.honeypot(t.Context(), date)
+		must(t, err)
+	})
+	t.Run("DNS のタイムアウトは timeout にし、ホスト名を出さない", func(t *testing.T) {
+		b := b
+		b.honeypotTransport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return nil, &net.DNSError{Err: "timeout", Name: testHost, IsTimeout: true}
+		})
+		_, err := b.honeypot(t.Context(), date)
+		if reason(err) != "timeout" || strings.Contains(err.Error(), testHost) {
+			t.Fatal(err)
+		}
+	})
 	must(t, os.WriteFile(credential, []byte(strings.TrimSuffix(base, "/")), 0600))
 	if _, err := b.honeypot(t.Context(), date); reason(err) != "credential_error" {
 		t.Fatal(err)
