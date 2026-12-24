@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）の通知・死活監視設定手順
 
-本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書と URL の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。5 分おきの[デプロイジョブ](../deploy/README.md)、毎日 10:30 の [DB のバックアップ](../backup/README.md)、[日次ジョブ](../daily/README.md)も、同じ送信スクリプトを使います。
+本番の VM（`portfolio-web`）の毎朝の定期確認（07:20 の日次ヘルスチェック、07:25 の証明書と URL の有効期限の監視）の結果を Slack に通知し、ジョブの停止を Healthchecks.io への ping 途絶（タイムアウト）で検知するためのスクリプトと systemd 設定です。IP アドレス、ユーザー名、ID、workers.dev のサブドメイン名、秘密の値はこのファイルに書きません。5 分おきの[デプロイジョブ](../deploy/README.md)、毎日 10:30 の [DB のバックアップ](../backup/README.md)、[日次ジョブ](../daily/README.md)も、同じ送信スクリプトを使います。日次ジョブは取り込み失敗とハニーポットの状態を別々に通知します。有効期限の通知では `honeypot-read-url` を「ハニーポットの読み取り URL」と表示します。
 
 - **Slack 通知**：本番 VM は IPv6 のみのため、自分の Cloudflare Worker（`portfolio-slack-relay`）に送り、Worker が Slack の Incoming Webhook に中継します。Slack 中継 Worker への送信処理および接続先情報の参照は `portfolio-notify.sh` のみに集約しています。
 - **死活監視（Healthchecks.io）**：通知不要な回、または Slack 送信に成功した回のみ ping（HTTP GET）を送信します。Slack 送信に失敗した回は ping を送らないため、Healthchecks.io 側でタイムアウト（未着）として検知できます。
@@ -37,7 +37,7 @@
 | `hc-ping-daily` | [日次ジョブ](../daily/README.md) 用の Healthchecks.io Ping URL | VM（`portfolio-daily@.service`） | Healthchecks.io の該当チェックの画面で再表示できる |
 | `uptimerobot-api-key` | UptimeRobot API v3 の Read-only キー（英数字とハイフンのみで 20 文字以上） | VM（`portfolio-daily@.service`） | 紛失時は再発行して配置し直す |
 | `cloudflare-api-token` | Cloudflare の API トークン。このサイトのゾーンの Analytics の読み取りだけを許可したもの | VM（`portfolio-daily@.service`） | 値は作成時にしか表示されない。紛失時は作り直して配置し直す |
-| `honeypot-read-url` | ハニーポットのデータの受け渡し用バケット（`portfolio-honeypot-transfer`）の読み取り用の URL（Oracle の Object Storage の事前認証済みリクエスト） | VM（[`check-honeypot-url.sh`](../daily/README.md#ハニーポットの読み取り用の-url-の確認)） | 再表示できない。書き込み用の URL と一緒に、2 本とも作り直す |
+| `honeypot-read-url` | ハニーポットのデータの受け渡し用バケット（`portfolio-honeypot-transfer`）の読み取り用の URL（Oracle の Object Storage の事前認証済みリクエスト） | VM（`portfolio-daily@.service` と [`check-honeypot-url.sh`](../daily/README.md#ハニーポットの読み取り用の-url-の確認)） | 再表示できない。書き込み用の URL と一緒に、2 本とも作り直す |
 
 ## 前提
 

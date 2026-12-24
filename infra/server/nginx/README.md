@@ -148,9 +148,8 @@ sudo journalctl -u portfolio-cert-check.service -n 20 --no-pager
 
 - 残り 60 日以下は `[要確認]`、期限切れと形式の誤りは `[NG]` です。
 - ディレクトリがないか空のときは、証明書だけを確認します。
-- `portfolio-backup.timer` が配置されているのに `backup-write-url` がなければ、`[NG]` です。
-
-今あるのは、[DB のバックアップ](../backup/README.md)の書き込み用の URL の `backup-write-url` だけです。
+- `portfolio-backup.timer` が配置されているのに [DB のバックアップ](../backup/README.md)の書き込み用 URL の期限ファイル `backup-write-url` がなければ、`[NG]` です。
+- `portfolio-daily.timer` が配置されているのに、[日次ジョブ](../daily/README.md)の読み取り用 URL の期限ファイル `honeypot-read-url` がなければ、取り込みを無効にしていても `[NG]` です。
 
 ## `/api/` のプロキシとレート制限
 

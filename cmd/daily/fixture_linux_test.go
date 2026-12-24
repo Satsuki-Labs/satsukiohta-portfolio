@@ -156,6 +156,7 @@ echo ping >> sent
 	f.monitorURL = "https://monitor.invalid/api/health"
 	f.resourceUsageStart, f.kernelLogStart, f.nginxLogStart = "none", "none", "none"
 	f.httpRequestsStart, f.firewallEventsStart = "none", "none"
+	f.honeypotStart = "none"
 	f.nginxLogs = filepath.Join(f.dir, "nginx")
 	must(t, os.Mkdir(f.nginxLogs, 0700))
 	f.journalctl = f.write("journalctl", fakeJournalctl)

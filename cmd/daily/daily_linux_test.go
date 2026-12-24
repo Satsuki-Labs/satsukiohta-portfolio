@@ -810,7 +810,7 @@ func TestDailyLogs(t *testing.T) {
 		f := start(t)
 		f.run("auto", 0)
 		f.sent("ping")
-		for _, setting := range []*string{&f.resourceUsageStart, &f.kernelLogStart, &f.nginxLogStart, &f.httpRequestsStart, &f.firewallEventsStart} {
+		for _, setting := range []*string{&f.resourceUsageStart, &f.kernelLogStart, &f.nginxLogStart, &f.httpRequestsStart, &f.firewallEventsStart, &f.honeypotStart} {
 			for _, value := range []string{"", "2001/01/19"} {
 				*setting = value
 				f.run("auto", 1)

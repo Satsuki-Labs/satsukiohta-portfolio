@@ -71,6 +71,7 @@ func (b *batch) process(ctx context.Context, t task, date time.Time) error {
 		return err
 	}
 
+	b.pendingStatus = nil
 	err = b.importDay(ctx, t, id, date)
 	if err != nil {
 		log.Printf("%s %s: %s", t.name, date.Format(time.DateOnly), oneLine(err))
@@ -98,6 +99,10 @@ func (b *batch) process(ctx context.Context, t task, date time.Time) error {
 			return fmt.Errorf("開始 ID %d の終了履歴が不正です", id)
 		}
 	}
+	for _, line := range b.pendingStatus {
+		log.Print(line)
+	}
+	b.statusLines = append(b.statusLines, b.pendingStatus...)
 	log.Printf("%s %s", t.name, date.Format(time.DateOnly))
 	return nil
 }
