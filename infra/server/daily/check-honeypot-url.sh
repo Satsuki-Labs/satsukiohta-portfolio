@@ -102,7 +102,7 @@ read_check() {
   work_dir="$(mktemp -d)"
   trap 'rm -rf -- "${work_dir}"' EXIT
 
-  # 読み取れなければ、URL が使えないだけでも残りの 2 つが 404 になるので、ここで終了する。
+  # 読み取りに失敗したら、ここで終了する。URL が無効でも残りの 2 つは失敗の応答になり、拒否されたのかを区別できないため。
   printf 'ファイル名: %s\n' "$1"
   request "$1"
   if [[ "${curl_rc}" -ne 0 || "${http_code}" != "200" || ! -f "${work_dir}/body" ]]; then
