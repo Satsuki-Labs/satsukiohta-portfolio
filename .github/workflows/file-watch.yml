@@ -1,0 +1,22 @@
+name: file-watch
+
+on:
+  pull_request:
+    paths:
+      - infra/server/file-watch/**
+      - .github/workflows/file-watch.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # 本番 VM と同じ Ubuntu 24.04 の、OS に入っている Python で実行する。
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests
+        run: sudo /usr/bin/python3 -B infra/server/file-watch/tests/test_file_watch.py
