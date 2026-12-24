@@ -23,6 +23,7 @@
 ## 準備
 
 - [DB マイグレーション](../../../db/README.md)を 0016 まで適用してから、`bin/portfolio-daily` を含む[リリース](../../release/README.md)をデプロイします。
+  - 0016 は、`UPTIMEROBOT_MONITOR_ID=none` で UptimeRobot の取り込みを止めていて、`response_time_samples` が 0 行の間に適用します。0016 に対応する前の `portfolio-daily` は、計測時刻を分単位のまま保存しようとして、CHECK 制約で失敗するためです。前のバージョンに戻すときも、取り込みを止めたままにします。
 - [通知の設定](../notify/README.md)を済ませ、`portfolio-notify.sh` と `portfolio-ping.sh`、`slack-relay-url` と `slack-relay-key` を用意します。
 - [Nginx](../nginx/README.md) を適用し、journal を `/var/log/journal` に保存している状態にします。どちらかのログのディレクトリがないと、ユニットは起動しません。
 - Healthchecks.io に `portfolio-web daily` を作成します。スケジュールは Cron `0 10 * * *`、タイムゾーンは `Asia/Tokyo`、Grace は 1 時間です。10:00 の実行が完了しなければ 11:00 ごろに検知します。
