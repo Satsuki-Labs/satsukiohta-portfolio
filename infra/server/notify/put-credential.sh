@@ -27,10 +27,11 @@ ALLOWED_NAMES=(
   "hc-ping-backup"
   "backup-write-url"
   "cloudflare-api-token"
+  "honeypot-read-url"
 )
 
 if [[ $# -ne 1 ]]; then
-  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token のいずれか）。" >&2
+  echo "put-credential: 引数は 1 つだけ指定してください（--list、slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token、honeypot-read-url のいずれか）。" >&2
   exit 2
 fi
 
@@ -64,7 +65,7 @@ for name in "${ALLOWED_NAMES[@]}"; do
 done
 
 if (( ! valid_name )); then
-  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token のみ）。" >&2
+  echo "put-credential: 受け付けない名前です（slack-relay-url、slack-relay-key、hc-ping-health、hc-ping-cert-check、hc-ping-deploy、hc-ping-metrics、hc-ping-daily、uptimerobot-api-key、hc-ping-backup、backup-write-url、cloudflare-api-token、honeypot-read-url のみ）。" >&2
   exit 2
 fi
 
@@ -135,11 +136,16 @@ case "${cred_name}" in
       exit 1
     fi
     ;;
-  backup-write-url)
-    # 別の用途の URL を誤って配置すると、送信が成功し続けて気づけないため、接続先とバケットを確認する。
-    backup_url_regex='^https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/[^][:space:]"\?#/]+/n/[^][:space:]"\?#/]+/b/portfolio-db-backup/o/$'
-    if [[ ! "${trimmed}" =~ ${backup_url_regex} ]]; then
-      echo "put-credential: backup-write-url は、ホスト名が .oci.customer-oci.com で終わり、パスが /p/<トークン>/n/<ネームスペース>/b/portfolio-db-backup/o/ の https:// の URL である必要があります（2 回貼り付けていないかも確認してください）。何も変更せず終了します。" >&2
+  backup-write-url|honeypot-read-url)
+    # 別の用途の URL を誤って配置すると、送信が成功し続けるなどして気づけないため、接続先とバケットを確認する。
+    if [[ "${cred_name}" == "backup-write-url" ]]; then
+      bucket="portfolio-db-backup"
+    else
+      bucket="portfolio-honeypot-transfer"
+    fi
+    url_regex='^https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/[^][:space:]"\?#/]+/n/[^][:space:]"\?#/]+/b/'"${bucket}"'/o/$'
+    if [[ ! "${trimmed}" =~ ${url_regex} ]]; then
+      echo "put-credential: ${cred_name} は、ホスト名が .oci.customer-oci.com で終わり、パスが /p/<トークン>/n/<ネームスペース>/b/${bucket}/o/ の https:// の URL である必要があります（2 回貼り付けていないかも確認してください）。何も変更せず終了します。" >&2
       exit 1
     fi
     ;;
