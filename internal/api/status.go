@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -52,10 +53,15 @@ func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
 		a.writeUnavailable(w, r, err)
 		return
 	}
-	month, err := monthlyAvailability(ctx, tx, first, yesterday, history)
+	days, err := availabilityDays(ctx, tx, history.days)
 	if err != nil {
 		a.writeUnavailable(w, r, err)
 		return
+	}
+	var month *monthSummary
+	if history.first != nil {
+		m, _ := monthlyAvailability(first, days)
+		month = &m
 	}
 	event, err := lastOutage(ctx, tx)
 	if err != nil {
@@ -107,15 +113,19 @@ func latestSample(ctx context.Context, tx *sql.Tx, now time.Time) (*resourceSamp
 	return &s, nil
 }
 
-func monthlyAvailability(ctx context.Context, tx *sql.Tx, from, to time.Time, history jobHistory) (*monthSummary, error) {
-	if !history.started {
-		return nil, nil
-	}
-	m := monthSummary{Month: from.Format("2006-01"), Target: 99.5}
-	for _, day := range history.days {
+// monthlyAvailability は、days のうち month の月の日から、稼働率と、停止秒数の合計を計算する。
+// 日次ジョブは成功の行と確定値を同じトランザクションで追加するので、status が ok の日には必ず確定値がある。
+func monthlyAvailability(month time.Time, days []availabilityDay) (monthSummary, int64) {
+	m := monthSummary{Month: month.Format("2006-01"), Target: targetPercent}
+	var down int64
+	for _, day := range days {
+		if !strings.HasPrefix(day.TargetDate, m.Month) {
+			continue
+		}
 		switch day.Status {
 		case "ok":
 			m.Measured++
+			down += day.Downtime
 		case "pending":
 			m.Pending++
 		case "missing":
@@ -123,19 +133,11 @@ func monthlyAvailability(ctx context.Context, tx *sql.Tx, from, to time.Time, hi
 		}
 	}
 	if m.Measured > 0 {
-		var down int64
-		err := tx.QueryRowContext(ctx, `
-			SELECT sum(downtime_seconds) FROM daily_availability
-			WHERE target_date BETWEEN $1 AND $2`, from.Format(time.DateOnly), to.Format(time.DateOnly)).Scan(&down)
-		if err != nil {
-			return nil, err
-		}
 		total := int64(m.Measured) * 86400
-		// 0.001% 単位の整数で切り捨ててから百分率に戻す。
-		percent := float64((total-down)*100000/total) / 1000
+		percent := percentFloor(total-down, total)
 		m.Uptime = &percent
 	}
-	return &m, nil
+	return m, down
 }
 
 func lastOutage(ctx context.Context, tx *sql.Tx) (*outageEvent, error) {

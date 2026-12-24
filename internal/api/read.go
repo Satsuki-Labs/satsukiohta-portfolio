@@ -10,7 +10,11 @@ import (
 	"time"
 )
 
-const readTimeout = 3 * time.Second
+const (
+	readTimeout = 3 * time.Second
+	// 日次の確定値は 1 日に 1 回しか変わらない。
+	dailyMaxAge = time.Hour
+)
 
 var jst = time.FixedZone("JST", 9*60*60)
 
@@ -81,29 +85,85 @@ type dayStatus struct {
 	Status     string `json:"status"`
 }
 
+// periodBody は、日ごとの値を返す応答に共通の項目を作る。
+func periodBody(now time.Time, period string, from, to time.Time) map[string]any {
+	return map[string]any{
+		"generated_at": toJST(now),
+		"range":        period,
+		"from_date":    from.Format(time.DateOnly),
+		"to_date":      to.Format(time.DateOnly),
+	}
+}
+
+// queryAll は、SQL の結果をすべて読み取る。行がなければ空のスライスを返す。
+// dest は、SELECT のカラムと同じ順に、T の読み取り先を返す。
+func queryAll[T any](ctx context.Context, tx *sql.Tx, dest func(*T) []any, query string, args ...any) ([]T, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []T{}
+	for rows.Next() {
+		var v T
+		if err := rows.Scan(dest(&v)...); err != nil {
+			return nil, err
+		}
+		all = append(all, v)
+	}
+	return all, rows.Err()
+}
+
+// okDays は、確定値を日ごとの status と合わせるために、status が ok の日から days の添字を引く map を作る。
+func okDays(days []dayStatus) map[string]int {
+	index := make(map[string]int, len(days))
+	for i, day := range days {
+		if day.Status == "ok" {
+			index[day.TargetDate] = i
+		}
+	}
+	return index
+}
+
+// percentFloor は、total に対する part の割合を、小数第 3 位までで切り捨てる。
+func percentFloor(part, total int64) float64 {
+	// 0.001% 単位の整数で切り捨ててから百分率に戻す。
+	return float64(part*100000/total) / 1000
+}
+
+// jobHistory は、日次ジョブの 1 つの処理の履歴。
+// first は最も古い対象日で、履歴がなければ nil。
 type jobHistory struct {
 	days         []dayStatus
-	started      bool
+	first        *time.Time
 	lastImported *string
 }
 
-func dailyStatuses(ctx context.Context, tx *sql.Tx, task string, from, to time.Time) (jobHistory, error) {
+// importedRange は、履歴の最も古い対象日と、取り込みに成功した最新の対象日を返す。
+func importedRange(ctx context.Context, tx *sql.Tx, task string) (jobHistory, error) {
 	var history jobHistory
-	var first, last *time.Time
+	var last *time.Time
 	err := tx.QueryRowContext(ctx, `
 		SELECT min(target_date), max(target_date) FILTER (WHERE event = 'succeeded')
-		FROM daily_job_runs WHERE task = $1`, task).Scan(&first, &last)
+		FROM daily_job_runs WHERE task = $1`, task).Scan(&history.first, &last)
 	if err != nil {
 		return history, err
-	}
-	var firstDate string
-	if first != nil {
-		history.started = true
-		firstDate = first.Format(time.DateOnly)
 	}
 	if last != nil {
 		date := last.Format(time.DateOnly)
 		history.lastImported = &date
+	}
+	return history, nil
+}
+
+func dailyStatuses(ctx context.Context, tx *sql.Tx, task string, from, to time.Time) (jobHistory, error) {
+	history, err := importedRange(ctx, tx, task)
+	if err != nil {
+		return history, err
+	}
+	var firstDate string
+	if history.first != nil {
+		firstDate = history.first.Format(time.DateOnly)
 	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT target_date FROM daily_job_runs
@@ -130,7 +190,7 @@ func dailyStatuses(ctx context.Context, tx *sql.Tx, task string, from, to time.T
 		date := d.Format(time.DateOnly)
 		status := "missing"
 		switch {
-		case !history.started || date < firstDate:
+		case history.first == nil || date < firstDate:
 			status = "not_started"
 		case succeeded[date]:
 			status = "ok"

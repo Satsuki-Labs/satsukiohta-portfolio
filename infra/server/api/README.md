@@ -48,7 +48,7 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 | `502` | Nginx | `{"status":"unavailable","failed":["api"]}` | API の停止などでソケットに接続できない |
 | `504` | Nginx | `{"status":"unavailable","failed":["api"]}` | API からの応答がタイムアウトした |
 
-## 状況・使用率・デプロイ履歴の読み取り
+## 読み取り専用のエンドポイント
 
 成功時は `200` と JSON を返します。`generated_at` は応答の生成時刻です。時刻は秒単位の RFC 3339（例 `2027-01-20T12:03:20+09:00`）、日付は日本時間の `YYYY-MM-DD`、割合は百分率です。
 
@@ -57,12 +57,19 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 | `/api/status` | `health_check`、`server_uptime_seconds`、`resource_usage`、`current_month`、`last_deploy`、`outage` | 60 秒 |
 | `/api/metrics/{range}` | `range` と、区間ごとの `buckets` または日ごとの `days` | `1d`・`7d` は 60 秒、`30d`・`1y` は 1 時間 |
 | `/api/deploys` | `deploys`（新しい順に最大 50 件。履歴がなければ `[]`） | 300 秒 |
+| `/api/slo` | `target_percent`、月ごとの `months`、日ごとの `days` | 1 時間 |
+| `/api/incidents` | `last_imported_date`、`incidents`（新しい順に最大 100 件。記録がなければ `[]`） | 1 時間 |
+| `/api/visitors/{range}` | `launch_date` と、日ごとの `days` | 1 時間 |
+| `/api/requests/{range}` | 成功率の `success` と、処理時間の分布の `duration` | 1 時間 |
+| `/api/defense/{range}` | 本番環境のサーバーでのブロック数の `server` と、Cloudflare でのブロック数の `cloudflare` | 1 時間 |
+
+期間 `{range}` は、`/api/metrics` では `1d`・`7d`・`30d`・`1y`、`/api/visitors`・`/api/requests`・`/api/defense` では `7d`・`30d`・`1y` を受け付けます。
 
 成功時は `Cache-Control: public, max-age=0, s-maxage=<秒数>` を付け、ブラウザには毎回再検証させます。エラー時は `Cache-Control: no-store` を付けます。Nginx のエラーは `/api/health` と同じです。
 
 | ステータス | 本文 | 意味 |
 |---|---|---|
-| `404` | `{"status":"not_found"}` | 使用率の期間が対象外 |
+| `404` | `{"status":"not_found"}` | 期間が対象外 |
 | `503` | `{"status":"unavailable","failed":["database"]}` | DB から読み取れないか、時間内に完了しなかった |
 | `500` | `{"status":"error"}` | JSON への変換失敗などの内部エラー |
 
@@ -85,9 +92,49 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 
 各要素は 1 回分の開始時刻 `started_at`、終了時刻 `finished_at`、結果 `result`（`succeeded`、`failed`、`rolled_back`）、変更前後のコミット SHA（`previous_version`、`new_version`）です。終了記録がなければ `finished_at` と `result` は `null`、初回の `previous_version` は `null` です。
 
+### 日ごとの値
+
+`/api/slo`・`/api/visitors`・`/api/requests`・`/api/defense` の `days` は、前日までの期間の日を古い順にすべて返します。各要素に `target_date` と `status` が入り、`status` が `ok` ではない日は値の項目を省きます。期間のあるエンドポイントは、本文に `range`、`from_date`、`to_date` も返します。
+
+| `status` | 意味 |
+|---|---|
+| `ok` | 値がある。0 件を含む |
+| `not_started` | 計測開始前 |
+| `pending` | 直近 7 日間の確定待ち |
+| `missing` | それ以前の欠損 |
+| `unavailable` | ブロック数を取得できない防御レイヤー（`/api/defense` だけ） |
+
+### `/api/slo`
+
+- `target_percent` は稼働率の目標（99.5）です。
+- `months` は計測を始めた月から当月までの最大 12 か月分で、古い順です。計測開始前は `[]` です。`month`、`uptime_percent`、日数の 3 項目は `/api/status` の `current_month` と同じ計算です。`downtime_seconds` は確定日の停止秒数の合計、`error_budget_seconds` は月の日数 × 432 秒（1 日の 0.5%）、`error_budget_remaining_seconds` はその差で、使い切った後は負の値になります。計測を始めた月のエラーバジェットは、計測を始めた日から月末までの日数で計算します。確定値がない日の停止は含まないため、`missing_days` と合わせて見てください。
+- `days` は前日までの 365 日分です。停止秒数 `downtime_seconds`、応答時間の平均と 95 パーセンタイル（`response_time_ms_avg`、`response_time_ms_p95`）、計測の件数（`sample_count`、`expected_sample_count`）を返します。応答時間の計測がない日は、平均と 95 パーセンタイルが `null` です。
+
+### `/api/incidents`
+
+`last_imported_date` は `/api/status` の `outage` と同じです。`incidents` の各要素はダウンの時刻 `down_at` と復旧の時刻 `recovered_at` で、復旧の記録がなければ `recovered_at` は `null` です。
+
+### `/api/visitors/{range}`
+
+`launch_date` はサイトを公開した日で、公開前は `null` です。値は `internal/api/visitors.go` の `launchDate` に書きます。`days` の各要素は、表示数 `page_view_count`、訪問者数 `visitor_count`、訪問者数が上限に達したか `visitor_limit_exceeded`、集計を始めた時刻 `counting_started_at` です。公開した日より前は、集計値があっても `not_started` です。確定待ちの `pending` は前日だけで、それより前の欠損は `missing` です。
+
+### `/api/requests/{range}`
+
+- `success` は Cloudflare の統計から計算した、訪問者のリクエストの成功率です。`success_percent` は期間の合計から計算した 5xx 以外の割合（小数第 3 位までで切り捨て）で、リクエストが 0 件なら `null` です。`days` の各要素はリクエスト数 `request_count` と 5xx の件数 `server_error_count` です。
+- `duration` は本番環境の Nginx の処理時間の分布です。`duration_from_ms` は 12 区間の下限（ミリ秒）、`days` の `request_counts` は同じ順のリクエスト数で、リクエストのない区間は 0 です。
+
+2 つは取り込む処理が違うため、同じ日でも `status` が異なることがあります。
+
+### `/api/defense/{range}`
+
+- `server.layers` は防御レイヤーごとのブロック数です。`defense_layer` と表示名 `display_name`、日ごとの件数 `days`（`block_count`）、期間の合計を宛先ポート区分ごとに分けた `ports`（`destination_port_group`、`display_name`、`block_count`）を返します。`defense_layer_availability` で取得できない期間の日は `unavailable`、当てはまる行がない日は `not_started` です。`unavailable_reason` は `to_date` の時点で取得できない理由で、それ以外は `null` です。
+- `cloudflare` は、ブロックするアクションだけを数えた件数です。日ごとの `days`（`block_count`）と、期間の合計を検知元ごとに分けた `sources`（`cloudflare_source`、`display_name`、`block_count`）、国ごとに分けた `countries`（`country`、`display_name`、`block_count`）を返します。サンプリングを補正した推定値で、検証用のサブドメインを含むゾーン全体の件数です。
+
+期間の合計の一覧は件数の多い順で、0 件のものは返しません。参照テーブルで `display_as` を設定した値は、集約先の値に足して返します。
+
 ### DB への負荷の上限
 
-DB 接続は最大 5 本です。上記 3 つの API の読み取りは合計で同時に 3 件までとし、`/api/health` と訪問者数の保存に 2 本を残します。リクエストごとに読み取り専用の `REPEATABLE READ` トランザクションを使い、順番待ちと SQL を合わせて 3 秒で打ち切ります。キャンセルが DB に届かなかった場合に備え、既定の DSN では SQL ごとの上限も 5 秒に設定します。
+DB 接続は最大 5 本です。上記の読み取り専用のエンドポイントは、合計で同時に 3 リクエストまでとし、`/api/health` と訪問者数の保存に 2 本を残します。リクエストごとに読み取り専用の `REPEATABLE READ` トランザクションを使い、順番待ちと SQL を合わせて 3 秒で打ち切ります。キャンセルが DB に届かなかった場合に備え、既定の DSN では SQL ごとの上限も 5 秒に設定します。
 
 ## 訪問者数の保存と API の停止
 

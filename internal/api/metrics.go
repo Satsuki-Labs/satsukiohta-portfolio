@@ -67,8 +67,7 @@ func (a *API) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		body["expected_sample_count"] = int(width / time.Minute)
 		body["buckets"], err = usageBuckets(ctx, tx, now, width, count)
 	} else {
-		// 確定値は 1 日に 1 回しか変わらない。
-		maxAge = time.Hour
+		maxAge = dailyMaxAge
 		body["from_date"] = from.Format(time.DateOnly)
 		body["to_date"] = to.Format(time.DateOnly)
 		body["days"], err = usageDays(ctx, tx, from, to)
@@ -116,11 +115,10 @@ func usageDays(ctx context.Context, tx *sql.Tx, from, to time.Time) ([]dailyMetr
 		return nil, err
 	}
 	days := make([]dailyMetrics, len(history.days))
-	byDate := make(map[string]*dailyMetrics, len(days))
 	for i, day := range history.days {
 		days[i].dayStatus = day
-		byDate[day.TargetDate] = &days[i]
 	}
+	index := okDays(history.days)
 	rows, err := tx.QueryContext(ctx, `
 		SELECT target_date, sample_count, expected_sample_count,
 		       cpu_percent_avg, cpu_percent_max, cpu_percent_p95,
@@ -142,13 +140,15 @@ func usageDays(ctx context.Context, tx *sql.Tx, from, to time.Time) ([]dailyMetr
 			&v.DiskAvg, &v.DiskMax, &v.DiskP95, &v.LoadAvg, &v.LoadMax, &v.LoadP95); err != nil {
 			return nil, err
 		}
-		day := byDate[date.Format(time.DateOnly)]
+		i, ok := index[date.Format(time.DateOnly)]
+		if !ok {
+			continue
+		}
+		day := &days[i]
 		if count == 0 {
 			day.Status = "missing"
-		} else if day.Status == "ok" {
-			day.dailyValues = &v
 		} else {
-			continue
+			day.dailyValues = &v
 		}
 		day.Count, day.Expected = &count, &expected
 	}
