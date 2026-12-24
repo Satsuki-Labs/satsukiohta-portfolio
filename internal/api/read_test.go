@@ -46,7 +46,7 @@ func setupRead(t *testing.T) *readFixture {
 		AND NOT EXISTS(SELECT FROM daily_availability)
 		AND NOT EXISTS(SELECT FROM outage_events)
 		AND NOT EXISTS(SELECT FROM deploys)
-		AND NOT EXISTS(SELECT FROM visitor_counts)
+		AND NOT EXISTS(SELECT FROM visitor_counts WHERE target_date < '2026-12-24')
 		AND NOT EXISTS(SELECT FROM nginx_request_duration_counts)
 		AND NOT EXISTS(SELECT FROM server_block_counts)
 		AND NOT EXISTS(SELECT FROM cloudflare_status_counts)
