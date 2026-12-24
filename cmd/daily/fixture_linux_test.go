@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,10 @@ const (
 	monitorPath = "/monitors/1"
 	statsPath   = monitorPath + "/stats/response-time"
 	emptyStats  = `{"data_points":0,"time_series":[]}`
+
+	cloudflareToken = "test-only-cloudflare-token"
+	zoneID          = "test-only-zone"
+	oneZone         = `{"zoneTag":"` + zoneID + `"}`
 )
 
 const minuteStats = `{"data_points":12,"time_series":[
@@ -110,7 +115,10 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := f.admin.Exec(ctx, `DELETE FROM server_block_counts WHERE daily_job_run_id IN
+		_, err := f.admin.Exec(ctx, `DELETE FROM cloudflare_block_counts WHERE daily_job_run_id IN
+ (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
+ DELETE FROM cloudflare_status_counts WHERE daily_job_run_id IN (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
+ DELETE FROM server_block_counts WHERE daily_job_run_id IN
  (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
  DELETE FROM nginx_request_duration_counts WHERE daily_job_run_id IN (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
  DELETE FROM daily_resource_usage WHERE daily_job_run_id IN (SELECT daily_job_run_id FROM daily_job_runs WHERE job_version=repeat('a',40));
@@ -129,6 +137,7 @@ func setup(t *testing.T) *fixture {
 	f.write("VERSION", strings.Repeat("a", 40)+"\n")
 	f.credentials = f.dir
 	f.write("uptimerobot-api-key", testKey+"\n")
+	f.write("cloudflare-api-token", cloudflareToken+"\n")
 	f.notify = f.write("notify", `#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
@@ -146,12 +155,17 @@ echo ping >> sent
 	f.monitorID = "1"
 	f.monitorURL = "https://monitor.invalid/api/health"
 	f.resourceUsageStart, f.kernelLogStart, f.nginxLogStart = "none", "none", "none"
+	f.httpRequestsStart, f.firewallEventsStart = "none", "none"
 	f.nginxLogs = filepath.Join(f.dir, "nginx")
 	must(t, os.Mkdir(f.nginxLogs, 0700))
 	f.journalctl = f.write("journalctl", fakeJournalctl)
 	f.write("journal", "")
 	f.now = func(context.Context, *pgx.Conn) (time.Time, error) { return f.at.UTC(), nil }
 	f.serve(nil)
+	f.cloudflare(func(*http.Request, cloudflareQuery) string {
+		f.Error("Cloudflare の API に接続しました")
+		return ""
+	})
 	return f
 }
 
@@ -247,6 +261,58 @@ func (f *fixture) respond(path string, status int, body string) {
 		fmt.Fprint(w, body)
 		return true
 	})
+}
+
+type cloudflareQuery struct {
+	Query     string
+	Variables struct{ Z, A, B, C, D string }
+}
+
+func (q cloudflareQuery) zones() bool  { return !strings.Contains(q.Query, "$z") }
+func (q cloudflareQuery) events() bool { return strings.Contains(q.Query, "firewallEventsAdaptive") }
+
+// cloudflare は、custom が返す文字列を応答にする。空文字列なら、ゾーンの一覧には 1 件を返し、統計には、翌日のリクエストが 1 件で、内訳のない応答を返す。
+func (f *fixture) cloudflare(custom func(*http.Request, cloudflareQuery) string) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var q cloudflareQuery
+		if err != nil || json.Unmarshal(body, &q) != nil || r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Authorization") != "Bearer "+cloudflareToken || !q.zones() && q.Variables.Z != zoneID {
+			f.Error("Cloudflare の API へのリクエストが不正です")
+		}
+		response := custom(r, q)
+		if response == "" {
+			response = zonesJSON(oneZone)
+			if !q.zones() {
+				response = statsJSON(1)
+			}
+		}
+		fmt.Fprint(w, response)
+	}))
+	f.Cleanup(server.Close)
+	f.cloudflareAPI = server.URL
+}
+
+func zonesJSON(zones ...string) string {
+	return `{"data":{"viewer":{"zones":[` + strings.Join(zones, ",") + `]}},"errors":null}`
+}
+
+// statsJSON の nextDay は、翌日の 1:00 以降のリクエスト数。0 なら、統計がない期間と同じ空の一覧にする。
+func statsJSON(nextDay int, rows ...string) string {
+	next := ""
+	if nextDay > 0 {
+		next = fmt.Sprintf(`{"count":%d}`, nextDay)
+	}
+	list := strings.Join(rows, ",")
+	return zonesJSON(`{"nextDay":[` + next + `],"statuses":[` + list + `],"events":[` + list + `]}`)
+}
+
+func statusJSON(status, count int) string {
+	return fmt.Sprintf(`{"count":%d,"dimensions":{"edgeResponseStatus":%d}}`, count, status)
+}
+
+func eventJSON(action, source, country string, interval int) string {
+	return fmt.Sprintf(`{"action":%q,"clientCountryName":%q,"sampleInterval":%d,"source":%q}`, action, country, interval, source)
 }
 
 func incidentJSON(id, start, end string) string {

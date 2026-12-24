@@ -40,10 +40,12 @@ prod の VM の日次ジョブで、取り込めていないデータがあり�
 `
 
 var taskLabels = map[string]string{
-	uptimeRobotTask:   "UptimeRobot",
-	resourceUsageTask: "使用率の集計",
-	kernelTask:        "iptables のログ",
-	nginxTask:         "Nginx のログ",
+	uptimeRobotTask:    "UptimeRobot",
+	resourceUsageTask:  "使用率の集計",
+	kernelTask:         "iptables のログ",
+	nginxTask:          "Nginx のログ",
+	httpRequestsTask:   "Cloudflare のステータスコード別の件数",
+	firewallEventsTask: "Cloudflare のブロック数",
 }
 
 var reasonLabels = map[string]string{
@@ -55,6 +57,9 @@ var reasonLabels = map[string]string{
 	"invalid_response": "API の応答が想定外",
 	"not_measured":     "計測データなし",
 	"wrong_monitor":    "モニターの設定間違い",
+	"wrong_zone":       "ゾーンの設定間違い",
+	"unknown_value":    "参照テーブルにない値",
+	"api_error":        "API のエラー応答",
 	"credential_error": "API キーの読み込みエラー",
 	"log_missing":      "ログが残っていない",
 	"invalid_log":      "ログの形式が想定外",

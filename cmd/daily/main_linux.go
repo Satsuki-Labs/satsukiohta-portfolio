@@ -25,36 +25,44 @@ type config struct {
 	dsn, exe, credentials, notify, ping                               string
 	api, monitorURL, monitorID, startDate                             string
 	resourceUsageStart, kernelLogStart, nginxLogStart                 string
+	cloudflareAPI, httpRequestsStart, firewallEventsStart             string
 	nginxLogs, journalctl                                             string
 	timeout, dbTimeout, retry, requestTimeout, sendTimeout, killGrace time.Duration
-	logTimeout, manualLogTimeout                                      time.Duration
+	logTimeout, manualLogTimeout, manualTimeout                       time.Duration
+	cloudflareTimeout, manualCloudflareTimeout                        time.Duration
 	now                                                               func(context.Context, *pgx.Conn) (time.Time, error)
 }
 
 func defaults() config {
 	return config{
-		dsn:                "host=/var/run/postgresql dbname=portfolio user=portfolio_daily",
-		exe:                "/proc/self/exe",
-		credentials:        os.Getenv("CREDENTIALS_DIRECTORY"),
-		notify:             "/usr/local/sbin/portfolio-notify.sh",
-		ping:               "/usr/local/sbin/portfolio-ping.sh",
-		api:                "https://api.uptimerobot.com/v3",
-		monitorURL:         "https://satsukiohta.dev/api/health",
-		monitorID:          os.Getenv("UPTIMEROBOT_MONITOR_ID"),
-		startDate:          os.Getenv("UPTIMEROBOT_START_DATE"),
-		resourceUsageStart: os.Getenv("RESOURCE_USAGE_START_DATE"),
-		kernelLogStart:     os.Getenv("KERNEL_LOG_START_DATE"),
-		nginxLogStart:      os.Getenv("NGINX_LOG_START_DATE"),
-		nginxLogs:          "/var/log/nginx",
-		journalctl:         "/usr/bin/journalctl",
-		timeout:            8 * time.Minute,
-		dbTimeout:          10 * time.Second,
-		retry:              time.Second,
-		requestTimeout:     30 * time.Second,
-		sendTimeout:        time.Minute,
-		killGrace:          3 * time.Second,
-		logTimeout:         2 * time.Minute,
-		manualLogTimeout:   3 * time.Minute,
+		dsn:                     "host=/var/run/postgresql dbname=portfolio user=portfolio_daily",
+		exe:                     "/proc/self/exe",
+		credentials:             os.Getenv("CREDENTIALS_DIRECTORY"),
+		notify:                  "/usr/local/sbin/portfolio-notify.sh",
+		ping:                    "/usr/local/sbin/portfolio-ping.sh",
+		api:                     "https://api.uptimerobot.com/v3",
+		monitorURL:              "https://satsukiohta.dev/api/health",
+		monitorID:               os.Getenv("UPTIMEROBOT_MONITOR_ID"),
+		startDate:               os.Getenv("UPTIMEROBOT_START_DATE"),
+		resourceUsageStart:      os.Getenv("RESOURCE_USAGE_START_DATE"),
+		kernelLogStart:          os.Getenv("KERNEL_LOG_START_DATE"),
+		nginxLogStart:           os.Getenv("NGINX_LOG_START_DATE"),
+		cloudflareAPI:           "https://api.cloudflare.com/client/v4/graphql",
+		httpRequestsStart:       os.Getenv("CLOUDFLARE_HTTP_REQUESTS_START_DATE"),
+		firewallEventsStart:     os.Getenv("CLOUDFLARE_FIREWALL_EVENTS_START_DATE"),
+		nginxLogs:               "/var/log/nginx",
+		journalctl:              "/usr/bin/journalctl",
+		timeout:                 9 * time.Minute,
+		manualTimeout:           15 * time.Minute,
+		dbTimeout:               10 * time.Second,
+		retry:                   time.Second,
+		requestTimeout:          30 * time.Second,
+		sendTimeout:             time.Minute,
+		killGrace:               3 * time.Second,
+		logTimeout:              2 * time.Minute,
+		manualLogTimeout:        3 * time.Minute,
+		cloudflareTimeout:       time.Minute,
+		manualCloudflareTimeout: 3 * time.Minute,
 		now: func(ctx context.Context, db *pgx.Conn) (time.Time, error) {
 			var now time.Time
 			err := db.QueryRow(ctx, "SELECT now()").Scan(&now)
@@ -98,7 +106,11 @@ func execute(ctx context.Context, c config, args []string, additional ...task) i
 		log.Print("使い方: portfolio-daily auto | YYYY-MM-DD")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	timeout := c.timeout
+	if !target.IsZero() {
+		timeout = c.manualTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := run(ctx, c, target, additional); err != nil {
 		log.Print(oneLine(err))
@@ -152,6 +164,14 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	if err != nil {
 		return err
 	}
+	requestsStart, err := startDate("CLOUDFLARE_HTTP_REQUESTS_START_DATE", c.httpRequestsStart)
+	if err != nil {
+		return err
+	}
+	eventsStart, err := startDate("CLOUDFLARE_FIREWALL_EVENTS_START_DATE", c.firewallEventsStart)
+	if err != nil {
+		return err
+	}
 	manual := !target.IsZero()
 
 	var tasks []task
@@ -168,16 +188,24 @@ func run(ctx context.Context, c config, target time.Time, additional []task) err
 	if !usageStart.IsZero() {
 		tasks = append(tasks, task{resourceUsageTask, usageStart, collectResourceUsage})
 	}
-	logTimeout := c.logTimeout
+	logTimeout, cloudflareTimeout := c.logTimeout, c.cloudflareTimeout
 	if manual {
-		logTimeout = c.manualLogTimeout
+		logTimeout, cloudflareTimeout = c.manualLogTimeout, c.manualCloudflareTimeout
 	}
 	if !kernelStart.IsZero() {
 		tasks = append(tasks, logTask(kernelTask, kernelStart, logTimeout, c.countKernel))
 	}
-	// 外部からのアクセスで大きくなる Nginx のログは最後に読む。
+	// 外部からのアクセスで大きくなる Nginx のログは、カーネルのログの後に読む。
 	if !nginxStart.IsZero() {
 		tasks = append(tasks, logTask(nginxTask, nginxStart, logTimeout, c.countNginx))
+	}
+	cf := &cloudflare{config: c, client: c.httpClient()}
+	if !requestsStart.IsZero() {
+		tasks = append(tasks, limitedTask(httpRequestsTask, requestsStart, cloudflareTimeout, cf.countStatuses))
+	}
+	// 攻撃で大きくなるファイアウォールのイベントは最後に取得する。
+	if !eventsStart.IsZero() {
+		tasks = append(tasks, limitedTask(firewallEventsTask, eventsStart, cloudflareTimeout, cf.countEvents))
 	}
 	tasks = append(tasks, additional...)
 	if err := b.connect(ctx); err != nil {

@@ -37,8 +37,13 @@ func logError(err error) error {
 	return &codedError{"log_error", err}
 }
 
-// logTask は、全対象日のログの読み取りを、合わせて limit 以内に制限する。
-func logTask(name string, first time.Time, limit time.Duration, count func(context.Context, time.Time) (logCounts, error)) task {
+// dayCounts は、1 日分の件数。
+type dayCounts interface {
+	save(context.Context, pgx.Tx, int64, time.Time) error
+}
+
+// limitedTask は、全対象日の読み取りや取得を、合わせて limit 以内に制限する。
+func limitedTask(name string, first time.Time, limit time.Duration, count func(context.Context, time.Time) (dayCounts, error)) task {
 	var deadline time.Time
 	return task{name, first, func(ctx context.Context, tx pgx.Tx, id int64, date time.Time) error {
 		if deadline.IsZero() {
@@ -49,19 +54,29 @@ func logTask(name string, first time.Time, limit time.Duration, count func(conte
 		defer cancel()
 		n, err := count(readCtx, date)
 		if err != nil {
-			return logError(err)
+			return err
+		}
+		return n.save(ctx, tx, id, date)
+	}}
+}
+
+func logTask(name string, first time.Time, limit time.Duration, count func(context.Context, time.Time) (logCounts, error)) task {
+	return limitedTask(name, first, limit, func(ctx context.Context, date time.Time) (dayCounts, error) {
+		n, err := count(ctx, date)
+		if err != nil {
+			return nil, logError(err)
 		}
 		if n.invalid > 0 {
 			log.Printf("%s %s: 形式に合わない行が %d 行あります", name, date.Format(time.DateOnly), n.invalid)
 		}
 		if n.invalid > maxInvalidLines {
-			return &codedError{"invalid_log", errors.New("形式に合わない行が上限を超えました")}
+			return nil, &codedError{"invalid_log", errors.New("形式に合わない行が上限を超えました")}
 		}
 		if !n.older {
-			return &codedError{"log_missing", errors.New("対象日より前の記録がログに残っていません")}
+			return nil, &codedError{"log_missing", errors.New("対象日より前の記録がログに残っていません")}
 		}
-		return n.save(ctx, tx, id, date)
-	}}
+		return n, nil
+	})
 }
 
 func (n logCounts) save(ctx context.Context, tx pgx.Tx, id int64, date time.Time) error {
