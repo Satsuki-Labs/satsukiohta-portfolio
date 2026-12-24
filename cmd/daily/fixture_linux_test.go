@@ -265,13 +265,13 @@ func (f *fixture) respond(path string, status int, body string) {
 
 type cloudflareQuery struct {
 	Query     string
-	Variables struct{ Z, A, B string }
+	Variables struct{ Z, A, B, C string }
 }
 
 func (q cloudflareQuery) zones() bool  { return !strings.Contains(q.Query, "$z") }
 func (q cloudflareQuery) events() bool { return strings.Contains(q.Query, "firewallEventsAdaptive") }
 
-// cloudflare は、custom が返す文字列を応答にする。空文字列なら、ゾーンの一覧には 1 件を返し、統計には、リクエストが 1 件で、内訳のない応答を返す。
+// cloudflare は、custom が返す文字列を応答にする。空文字列なら、ゾーンの一覧には 1 件を返し、統計には、最後の 1 時間のリクエストが 1 件で、内訳のない応答を返す。
 func (f *fixture) cloudflare(custom func(*http.Request, cloudflareQuery) string) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -297,14 +297,14 @@ func zonesJSON(zones ...string) string {
 	return `{"data":{"viewer":{"zones":[` + strings.Join(zones, ",") + `]}},"errors":null}`
 }
 
-// statsJSON は、requests が 0 なら、統計がない期間と同じ空の一覧にする。
-func statsJSON(requests int, rows ...string) string {
-	all := ""
-	if requests > 0 {
-		all = fmt.Sprintf(`{"count":%d}`, requests)
+// statsJSON の lastHour は、最後の 1 時間のリクエスト数。0 なら、統計がない期間と同じ空の一覧にする。
+func statsJSON(lastHour int, rows ...string) string {
+	last := ""
+	if lastHour > 0 {
+		last = fmt.Sprintf(`{"count":%d}`, lastHour)
 	}
 	list := strings.Join(rows, ",")
-	return zonesJSON(`{"all":[` + all + `],"statuses":[` + list + `],"events":[` + list + `]}`)
+	return zonesJSON(`{"lastHour":[` + last + `],"statuses":[` + list + `],"events":[` + list + `]}`)
 }
 
 func statusJSON(status, count int) string {

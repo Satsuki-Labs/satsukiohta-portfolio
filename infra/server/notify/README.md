@@ -89,7 +89,7 @@
    sudo ~/server/notify/put-credential.sh hc-ping-cert-check
    ```
 
-   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。`hc-ping-deploy` は[デプロイジョブの準備](../deploy/README.md#準備)、`hc-ping-metrics` は[使用率の取得の準備](../metrics/README.md#準備)、`hc-ping-daily` と `uptimerobot-api-key` は[日次ジョブの準備](../daily/README.md#準備)、`hc-ping-backup` と `backup-write-url` は [DB のバックアップの適用](../backup/README.md#適用)で登録するため、この時点では「なし」で構いません。
+   - 4 つすべて `root:root` / `0600` で配置されていることを確認します。`hc-ping-deploy` は[デプロイジョブの準備](../deploy/README.md#準備)、`hc-ping-metrics` は[使用率の取得の準備](../metrics/README.md#準備)、`hc-ping-daily`、`uptimerobot-api-key`、`cloudflare-api-token` は[日次ジョブの準備](../daily/README.md#準備)、`hc-ping-backup` と `backup-write-url` は [DB のバックアップの適用](../backup/README.md#適用)で登録するため、この時点では「なし」で構いません。
 
    ```bash
    sudo ~/server/notify/put-credential.sh --list

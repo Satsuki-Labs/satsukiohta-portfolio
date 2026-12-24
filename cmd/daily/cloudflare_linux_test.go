@@ -13,7 +13,7 @@ import (
 )
 
 func TestDailyCloudflare(t *testing.T) {
-	const from, to = "2001-01-18T15:00:00Z", "2001-01-19T15:00:00Z"
+	const from, to, last = "2001-01-18T15:00:00Z", "2001-01-19T15:00:00Z", "2001-01-19T14:00:00Z"
 	start := func(t *testing.T) *fixture {
 		f := setup(t)
 		f.monitorID = "none"
@@ -26,7 +26,7 @@ func TestDailyCloudflare(t *testing.T) {
 			if q.zones() {
 				return ""
 			}
-			if q.events() || q.Variables.A != from || q.Variables.B != to {
+			if q.events() || q.Variables.A != from || q.Variables.B != to || q.Variables.C != last {
 				t.Errorf("クエリが不正です: %+v", q)
 			}
 			return statsJSON(141, statusJSON(200, 27), statusJSON(403, 32), statusJSON(522, 30))
@@ -45,7 +45,7 @@ func TestDailyCloudflare(t *testing.T) {
 			if q.zones() {
 				return ""
 			}
-			if !q.events() || q.Variables.A != from || q.Variables.B != to {
+			if !q.events() || q.Variables.A != from || q.Variables.B != to || q.Variables.C != last {
 				t.Errorf("クエリが不正です: %+v", q)
 			}
 			return statsJSON(821,
@@ -99,12 +99,12 @@ func TestDailyCloudflare(t *testing.T) {
 					rows = append(rows, eventJSON("block", "firewallcustom", "US", 1))
 				}
 			}
-			// 期間の一部だけにリクエストがなくても、not_measured にしない。
-			requests := 0
+			// 分けた期間の最後の 1 時間にリクエストがなくても、not_measured にしない。
+			lastHour := 0
 			if b.Sub(a) == day {
-				requests = 1
+				lastHour = 1
 			}
-			return statsJSON(requests, rows...)
+			return statsJSON(lastHour, rows...)
 		})
 		f.run("auto", 0)
 		f.check("SELECT count(*)=1 AND min(event_count)=15000 FROM cloudflare_block_counts")
@@ -117,19 +117,23 @@ func TestDailyCloudflare(t *testing.T) {
 		f.check("SELECT count(*)=1 FROM daily_job_runs WHERE event='succeeded' AND target_date='2001-01-19'")
 		f.check("SELECT NOT EXISTS(SELECT FROM cloudflare_block_counts)")
 	})
-	t.Run("統計がない日は、not_measured で失敗する", func(t *testing.T) {
+	t.Run("対象日の最後の 1 時間の統計がなければ、その前の統計があっても、何も保存せずに not_measured で失敗する", func(t *testing.T) {
 		f := start(t)
 		f.httpRequestsStart, f.firewallEventsStart = "2001-01-19", "2001-01-19"
 		f.cloudflare(func(_ *http.Request, q cloudflareQuery) string {
 			if q.zones() {
 				return ""
 			}
-			return statsJSON(0)
+			if q.events() {
+				return statsJSON(0, eventJSON("block", "firewallcustom", "US", 1))
+			}
+			return statsJSON(0, statusJSON(200, 1))
 		})
 		f.run("auto", 0)
 		f.check(`SELECT array_agg(task ORDER BY task)=ARRAY['cloudflare_firewall_events','cloudflare_http_requests']
  FROM daily_job_runs WHERE failure_reason='not_measured' AND target_date='2001-01-19'`)
 		f.check("SELECT NOT EXISTS(SELECT FROM daily_job_runs WHERE event='succeeded')")
+		f.check("SELECT NOT EXISTS(SELECT FROM cloudflare_status_counts) AND NOT EXISTS(SELECT FROM cloudflare_block_counts)")
 	})
 	t.Run("参照テーブルにない値が来た日は、何も保存せずに unknown_value で失敗し、その値を journal に残す。ほかの日の取り込みは続ける", func(t *testing.T) {
 		long := strings.Repeat("x", 65)
