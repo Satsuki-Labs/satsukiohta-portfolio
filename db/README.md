@@ -25,11 +25,13 @@
 - `migrations/0017_add_cloudflare_tasks.sql`：日次ジョブの履歴に処理名 `cloudflare_http_requests`・`cloudflare_firewall_events` を追加
 - `migrations/0018_create_cloudflare_block_counts.sql`：Cloudflare でのブロック数を保存する `cloudflare_block_counts` と、参照テーブルの `countries`・`cloudflare_actions`・`cloudflare_sources` の作成、初期値の追加、権限の付与
 - `migrations/0019_create_cloudflare_status_counts.sql`：Cloudflare のステータスコード別の件数を保存する `cloudflare_status_counts` の作成と権限の付与
+- `migrations/0020_create_defense_layer_availability.sql`：防御レイヤーごとに、ブロック数を取得できるかどうかを開始日とともに保存する `defense_layer_availability` の作成、初期値の追加、権限の付与
 - `tests/test-deploys.sh`：`deploys` の制約と権限（16 項目）を 1 トランザクション内で検証し `ROLLBACK` するテストスクリプト（本番では実行しない）
 - `tests/test-visitors-usage.sh`：使用率と訪問者数の制約と権限を検証するテスト（15 項目、本番では実行しない）
 - `tests/test-daily-job.sh`：日次ジョブの履歴と日次の集計のテーブルの制約と権限を検証するテスト（18 項目、本番では実行しない）
 - `tests/test-availability.sh`：死活監視の 3 テーブルの制約と権限を検証するテスト（12 項目、本番では実行しない）
 - `tests/test-cloudflare.sh`：Cloudflare の統計のテーブルの制約と権限を検証するテスト（6 項目、本番では実行しない）
+- `tests/test-defense-availability.sh`：防御レイヤーの取得可否期間のテーブルの制約と権限を検証するテスト（3 項目、本番では実行しない）
 
 ## ロール
 
@@ -37,7 +39,7 @@
 |---|---|
 | `portfolio_owner` | DB とテーブルの所有者（ログイン不可） |
 | `portfolio_deploy` | デプロイ履歴の参照・追加とマイグレーションの適用履歴の参照 |
-| `portfolio_api` | デプロイ履歴・使用率・日次ジョブの履歴・日次の集計・ダウンと復旧・死活監視の確定値・Cloudflare の統計・参照テーブルの参照と、訪問者数の参照・追加 |
+| `portfolio_api` | デプロイ履歴・使用率・日次ジョブの履歴・日次の集計・ダウンと復旧・死活監視の確定値・Cloudflare の統計・防御レイヤーの取得可否期間・参照テーブルの参照と、訪問者数の参照・追加 |
 | `portfolio_metrics` | 使用率とロードアベレージの追加。計測時刻は DB が設定 |
 | `portfolio_daily` | 日次集計のための使用率の参照と保存期間を過ぎた行の削除、応答時間の参照・追加・削除、日次ジョブの履歴・ダウンと復旧・使用率と死活監視の確定値の参照・追加、処理時間ごとのリクエスト数、本番のサーバーと Cloudflare でのブロック数、Cloudflare のステータスコード別の件数の追加 |
 | `portfolio_health` | root で動く日次ヘルスチェックからの訪問者数の参照 |
@@ -116,6 +118,7 @@ sudo bash ~/db/tests/test-visitors-usage.sh
 sudo bash ~/db/tests/test-daily-job.sh
 sudo bash ~/db/tests/test-availability.sh
 sudo bash ~/db/tests/test-cloudflare.sh
+sudo bash ~/db/tests/test-defense-availability.sh
 ```
 
-すべての項目が `[OK]` で、順に `OK: 16 / NG: 0`、`OK: 15 / NG: 0`、`OK: 18 / NG: 0`、`OK: 12 / NG: 0`、`OK: 6 / NG: 0` となることを確認します。
+すべての項目が `[OK]` で、順に `OK: 16 / NG: 0`、`OK: 15 / NG: 0`、`OK: 18 / NG: 0`、`OK: 12 / NG: 0`、`OK: 6 / NG: 0`、`OK: 3 / NG: 0` となることを確認します。

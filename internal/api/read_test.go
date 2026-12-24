@@ -45,7 +45,13 @@ func setupRead(t *testing.T) *readFixture {
 		AND NOT EXISTS(SELECT FROM daily_job_runs)
 		AND NOT EXISTS(SELECT FROM daily_availability)
 		AND NOT EXISTS(SELECT FROM outage_events)
-		AND NOT EXISTS(SELECT FROM deploys)`).Scan(&empty)
+		AND NOT EXISTS(SELECT FROM deploys)
+		AND NOT EXISTS(SELECT FROM visitor_counts WHERE target_date < '2026-12-24')
+		AND NOT EXISTS(SELECT FROM nginx_request_duration_counts)
+		AND NOT EXISTS(SELECT FROM server_block_counts)
+		AND NOT EXISTS(SELECT FROM cloudflare_status_counts)
+		AND NOT EXISTS(SELECT FROM cloudflare_block_counts)
+		AND NOT EXISTS(SELECT FROM defense_layer_availability WHERE effective_date < '2026-12-24')`).Scan(&empty)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +65,13 @@ func setupRead(t *testing.T) *readFixture {
 			DELETE FROM resource_usage_samples WHERE sampled_at BETWEEN '2001-01-13 00:00+09' AND '2001-01-21 00:00+09';
 			DELETE FROM daily_resource_usage WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
 			DELETE FROM daily_availability WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM visitor_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM nginx_request_duration_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM server_block_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM cloudflare_status_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM cloudflare_block_counts WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM defense_layer_availability WHERE effective_date BETWEEN '2000-12-01' AND '2001-01-19';
+			DELETE FROM destination_port_groups WHERE destination_port_group = 'test';
 			DELETE FROM outage_events WHERE occurred_at BETWEEN '2001-01-01 00:00+09' AND '2001-01-20 00:00+09';
 			DELETE FROM daily_job_runs WHERE target_date BETWEEN '2000-12-01' AND '2001-01-19';
 			DELETE FROM deploys WHERE occurred_at BETWEEN '2001-01-19 00:00+09' AND '2001-01-20 00:00+09'`)
@@ -107,12 +120,12 @@ func getJSON(t *testing.T, h http.Handler, path string, code int) object {
 	t.Helper()
 	cache := "no-store"
 	if code == 200 {
-		cache = "public, max-age=0, s-maxage=60"
+		cache = "public, max-age=0, s-maxage=3600"
 		switch path {
+		case "/api/status", "/api/metrics/1d", "/api/metrics/7d":
+			cache = "public, max-age=0, s-maxage=60"
 		case "/api/deploys":
 			cache = "public, max-age=0, s-maxage=300"
-		case "/api/metrics/30d", "/api/metrics/1y":
-			cache = "public, max-age=0, s-maxage=3600"
 		}
 	}
 	w := request(h, http.MethodGet, path)
@@ -153,8 +166,14 @@ func TestRead(t *testing.T) {
 		for _, period := range []string{"2d", "1m", "365d"} {
 			checkJSON(t, getJSON(t, h, "/api/metrics/"+period, 404), object{"status": "not_found"})
 		}
+		for _, path := range []string{"/api/visitors/", "/api/requests/", "/api/defense/"} {
+			for _, period := range []string{"1d", "2d", "1m", "365d"} {
+				checkJSON(t, getJSON(t, h, path+period, 404), object{"status": "not_found"})
+			}
+		}
 	})
-	paths := []string{"/api/status", "/api/metrics/1d", "/api/deploys"}
+	paths := []string{"/api/status", "/api/metrics/1d", "/api/deploys",
+		"/api/slo", "/api/incidents", "/api/visitors/7d", "/api/requests/7d", "/api/defense/7d"}
 	t.Run("時刻は日本時間で返す", func(t *testing.T) {
 		f := setupRead(t)
 		for _, path := range paths {
@@ -163,7 +182,8 @@ func TestRead(t *testing.T) {
 	})
 	t.Run("成功の応答は、決めた時間だけ Cloudflare にキャッシュさせ、ブラウザには毎回確かめさせる", func(t *testing.T) {
 		f := setupRead(t)
-		for _, path := range append(paths, "/api/metrics/7d", "/api/metrics/30d", "/api/metrics/1y") {
+		for _, path := range append(paths, "/api/metrics/7d", "/api/metrics/30d", "/api/metrics/1y",
+			"/api/visitors/30d", "/api/visitors/1y", "/api/requests/30d", "/api/requests/1y", "/api/defense/30d", "/api/defense/1y") {
 			t.Run(path, func(t *testing.T) {
 				getJSON(t, f.handler, path, 200)
 			})

@@ -18,6 +18,7 @@ type API struct {
 	logger *slog.Logger
 	visits VisitRecorder
 	now    func() time.Time
+	launch time.Time
 	reads  chan struct{}
 }
 
@@ -31,6 +32,7 @@ func New(db *sql.DB, logger *slog.Logger, visits VisitRecorder) *API {
 		logger: logger,
 		visits: visits,
 		now:    time.Now,
+		launch: launchDate,
 		reads:  make(chan struct{}, maxReads),
 	}
 }
@@ -43,6 +45,11 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/status", a.handleStatus)
 	mux.HandleFunc("GET /api/metrics/{range}", a.handleMetrics)
 	mux.HandleFunc("GET /api/deploys", a.handleDeploys)
+	mux.HandleFunc("GET /api/slo", a.handleSLO)
+	mux.HandleFunc("GET /api/incidents", a.handleIncidents)
+	mux.HandleFunc("GET /api/visitors/{range}", a.handleVisitors)
+	mux.HandleFunc("GET /api/requests/{range}", a.handleRequests)
+	mux.HandleFunc("GET /api/defense/{range}", a.handleDefense)
 
 	return a.recoverPanic(noStoreByDefault(mux))
 }
