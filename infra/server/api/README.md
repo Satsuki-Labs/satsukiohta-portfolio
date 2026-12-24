@@ -140,14 +140,14 @@ API のソースコードはリポジトリの `cmd/api/`、`internal/api/`、`i
 
 - `days` の各要素は、セッション数 `session_count`、ログインに成功したセッション数 `login_succeeded_session_count`、ログインの失敗回数 `login_failure_count`、送信元数 `source_count`、分類ルールのバージョン `ruleset_version` です。
 - `hours` は日本時間の 0〜23 時（`hour`）の `session_count` です。24 個を時刻の順に返し、セッションがない時間帯は 0 です。
-- `countries`（`country`）、`network_types`（`network_type`）、`bot_families`（`bot_family`）、`ssh_clients`（`ssh_client`）、`attack_types`（`attack_type`）は、括弧の中の値ごとの `session_count` で、`display_name` が付きます。1 つのセッションが複数の攻撃の種類に当てはまるため、`attack_types` の合計はセッション数と一致しません。
+- `countries`（`country`）、`network_types`（`network_type`）、`bot_families`（`bot_family`）、`ssh_clients`（`ssh_client`）、`attack_types`（`attack_type`）は、括弧の中の値ごとの `session_count` で、`display_name` が付きます。国とネットワークの種類は [DB-IP Lite](https://db-ip.com) で判定しています。1 つのセッションが複数の攻撃の種類に当てはまることがあるため、`attack_types` の合計はセッション数より多くなることがあります。
 - `attack_type_counts` は、当てはまった攻撃の種類の数 `attack_type_count` ごとの `session_count` で、種類の数の昇順です。
 - `attack_type_pairs` は、同じセッションに当てはまった 2 つの攻撃の種類の組（`attack_type_a`、`display_name_a`、`attack_type_b`、`display_name_b`）ごとの `session_count` です。
 - `commands` は、コマンド（`command_name`、`display_name`）ごとの実行回数 `command_count` です。
 - `sources` は、送信元が来た日数の範囲（`days_seen_range`、`days_seen_display_name`）と、その日のセッション数の範囲（`session_count_range`、`session_count_display_name`）の組み合わせごとの送信元数 `source_day_count` で、範囲の値の昇順です。日ごとの送信元数を足した延べ数で、同じ送信元が 3 日来れば 3 と数えます。
 - `ruleset_versions` は、期間の中の日に使った分類ルールのバージョン（`ruleset_version`、変更日 `changed_date`、変更した分類 `changed_categories`、変更内容 `description`）で、バージョンの昇順です。
 
-順番を書いていない一覧は件数の多い順です。`hours` のほかは 0 件のものを返しません。`display_as` の扱いは `/api/defense` と同じで、集約して同じ種類どうしになった `attack_type_pairs` の組は返しません。
+順番を書いていない一覧は件数の多い順です。期間の合計の一覧は、`hours` を除いて 0 件のものを返しません。`display_as` の扱いは `/api/defense` と同じで、集約して同じ種類どうしになった `attack_type_pairs` の組は返しません。
 
 ### DB への負荷の上限
 
