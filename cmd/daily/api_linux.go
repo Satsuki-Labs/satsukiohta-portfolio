@@ -30,10 +30,29 @@ type uptimeRobot struct {
 }
 
 func newUptimeRobot(c config, id uint64, start time.Time) *uptimeRobot {
-	return &uptimeRobot{config: c, id: id, start: start, client: &http.Client{
+	return &uptimeRobot{config: c, id: id, start: start, client: c.httpClient()}
+}
+
+func (c config) httpClient() *http.Client {
+	return &http.Client{
 		Timeout:       c.requestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}
+}
+
+func (c config) credential(name string) (string, error) {
+	if c.credentials == "" {
+		return "", &codedError{"credential_error", errors.New("CREDENTIALS_DIRECTORY が未設定です")}
+	}
+	data, err := os.ReadFile(filepath.Join(c.credentials, name))
+	if err != nil {
+		return "", &codedError{"credential_error", err}
+	}
+	key := strings.TrimSpace(string(data))
+	if key == "" || strings.ContainsAny(key, "\r\n") {
+		return "", &codedError{"credential_error", errors.New("API キーが不正です")}
+	}
+	return key, nil
 }
 
 func invalid(detail string) error { return &codedError{"invalid_response", errors.New(detail)} }
@@ -56,8 +75,13 @@ func (u *uptimeRobot) get(ctx context.Context, path string, params url.Values, r
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+u.key)
-	resp, err := u.client.Do(req)
+	return fetchJSON(u.client, req, u.key, path, result)
+}
+
+// fetchJSON は、応答の JSON を result に読み込む。name は、エラーに書く接続先の名前。
+func fetchJSON(client *http.Client, req *http.Request, key, name string, result any) error {
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := client.Do(req)
 	if err != nil {
 		return networkError(err)
 	}
@@ -70,7 +94,7 @@ func (u *uptimeRobot) get(ctx context.Context, path string, params url.Values, r
 		case 429:
 			code = "rate_limited"
 		}
-		return &codedError{code, fmt.Errorf("%s: HTTP %d", path, resp.StatusCode)}
+		return &codedError{code, fmt.Errorf("%s: HTTP %d", name, resp.StatusCode)}
 	}
 	const limit = 4 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -82,22 +106,15 @@ func (u *uptimeRobot) get(ctx context.Context, path string, params url.Values, r
 	}
 	// 応答の本文や不正なフィールドの値はログに出さない。
 	if err := json.Unmarshal(body, result); err != nil {
-		return invalid(path + ": JSON の形式が不正です")
+		return invalid(name + ": JSON の形式が不正です")
 	}
 	return nil
 }
 
 func (u *uptimeRobot) checkMonitor(ctx context.Context) error {
-	if u.credentials == "" {
-		return &codedError{"credential_error", errors.New("CREDENTIALS_DIRECTORY が未設定です")}
-	}
-	data, err := os.ReadFile(filepath.Join(u.credentials, "uptimerobot-api-key"))
-	if err != nil {
-		return &codedError{"credential_error", err}
-	}
-	u.key = strings.TrimSpace(string(data))
-	if u.key == "" || strings.ContainsAny(u.key, "\r\n") {
-		return &codedError{"credential_error", errors.New("API キーが不正です")}
+	var err error
+	if u.key, err = u.credential("uptimerobot-api-key"); err != nil {
+		return err
 	}
 	var mon struct {
 		URL string `json:"url"`

@@ -25,7 +25,8 @@ DAILY_USER="portfolio_daily"
 SERVICE="portfolio-daily@auto.service"
 TEMPLATE="portfolio-daily@.service"
 ENV_FILE="/etc/portfolio/daily.env"
-SETTINGS=(UPTIMEROBOT_MONITOR_ID RESOURCE_USAGE_START_DATE KERNEL_LOG_START_DATE NGINX_LOG_START_DATE)
+SETTINGS=(UPTIMEROBOT_MONITOR_ID RESOURCE_USAGE_START_DATE KERNEL_LOG_START_DATE NGINX_LOG_START_DATE
+  CLOUDFLARE_HTTP_REQUESTS_START_DATE CLOUDFLARE_FIREWALL_EVENTS_START_DATE)
 TIMER="portfolio-daily.timer"
 UNIT_DIR="/etc/systemd/system"
 
@@ -145,7 +146,7 @@ for dir in /var/log/nginx /var/log/journal; do
     exit 1
   fi
 done
-for name in slack-relay-url slack-relay-key hc-ping-daily uptimerobot-api-key; do
+for name in slack-relay-url slack-relay-key hc-ping-daily uptimerobot-api-key cloudflare-api-token; do
   if [[ ! -f "/etc/credstore/${name}" || -L "/etc/credstore/${name}" ]]; then
     echo "[NG] /etc/credstore/${name} が通常ファイルとして存在しません。" >&2
     exit 1
@@ -154,9 +155,10 @@ done
 applied="$(query "SELECT count(*) FROM schema_migrations WHERE (migration_number, file_name) IN (
   (12, '0012_add_uptimerobot_task.sql'), (13, '0013_create_outage_events.sql'),
   (14, '0014_create_response_time_samples.sql'), (15, '0015_create_daily_availability.sql'),
-  (16, '0016_add_response_time_samples_sampled_at_check.sql'))")"
-if [[ "${applied}" != "5" ]]; then
-  echo "[NG] マイグレーション 0012〜0016 を確認できません。" >&2
+  (16, '0016_add_response_time_samples_sampled_at_check.sql'), (17, '0017_add_cloudflare_tasks.sql'),
+  (18, '0018_create_cloudflare_block_counts.sql'), (19, '0019_create_cloudflare_status_counts.sql'))")"
+if [[ "${applied}" != "8" ]]; then
+  echo "[NG] マイグレーション 0012〜0019 を確認できません。" >&2
   exit 1
 fi
 echo "[OK] 配置元と VM の前提を確認しました。"
@@ -193,6 +195,8 @@ for name in "${SETTINGS[@]}"; do
     RESOURCE_USAGE_START_DATE) label="使用率の集計" ;;
     KERNEL_LOG_START_DATE) label="iptables のログの取り込み" ;;
     NGINX_LOG_START_DATE) label="Nginx のログの取り込み" ;;
+    CLOUDFLARE_HTTP_REQUESTS_START_DATE) label="Cloudflare のステータスコード別の件数の取り込み" ;;
+    CLOUDFLARE_FIREWALL_EVENTS_START_DATE) label="Cloudflare のブロック数の取り込み" ;;
   esac
   if [[ "$(setting "${name}")" == "none" ]]; then
     echo "[OK] ${label}は無効です。"
