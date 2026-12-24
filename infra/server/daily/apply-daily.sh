@@ -153,9 +153,10 @@ for name in slack-relay-url slack-relay-key hc-ping-daily uptimerobot-api-key; d
 done
 applied="$(query "SELECT count(*) FROM schema_migrations WHERE (migration_number, file_name) IN (
   (12, '0012_add_uptimerobot_task.sql'), (13, '0013_create_outage_events.sql'),
-  (14, '0014_create_response_time_samples.sql'), (15, '0015_create_daily_availability.sql'))")"
-if [[ "${applied}" != "4" ]]; then
-  echo "[NG] マイグレーション 0012〜0015 を確認できません。" >&2
+  (14, '0014_create_response_time_samples.sql'), (15, '0015_create_daily_availability.sql'),
+  (16, '0016_add_response_time_samples_sampled_at_check.sql'))")"
+if [[ "${applied}" != "5" ]]; then
+  echo "[NG] マイグレーション 0012〜0016 を確認できません。" >&2
   exit 1
 fi
 echo "[OK] 配置元と VM の前提を確認しました。"
