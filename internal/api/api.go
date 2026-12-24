@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"time"
 )
 
 // API はポートフォリオサイトの HTTP API を構成する。
@@ -12,6 +13,8 @@ type API struct {
 	db     *sql.DB
 	logger *slog.Logger
 	visits VisitRecorder
+	now    func() time.Time
+	reads  chan struct{}
 }
 
 // New は API インスタンスを生成する。
@@ -23,6 +26,8 @@ func New(db *sql.DB, logger *slog.Logger, visits VisitRecorder) *API {
 		db:     db,
 		logger: logger,
 		visits: visits,
+		now:    time.Now,
+		reads:  make(chan struct{}, 3),
 	}
 }
 
@@ -31,6 +36,9 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", a.handleHealth)
 	mux.HandleFunc("POST /api/visit", a.handleVisit)
+	mux.HandleFunc("GET /api/status", a.handleStatus)
+	mux.HandleFunc("GET /api/metrics/{range}", a.handleMetrics)
+	mux.HandleFunc("GET /api/deploys", a.handleDeploys)
 
 	return a.recoverPanic(noStoreByDefault(mux))
 }

@@ -77,9 +77,23 @@ jobs:
 
       - name: Run API integration tests
         run: |
+          # テストデータの追加と削除に使う管理用の接続は、このステップの間だけ許可する。
+          conf=/etc/postgresql/16/main
+          restore_peer() {
+            sudo sed -i '/^portfolio portfolio_api postgres$/d; /^portfolio postgres postgres$/d' "$conf/pg_ident.conf"
+            sudo sed -i '/^local portfolio postgres peer map=portfolio$/d' "$conf/pg_hba.conf"
+            sudo systemctl reload postgresql@16-main.service
+          }
+          trap restore_peer EXIT
+          printf '%s\n' 'portfolio portfolio_api postgres' 'portfolio postgres postgres' | sudo tee -a "$conf/pg_ident.conf" >/dev/null
+          sudo sed -i '1i local portfolio postgres peer map=portfolio' "$conf/pg_hba.conf"
+          sudo systemctl reload postgresql@16-main.service
           go test -c -o /tmp/api.test ./internal/api/
           cd /tmp
-          sudo -u portfolio_api env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/api.test -test.v
+          sudo -u portfolio_api env \
+            PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' \
+            PORTFOLIO_TEST_ADMIN_DSN='host=/var/run/postgresql dbname=portfolio user=postgres' \
+            /tmp/api.test -test.v
 
       - name: Run visits integration tests
         run: |
