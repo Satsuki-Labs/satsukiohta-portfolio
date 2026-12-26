@@ -838,6 +838,7 @@ class HoneypotTest(unittest.TestCase):
         states = (
             {},
             {"pendingCut": old},
+            {"pendingCut": old, "unsentCut": old},
             {"unsentCut": old, "countFrom": utc(NOW - timedelta(minutes=30))},
         )
         # Cloud Storage のライブラリが再試行すると、反映された書き込みが世代の衝突になる。
