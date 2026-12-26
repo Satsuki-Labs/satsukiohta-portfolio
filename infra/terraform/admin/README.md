@@ -1,19 +1,21 @@
 # 管理用環境（admin）の Terraform 手順
 
-Google Cloud の管理用プロジェクトに、予算と 2 つの Cloud Run functions（第2世代）を構築します。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
+Google Cloud の管理用プロジェクトに、予算と 3 つの Cloud Run functions（第2世代）を構築します（`ops_watch` が既定の `"off"` のときは 2 つ）。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
 
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 - `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
+- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし、直らないときだけ Slack に通知します（24 時間に 1 回まで）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセットせずテスト通知とテスト Issue）、`on`（自動リセットも行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
 
-請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL などの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
+請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
 
 ## 前提
 
 - state を置く Cloudflare R2 のバケット `tfstate` が、Terraform の外で作成済みであること。
 - 管理用プロジェクトが作成済みで、対象の請求先アカウントにリンク済みであること。
 - 手元で `gcloud auth application-default login` を済ませていること（サービスアカウントの鍵ファイルは使わない）。
-- 2 つの関数で共用する Slack Webhook URL と、関数ごとに別の Healthchecks.io の Ping URL を用意していること。`egress-guard` のチェックは Period 5 分、Grace 30 分にします。
+- 各関数で共用する Slack Webhook URL と、関数ごとに別の Healthchecks.io の Ping URL を用意していること。`egress-guard` と `ops-watch` のチェックはどちらも Period 5 分、Grace 30 分にします。
+- `ops-watch` を使う場合、監視用リポジトリの Issues の読み書き権限のみを持つ GitHub の fine-grained personal access token（期限 366 日）を用意していること。
 
 ## 必要なもの
 
@@ -109,6 +111,103 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
   if ($LASTEXITCODE -ne 0) { throw "egress-notify.json を配置できません" }
 }
 ```
+
+## `ops-watch` をデプロイする手順
+
+`ops-watch` は既定で `ops_watch = "off"`（リソースを作らない）になっています。有効にするときは次の順番で進めます。
+
+1. `infra/terraform/admin/` にまだ適用していない変更があるか事前に確認します（未適用の変更がある場合は、次の `apply` で一緒に反映されます）。
+2. Healthchecks.io にチェック `ops-watch`（Period 5 分、Grace 30 分）、GitHub に fine-grained personal access token（対象は監視用リポジトリのみ、権限は Issues の読み書きのみ、期限 366 日）、Slack の Webhook URL を用意します。
+3. `terraform.tfvars` に `ops_watch = "simulate"` を足し、`terraform plan` で意図しない変更がないこと（`billing-guard` や既存の `egress-guard` に不要な差分がないこと）を確認してから `terraform apply` を実行します。
+4. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、設定用バケットに `ops-notify.json` を配置します。同じコマンドの中で、状態用バケットに `ops-state.json` がなければ `{}` を置きます。値は履歴やローカルファイルに残しません。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "設定用バケット名を取得できません" }
+  $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "状態用バケット名を取得できません" }
+  $config = @{}
+  foreach ($key in "slack_webhook_url", "healthcheck_url") {
+    $value = Read-Host "ops-watch の $key" -AsSecureString
+    $config[$key] = [Net.NetworkCredential]::new("", $value).Password.Trim()
+    if ($config[$key] -notmatch '^https://[^/]+/') { throw "$key が不正です" }
+  }
+  $token = Read-Host "ops-watch の github_token" -AsSecureString
+  $config["github_token"] = [Net.NetworkCredential]::new("", $token).Password.Trim()
+  if ([string]::IsNullOrWhiteSpace($config["github_token"])) { throw "github_token が空です" }
+  $config | ConvertTo-Json -Compress | gcloud storage cp - "gs://$configBucket/ops-notify.json"
+  if ($LASTEXITCODE -ne 0) { throw "ops-notify.json を配置できません" }
+
+  $stateFile = "gs://$stateBucket/ops-state.json"
+  # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
+  $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
+  if ($LASTEXITCODE -eq 0) {
+    "ops-state.json は既に存在するため変更しません"
+  } elseif ($lsOutput -match "matched no objects") {
+    "{}" | gcloud storage cp - $stateFile
+    if ($LASTEXITCODE -ne 0) { throw "ops-state.json を初期化できません" }
+    "ops-state.json を {} で作成しました"
+  } else {
+    throw "ops-state.json の存在確認に失敗しました: $lsOutput"
+  }
+}
+```
+
+5. 関数のログと Healthchecks.io で、サイトの確認が成功してハートビートが届いていることを確認します。あわせて状態用バケットのファイル名一覧に `egress-state.json` と `month-state.json` があることを確認します。
+6. `terraform.tfvars` の `ops_site_url` を存在しないパスに変えて `plan` / `apply` し、10〜15 分後にテスト通知とテスト Issue が届くことを確認します。確認したら `ops_site_url` を元に戻して `plan` / `apply` します。
+7. 手順 6 で作られた Issue の内容と関数のログで、監査ログ、計測値、`egress-guard` と `billing-guard` の状態を読めていることを確認します。読めていなければ `on` にしません。
+8. `terraform.tfvars` を `ops_watch = "on"` にして `plan` / `apply` します。
+
+- **費用**：Cloud Scheduler のジョブが 1 つ増えます。請求先アカウント全体でジョブが 3 つを超えている場合、超過分 1 つにつき月 $0.10（約 ¥16）かかります。
+- **戻し方**：`ops_watch = "off"` にして `plan` / `apply` します。急ぐときは、下の「本番の VM で作業する前と後」の手順で Cloud Scheduler のジョブ `ops-watch` を一時停止します。
+
+## 本番の VM で作業する前と後（ops-watch の一時停止と再開）
+
+本番のサイトを 5 分以上止める作業の前に、`ops-watch` の定期実行を一時停止します。再開を忘れるとサイトの停止に気づけず自動復旧も働かないため、作業が終わったら必ず再開し、`state` が `ENABLED` になったことを確認してください（一時停止が 30 分を超えると Healthchecks.io から通知が届きます）。
+
+1. 作業前に、管理用プロジェクト ID を入力してジョブを一時停止します。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $adminProjectId = (Read-Host "管理用の Google Cloud プロジェクト ID").Trim()
+  if ([string]::IsNullOrWhiteSpace($adminProjectId)) { throw "管理用のプロジェクト ID を入力してください" }
+  gcloud scheduler jobs pause ops-watch --location=us-west1 --project=$adminProjectId
+  if ($LASTEXITCODE -ne 0) { throw "ops-watch の一時停止に失敗しました" }
+  gcloud scheduler jobs describe ops-watch --location=us-west1 --project=$adminProjectId --format="value(state)"
+}
+```
+
+2. 作業が終わったら、サイトが HTTP 200 を返すことを確認してからジョブを再開し、`state` が `ENABLED` であることを確認します。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $adminProjectId = (Read-Host "管理用の Google Cloud プロジェクト ID").Trim()
+  if ([string]::IsNullOrWhiteSpace($adminProjectId)) { throw "管理用のプロジェクト ID を入力してください" }
+  $siteUrl = (Read-Host "ヘルスチェック URL（既定は https://check.satsukiohta.dev/api/health）").Trim()
+  if ([string]::IsNullOrWhiteSpace($siteUrl)) { $siteUrl = "https://check.satsukiohta.dev/api/health" }
+  if ($siteUrl -notmatch '^https://[^/]+/') { throw "ヘルスチェック URL が不正です" }
+  $resp = Invoke-WebRequest -Uri $siteUrl -MaximumRedirection 0 -TimeoutSec 15 -UseBasicParsing
+  if ($resp.StatusCode -ne 200) { throw "ヘルスチェックが HTTP 200 ではありません: $($resp.StatusCode)" }
+  "ヘルスチェック確認: HTTP $($resp.StatusCode)"
+  gcloud scheduler jobs resume ops-watch --location=us-west1 --project=$adminProjectId
+  if ($LASTEXITCODE -ne 0) { throw "ops-watch の再開に失敗しました" }
+  $state = (gcloud scheduler jobs describe ops-watch --location=us-west1 --project=$adminProjectId --format="value(state)" | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $state -ne "ENABLED") { throw "ops-watch が ENABLED になっていません: $state" }
+  "ops-watch の状態: $state"
+}
+```
+
+## `ops-watch` の GitHub トークンを更新する手順
+
+有効期限が切れる前（期限まで 7 日を切ると Slack に通知が届きます）に、次の順番で更新します。期限が切れたトークンは元に戻せないため、新しく作り直してください。
+
+1. GitHub で新しい fine-grained personal access token を作成します（対象は監視用リポジトリのみ、権限は Issues の読み書きのみ、期限 366 日）。
+2. 上の「`ops-watch` をデプロイする手順」の手順 4 の PowerShell コマンドを再実行し、`ops-notify.json` の `github_token` を新しいトークンで置き換えます（既存の `ops-state.json` は変更されません）。
+3. 関数は設定ファイルをメモリに 1 時間キャッシュするため、**置き換えてから 1 時間以上たってから**、古いトークンを GitHub で削除します。
 
 ## 新しく構築するときの動作確認
 
