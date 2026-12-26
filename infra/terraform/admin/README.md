@@ -3,7 +3,7 @@
 Google Cloud の管理用プロジェクトに、予算と 2 つの Cloud Run functions（第2世代）を構築します。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
 
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
-- `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB を超えると VM だけを停止します。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後は前回の停止より後の送信だけを数えます。
+- `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL などの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
 
@@ -128,7 +128,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
 `egress_simulate` は `simulate` と独立しています。`test_project_id` の設定にかかわらず、送信量の監視対象は常に本番の VM です。
 
-1. `egress_simulate = true`（既定）で `apply` し、`egress-notify.json` を配置します。関数のログで直近 24 時間の送信量（`bytes`）と集計開始時刻（`countFrom`）を、Healthchecks.io でハートビートを確認します。
+1. `egress_simulate = true`（既定）で `apply` し、`egress-notify.json` を配置します。関数のログで直近 24 時間の送信量（`bytes`）、1 か月の送信量（`monthBytes`）、集計開始時刻（`countFrom`）を、Healthchecks.io でハートビートを確認します。
 2. `egress_stop_bytes` を実測値より小さい正の整数に変更して `plan` / `apply` します。Slack にテスト通知が届き、VM が稼働したままであることを確認します。テスト通知は 6 時間に 1 回までです。
 3. **ここからは実際に本番の VM が停止します。事前に承認を得てください。** 先に、状態ファイルに `pendingStop` がないことを、[再開する手順](#送信量で-vm-が止まった後に再開する手順) の 2 と 3 の表示コマンドで確認します（ファイルがなければ問題ありません）。残っていると、手動で停止しても「送信量が上限を超えたため」と通知されるので、同じ手順 3 の `countFrom` を書くコマンドで状態ファイルを書き直し、手順 5 で定期実行を再開します。確認できたら、`egress_simulate = false` に変更して `plan` / `apply` します。停止と Slack の通知を確認し、下の手順で再開します。再開直後には停止せず、再び上限を超えると停止することを確認します。
 4. `egress_stop_bytes` の指定を外して既定の 5GiB に戻し、`plan` / `apply` します。再度 VM を手動で起動し、`terraform plan` で差分がないことを確認します。
@@ -137,7 +137,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
 Slack に「送信量が上限を超えたため、prod の VM を止めました」の通知が届いたときの手順です。コマンドは手元の PowerShell で、上から順に実行します。認証が切れていれば、先に `gcloud auth login` を実行します。
 
-1. **必ず原因を調べて直す**。Cloudflare の管理画面で、同じ 24 時間にキャッシュを使わずに返した通信量を見て、通知にある送信量と比べます。訪問者のアクセスはすべて Cloudflare を通るので、VM の送信量だけが大きければ、VM が自分で送信しています。
+1. **必ず原因を調べて直す**。Cloudflare の管理画面で、同じ期間（24 時間か 1 か月）にキャッシュを使わずに返した通信量を見て、通知にある送信量と比べます。訪問者のアクセスはすべて Cloudflare を通るので、VM の送信量だけが大きければ、VM が自分で送信しています。
 
    | 原因 | 見分け方 | 再開する前にすること |
    |---|---|---|
@@ -158,13 +158,65 @@ Slack に「送信量が上限を超えたため、prod の VM を止めまし�
    $adminProjectId = Read-Host "管理用の Google Cloud プロジェクト ID"
    ```
 
-3. 状態ファイルの `countFrom` に、VM が停止した時刻が入っていることを確認します。`countFrom` は UTC、Slack の通知の日時は日本時間なので、通知の日時から 9 時間引いた時刻と比べます。
+3. 状態ファイルの `countFrom` と `monthLimit` を確認します。`countFrom` は UTC、Slack の通知の日時は日本時間なので、通知の日時から 9 時間引いた時刻と比べます。
 
    ```powershell
-   gcloud storage cat "gs://$adminProjectId-billing-guard-state/egress-state.json"
+   & {
+     $ErrorActionPreference = "Stop"
+     if (!$adminProjectId) { throw "手順 2 で管理用のプロジェクト ID を設定してください" }
+     $stateFile = "gs://$adminProjectId-billing-guard-state/egress-state.json"
+     $raw = gcloud storage cat $stateFile | Out-String
+     if ($LASTEXITCODE -ne 0) { throw "egress-state.json を読み取れません" }
+     $raw
+     $state = $raw | ConvertFrom-Json
+     if ($state.monthLimit) {
+       $gib = [math]::Floor(($state.monthLimit.bytes * 10) / 1073741824) / 10
+       "monthLimit: $($state.monthLimit.month) / $($state.monthLimit.bytes) bytes（$($gib)GiB）"
+     } else {
+       "monthLimit: なし（既定の 100GiB）"
+     }
+   }
    ```
 
-   `countFrom` がない、または停止した時刻より古いときは、再開しても停止前の送信量を数えて再び停止します。次のコマンドで、関数の定期実行を一時停止し、`countFrom` に現在の時刻を書きます。
+   1 か月の上限で停止し、合計が 120GiB を超えている場合は、そのまま再開すると 5 分以内にもう一度停止します（`billing-guard` のしきい値 ¥3,000 まで約 20GiB しか残らないため）。それでも再開すると決めたときは、次のコマンドで定期実行を一時停止し、ほかの項目を残したまま `monthLimit` を書き換えます。
+
+   ```powershell
+   & {
+     $ErrorActionPreference = "Stop"
+     if (!$adminProjectId) { throw "手順 2 で管理用のプロジェクト ID を設定してください" }
+     $inputGib = (Read-Host "新しい 1 か月の上限（GiB、120 より大きい整数）").Trim()
+     [long]$limitGib = 0
+     if (-not [long]::TryParse($inputGib, [ref]$limitGib) -or $limitGib -le 120) {
+       throw "120 より大きい整数を入力してください"
+     }
+     $limitBytes = $limitGib * 1073741824L
+     $nowUtc = [DateTime]::UtcNow
+     $periodStart = [DateTime]::new($nowUtc.Year, $nowUtc.Month, 1, 8, 0, 0, [DateTimeKind]::Utc)
+     if ($nowUtc -lt $periodStart) { $periodStart = $periodStart.AddMonths(-1) }
+     $month = $periodStart.ToString("yyyy-MM")
+     $stateFile = "gs://$adminProjectId-billing-guard-state/egress-state.json"
+     gcloud scheduler jobs pause egress-guard --location=us-west1 --project=$adminProjectId
+     if ($LASTEXITCODE -ne 0) { throw "定期実行を一時停止できません" }
+     # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
+     $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
+     if ($LASTEXITCODE -eq 0) {
+       $raw = gcloud storage cat $stateFile | Out-String
+       if ($LASTEXITCODE -ne 0) { throw "egress-state.json を読み取れません" }
+       $state = $raw | ConvertFrom-Json
+     } elseif ($lsOutput -match "matched no objects") {
+       $state = [pscustomobject]@{}
+     } else {
+       throw "egress-state.json の存在確認に失敗しました: $lsOutput"
+     }
+     $newMonthLimit = [pscustomobject]@{ month = $month; bytes = $limitBytes }
+     $state | Add-Member -NotePropertyName monthLimit -NotePropertyValue $newMonthLimit -Force
+     $state | ConvertTo-Json -Compress -Depth 10 | gcloud storage cp - $stateFile
+     if ($LASTEXITCODE -ne 0) { throw "egress-state.json を書き込めません" }
+     gcloud storage cat $stateFile
+   }
+   ```
+
+   `countFrom` がない、または停止した時刻より古いときは、再開しても停止前の送信量を数えて再び停止します。次のコマンドで、関数の定期実行を一時停止し、`countFrom` に現在の時刻を書いて、停止の途中の記録（`pendingStop`）を消します。ほかの項目は残します。
 
    ```powershell
    & {
@@ -173,8 +225,21 @@ Slack に「送信量が上限を超えたため、prod の VM を止めまし�
      $stateFile = "gs://$adminProjectId-billing-guard-state/egress-state.json"
      gcloud scheduler jobs pause egress-guard --location=us-west1 --project=$adminProjectId
      if ($LASTEXITCODE -ne 0) { throw "定期実行を一時停止できません" }
+     # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
+     $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
+     if ($LASTEXITCODE -eq 0) {
+       $raw = gcloud storage cat $stateFile | Out-String
+       if ($LASTEXITCODE -ne 0) { throw "egress-state.json を読み取れません" }
+       $state = $raw | ConvertFrom-Json
+     } elseif ($lsOutput -match "matched no objects") {
+       $state = [pscustomobject]@{}
+     } else {
+       throw "egress-state.json の存在確認に失敗しました: $lsOutput"
+     }
      $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-     @{ countFrom = $now } | ConvertTo-Json -Compress | gcloud storage cp - $stateFile
+     $state | Add-Member -NotePropertyName countFrom -NotePropertyValue $now -Force
+     $state.PSObject.Properties.Remove("pendingStop")
+     $state | ConvertTo-Json -Compress -Depth 10 | gcloud storage cp - $stateFile
      if ($LASTEXITCODE -ne 0) { throw "egress-state.json を書き込めません" }
      gcloud storage cat $stateFile
    }

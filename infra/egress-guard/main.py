@@ -65,8 +65,19 @@ class Api:
     def stop_vm(self):
         self.request("POST", f"{self.instance}/stop")
 
-    def sent_bytes(self, instance_id, start, end):
+    def _time_series(self, params):
         url = f"https://monitoring.googleapis.com/v3/projects/{self.cfg.prod}/timeSeries"
+        params = dict(params)
+        while True:
+            page = self.request("GET", url, params).json()
+            if page.get("executionErrors"):
+                raise RuntimeError("incomplete time series")
+            yield from page.get("timeSeries", [])
+            if not page.get("nextPageToken"):
+                return
+            params["pageToken"] = page["nextPageToken"]
+
+    def sent_bytes(self, instance_id, start, end):
         params = {
             "filter": (
                 'metric.type="compute.googleapis.com/instance/network/sent_bytes_count" '
@@ -78,19 +89,32 @@ class Api:
             "view": "FULL",
         }
         total, latest = 0, None
-        while True:
-            page = self.request("GET", url, params).json()
-            if page.get("executionErrors"):
-                raise RuntimeError("incomplete time series")
-            for series in page.get("timeSeries", []):
-                for point in series["points"]:
-                    total += int(point["value"]["int64Value"])
-                    at = timestamp(point["interval"]["endTime"])
-                    if latest is None or at > latest:
-                        latest = at
-            if not page.get("nextPageToken"):
-                return total, latest
-            params["pageToken"] = page["nextPageToken"]
+        for series in self._time_series(params):
+            for point in series["points"]:
+                total += int(point["value"]["int64Value"])
+                at = timestamp(point["interval"]["endTime"])
+                if latest is None or at > latest:
+                    latest = at
+        return total, latest
+
+    def month_bytes(self, start, end):
+        params = {
+            "filter": (
+                'metric.type="compute.googleapis.com/instance/network/sent_bytes_count" '
+                'AND resource.type="gce_instance"'
+            ),
+            "interval.startTime": utc(start),
+            "interval.endTime": utc(end),
+            "aggregation.alignmentPeriod": "3600s",
+            "aggregation.perSeriesAligner": "ALIGN_SUM",
+            "aggregation.crossSeriesReducer": "REDUCE_SUM",
+            "view": "FULL",
+        }
+        total = 0
+        for series in self._time_series(params):
+            for point in series["points"]:
+                total += int(point["value"]["int64Value"])
+        return total
 
     def read_config(self):
         blob = self.storage.bucket(self.cfg.config_bucket).blob("egress-notify.json")
@@ -99,14 +123,10 @@ class Api:
     def read_state(self):
         blob = self.storage.bucket(self.cfg.state_bucket).blob("egress-state.json")
         try:
-            blob.reload(**_GCS)
+            content = blob.download_as_text(encoding="utf-8", **_GCS)
         except exceptions.NotFound:
             return {}, 0
-        generation = int(blob.generation)
-        content = blob.download_as_text(
-            encoding="utf-8", if_generation_match=generation, **_GCS
-        )
-        return json.loads(content), generation
+        return json.loads(content), int(blob.generation)
 
     def write_state(self, state, generation):
         blob = self.storage.bucket(self.cfg.state_bucket).blob("egress-state.json")
