@@ -174,12 +174,10 @@ class OracleClient:
             except requests.ConnectionError:
                 if attempt == MAX_ATTEMPTS - 1:
                     raise
-            rem = self._remaining()
-            if rem <= 0:
+            wait = 2**attempt
+            if self._remaining() <= wait:
                 raise Timeout("deadline")
-            self.sleep(min(2**attempt, rem))
-            if self._remaining() <= 0:
-                raise Timeout("deadline")
+            self.sleep(wait)
 
     def authenticate(self) -> None:
         if self._remaining() <= 0:
@@ -188,7 +186,7 @@ class OracleClient:
         try:
             subject_token = self._fetch_id_token(request, self.cfg.oracle.audience)
         except google_auth_exceptions.GoogleAuthError as exc:
-            raise _unwrap_request_error(exc) from exc
+            raise _unwrap_request_error(exc)
         if not isinstance(subject_token, str) or not subject_token:
             raise ValueError("id_token")
 

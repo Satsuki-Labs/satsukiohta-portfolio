@@ -7,6 +7,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -832,6 +833,34 @@ class HoneypotTest(unittest.TestCase):
         self.assertEqual(h.hp_state["lastSimulateNotification"], other)
         self.assertTrue(h.hp_state["gatewayDisabled"])
 
+    def test_状態の書き込みが反映されたかわからないまま失敗しても遮断と通知を繰り返さない(self):
+        # 失敗させる書き込み：1 回目は pendingCut、2 回目は unsentCut を書いたところ。
+        for failing_write in (1, 2):
+            with self.subTest(failing_write=failing_write):
+                h = Harness()
+                h.metrics_data[DROPS_METRIC] = [(NOW - timedelta(minutes=1), DROPS_LIMIT)]
+                orig_write = h.write_hp_state
+                writes = 0
+
+                def write_then_fail(state, generation):
+                    nonlocal writes
+                    writes += 1
+                    result = orig_write(state, generation)
+                    if writes == failing_write:
+                        raise OSError
+                    return result
+
+                h.write_hp_state = write_then_fail
+                self.assertEqual(h.run_all(), 200)
+                self.assertEqual(h.hp_state, {"gatewayDisabled": True})
+                h.sleep(300)
+                h.points = [(h.now, 0)]
+                h.gateway_enabled = True
+                h.metrics_data = {PACKETS_METRIC: [(h.now, 1)]}
+                self.assertEqual(h.run_all(), 200)
+                self.assertEqual(h.disable_calls, 1)
+                self.assertEqual(len(h.messages), 1)
+
 
 class OracleClientTest(unittest.TestCase):
     def test_GETとPOSTの署名形式が仕様と一致し公開鍵で検証できる(self):
@@ -949,6 +978,16 @@ class OracleClientTest(unittest.TestCase):
         self.assertEqual(json.loads(sent_body.decode("utf-8")), {"isEnabled": False})
         expected_sha = base64.b64encode(hashlib.sha256(sent_body).digest()).decode("ascii")
         self.assertEqual(calls[0][2]["headers"]["x-content-sha256"], expected_sha)
+
+        # ID トークンの取得のタイムアウトも残り時間に収め、残りがなければ始めない
+        with patch("oracle.GoogleRequest.__call__") as send:
+            for remaining in (4, 0):
+                now = NOW + timedelta(seconds=250 - remaining)
+                client._fetch_id_token = lambda req, aud: req("http://metadata.invalid", timeout=120)
+                with self.assertRaises(ValueError if remaining else TimeoutError):
+                    client.authenticate()
+            send.assert_called_once()
+            self.assertEqual(send.call_args.kwargs["timeout"], (4, 4))
 
         # 250 秒の制限時間に近いときはタイムアウトと待ち時間を残り時間に収める
         calls.clear()

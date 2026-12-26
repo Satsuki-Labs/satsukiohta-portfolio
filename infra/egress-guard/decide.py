@@ -35,6 +35,8 @@ class StateStore:
         self.data = {}
         self.saved = {}
         self.generation = 0
+        self.keys = set()  # 最後に保存できてから、一度でも持っていた項目
+        self.unsure = False  # 書き込みに失敗し、反映されたかがわからない
 
     def _load_validated(self):
         data, generation = self._read()
@@ -45,14 +47,16 @@ class StateStore:
         try:
             self.data, self.generation = self._load_validated()
             self.saved = deepcopy(self.data)
+            self.keys = set(self.data)
             return True
         except Exception as exc:
             self._on_error("read_state", exc)
             return False
 
     def save(self):
-        if self.data == self.saved:
+        if self.data == self.saved and not self.unsure:
             return
+        self.keys |= self.data.keys()
         try:
             try:
                 self.generation = self._write(self.data, self.generation)
@@ -60,8 +64,8 @@ class StateStore:
                 # 他の実行の変更は残し、今回の変更だけを新しい世代に適用する。
                 latest, self.generation = self._load_validated()
                 merged = deepcopy(latest)
-                for key in self.saved.keys() - self.data.keys():
-                    if latest.get(key) == self.saved[key]:
+                for key in self.keys - self.data.keys():
+                    if key not in self.saved or latest.get(key) == self.saved[key]:
                         merged.pop(key, None)
                 for key, value in self.data.items():
                     if value != self.saved.get(key):
@@ -74,7 +78,10 @@ class StateStore:
                 if merged != latest:
                     self.generation = self._write(merged, self.generation)
             self.saved = deepcopy(self.data)
+            self.keys = set(self.data)
+            self.unsure = False
         except Exception as exc:
+            self.unsure = True
             self._on_error("write_state", exc)
 
 

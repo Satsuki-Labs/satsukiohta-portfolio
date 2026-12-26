@@ -347,7 +347,7 @@ class HoneypotCheck:
         self.log(f"ERROR: honeypot_{action} {error_name(exc) if exc else ''}".rstrip())
 
     def _check_deadline(self):
-        if self.deadline is not None and self.now() >= self.deadline:
+        if self.now() >= self.deadline:
             raise Timeout("deadline")
 
     def _call_oracle(self, fn, *args):
@@ -435,15 +435,9 @@ class HoneypotCheck:
 
         for attempt in range(CONFIRM_RETRIES + 1):
             if attempt > 0:
-                if self.deadline is not None:
-                    rem = (self.deadline - self.now()).total_seconds()
-                    if rem <= 0:
-                        return self._cut_failed("Timeout", pending)
-                    self.sleep(min(CONFIRM_INTERVAL, rem))
-                    if self.now() >= self.deadline:
-                        return self._cut_failed("Timeout", pending)
-                else:
-                    self.sleep(CONFIRM_INTERVAL)
+                if self.now() + timedelta(seconds=CONFIRM_INTERVAL) >= self.deadline:
+                    return self._cut_failed("Timeout", pending)
+                self.sleep(CONFIRM_INTERVAL)
             try:
                 enabled = self._get_gateway_bool(oracle)
             except Exception as exc:
@@ -594,8 +588,8 @@ def run_honeypot(
     send,
     now,
     sleep,
-    log=print,
-    deadline=None,
+    log,
+    deadline,
 ) -> tuple[int, bool]:
     if mode == "off":
         return 200, True
