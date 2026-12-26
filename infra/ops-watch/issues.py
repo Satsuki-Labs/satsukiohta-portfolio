@@ -270,6 +270,12 @@ def format_issue_body(
     return "\n".join(lines)
 
 
+def needs_new_issue(rec: dict[str, Any], now: datetime) -> bool:
+    """復旧から 24 時間を過ぎていれば、次の再発は新しい Issue にする。"""
+    recovered_raw = rec.get("recoveredAt")
+    return recovered_raw is not None and now - parse_timestamp(recovered_raw) > REOPEN_WINDOW
+
+
 def ensure_issue_record(
     state: dict[str, Any],
     kind: str,
@@ -279,16 +285,9 @@ def ensure_issue_record(
     """問題の種類ごとの Issue 記録を取得・作成する。新規作成なら True を返す。"""
     issues = state.setdefault("issues", {})
     rec = issues.get(kind)
-    if rec is not None:
-        recovered_raw = rec.get("recoveredAt")
-        if recovered_raw is not None:
-            recovered_at = parse_timestamp(recovered_raw)
-            if now - recovered_at <= REOPEN_WINDOW:
-                rec["recoveredAt"] = None
-                return rec, False
-            # 24 時間を過ぎた再発は新しい Issue にする。
-        else:
-            return rec, False
+    if rec is not None and not needs_new_issue(rec, now):
+        rec["recoveredAt"] = None
+        return rec, False
 
     mode_part = "simulate:" if simulate else ""
     marker = f"ops-watch:{mode_part}{kind}:{format_utc(now)}"
@@ -408,24 +407,19 @@ def sync_issues(
                     rec.pop("createAttempted", None)
                     return
 
-            found_issue = None
+            found_number = None
             if previously_attempted:
                 if past_deadline():
                     on_error("github_deadline")
                     return
                 try:
-                    existing = api.list_issues(token)
+                    found_number = api.find_issue(token, marker_tag)
                 except Exception as exc:
-                    on_error("github_list_issues", exc)
+                    on_error("github_find_issue", exc)
                     continue
-                for item in existing:
-                    body_text = item.get("body") or ""
-                    if marker_tag in body_text:
-                        found_issue = item
-                        break
 
-            if found_issue is not None:
-                rec["number"] = int(found_issue["number"])
+            if found_number is not None:
+                rec["number"] = int(found_number)
                 rec.pop("createAttempted", None)
                 if pending and marker_tag in pending[0]:
                     pending.pop(0)

@@ -23,6 +23,7 @@ from issues import (
     format_jst,
     format_utc,
     needs_daily_update,
+    needs_new_issue,
     parse_timestamp,
     queue_issue_update,
     sanitize_error_name,
@@ -113,6 +114,26 @@ def parse_env(env) -> Config:
         config_bucket=required("CONFIG_BUCKET", _BUCKET_RE),
         state_bucket=required("STATE_BUCKET", _BUCKET_RE),
     )
+
+
+def parse_notify(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ValueError("config")
+    for key in ("slack_webhook_url", "healthcheck_url"):
+        val = raw.get(key)
+        if not isinstance(val, str):
+            raise ValueError(key)
+        parsed = urlsplit(val)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError(key)
+    token = raw.get("github_token")
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("github_token")
+    return {
+        "slack_webhook_url": raw["slack_webhook_url"],
+        "healthcheck_url": raw["healthcheck_url"],
+        "github_token": token.strip(),
+    }
 
 
 def sanitize_site_error_type(value: Any) -> str:
@@ -527,24 +548,7 @@ class Watch:
         if self.notify_load_failed:
             return None
         try:
-            raw = self.api.read_config()
-            if not isinstance(raw, dict):
-                raise ValueError("config")
-            for key in ("slack_webhook_url", "healthcheck_url"):
-                val = raw.get(key)
-                if not isinstance(val, str):
-                    raise ValueError(key)
-                parsed = urlsplit(val)
-                if parsed.scheme != "https" or not parsed.hostname:
-                    raise ValueError(key)
-            token = raw.get("github_token")
-            if not isinstance(token, str) or not token.strip():
-                raise ValueError("github_token")
-            self.notify_cfg = {
-                "slack_webhook_url": raw["slack_webhook_url"],
-                "healthcheck_url": raw["healthcheck_url"],
-                "github_token": token.strip(),
-            }
+            self.notify_cfg = parse_notify(self.api.read_config())
             return self.notify_cfg
         except Exception as exc:
             self.notify_load_failed = True
@@ -681,6 +685,8 @@ class Watch:
             return None
         rec = issues.get(kind)
         if not isinstance(rec, dict):
+            return None
+        if needs_new_issue(rec, self.now()):
             return None
         num = rec.get("number")
         if isinstance(num, int):
@@ -845,19 +851,12 @@ class Watch:
             return
         elif stage == "guard":
             # guard による停止が継続している間は状態を変えない。
-            vm, vm_err = self.get_vm()
-            if vm is None:
-                if vm_err is not None and is_http_4xx(vm_err):
-                    self.action = "guard_stopped"
-                    return
-            elif vm.get("status") in STOPPED_STATUSES or vm.get("status") in TRANSITION_STATUSES:
+            vm, _ = self.get_vm()
+            if vm is None or vm.get("status") in STOPPED_STATUSES or vm.get("status") in TRANSITION_STATUSES:
                 self.action = "guard_stopped"
                 return
-            else:
-                self._restart_counting()
-                return
-            # VM の状態を取得できないときは、止まったままかを判断できないため、判定し直す。
-            outage["stage"] = "counting"
+            self._restart_counting()
+            return
         elif stage == "waiting":
             if elapsed < MIN_FAIL_GAP:
                 self.action = "waiting"
@@ -1021,7 +1020,8 @@ class Watch:
             )
             return
 
-        if outage.get("stage") == "reset":
+        # 途中で段階が waiting に変わっても、この障害でリセットしたことは resetAt に残る。
+        if outage.get("resetAt") is not None:
             self._schedule_outage_notify(
                 outage,
                 "reset_failed",

@@ -215,11 +215,11 @@ class FakeApi:
             raise self.github_token_error
         return self.github_token_expiration
 
-    def list_issues(self, token: str) -> list[dict]:
+    def find_issue(self, token: str, marker_tag: str) -> int | None:
         self.issue_list_calls += 1
         if self.github_list_error is not None:
             raise self.github_list_error
-        return [{"number": i["number"], "body": i["body"]} for i in self.issues]
+        return next((i["number"] for i in self.issues if marker_tag in i["body"]), None)
 
     def create_issue(self, token: str, title: str, body: str) -> dict:
         self.issue_create_calls += 1
@@ -324,6 +324,28 @@ class OpsWatchTest(unittest.TestCase):
             a.advance(minutes=5)
             self.assertEqual(a.run(), 200)
         self.assertEqual((a.reset_calls, len(a.slack_messages)), (1, 1))
+
+    # リセットの後に VM の状態を一度読めなくても、この障害でリセットしたことを忘れない
+    def test_リセットの後にVMの状態を一度読めなくても2回目のリセットをせずリセット済みと通知する(self):
+        for mode, text in (("on", "1 回リセットしましたが"), ("simulate", "次の確認でも失敗しました")):
+            with self.subTest(mode=mode):
+                env = ENV | {"MODE": mode}
+                a = FakeApi()
+                a.site_ok = False
+                a.run(env)
+                a.advance(minutes=5)
+                a.run(env)
+                a.advance(minutes=5)
+                a.vm_error = make_http_error(503)
+                a.run(env)
+                self.assertEqual(len(a.slack_messages), 0)
+
+                a.advance(minutes=5)
+                a.vm_error = None
+                a.run(env)
+                self.assertEqual(a.reset_calls, 1 if mode == "on" else 0)
+                self.assertEqual(len(a.slack_messages), 1)
+                self.assertIn(text, a.slack_messages[0][1])
 
     # 5. 24 時間以内に別の障害でリセットしていれば、リセットせずに通知する。24 時間を過ぎていればリセットする
     def test_24時間以内に別の障害でリセットしていればリセットせず通知し24時間を過ぎていればリセットする(self):
@@ -497,6 +519,28 @@ class OpsWatchTest(unittest.TestCase):
                 self.assertEqual((a.reset_calls, len(a.slack_messages), len(a.issues)), (0, 0, issues))
                 if issues:
                     self.assertIn("復旧", a.issues[0]["comments"][-1])
+
+    # egress-guard の停止が続いている間に、VM の状態を一時的に読めなくても通知しない
+    def test_自動停止の間にVMの状態を読めなくなっても通知もIssueへの追記もしない(self):
+        a = FakeApi()
+        a.site_ok = False
+        a.vm_status = "TERMINATED"
+        a.month_state = {
+            "costIntervalStart": "2026-12-01T08:00:00Z",
+            "stopped": {"amountJpy": 3200, "at": format_utc(NOW - timedelta(minutes=3))},
+        }
+        a.run()
+        a.advance(minutes=5)
+        a.run()
+        a.vm_error = make_http_error(503)
+        for _ in range(3):
+            a.advance(minutes=5)
+            self.assertEqual(a.run(), 500)
+        a.vm_error = None
+        a.advance(minutes=5)
+        self.assertEqual(a.run(), 200)
+        self.assertEqual((a.reset_calls, len(a.slack_messages), len(a.issues)), (0, 0, 1))
+        self.assertEqual(a.issues[0]["comments"], [])
 
     # 9. 手動の停止の記録がない停止は、リセットせずに通知する。
     #    失敗した停止の操作（終了エントリだけにエラーがあるものを含む）は、手動の停止とみなさない
@@ -703,6 +747,26 @@ class OpsWatchTest(unittest.TestCase):
         a.advance(minutes=5)
         a.run()
         self.assertEqual(len(a.issues), 2)
+
+    # 新しい Issue にする再発の通知には、前の Issue の URL を書かない
+    def test_24時間を過ぎた再発の通知には前のIssueのURLを書かない(self):
+        a = FakeApi()
+        a.site_ok = False
+        a.vm_status = "TERMINATED"
+        a.run()
+        a.advance(minutes=5)
+        a.run()
+        a.advance(minutes=5)
+        a.site_ok = True
+        a.run()
+        a.advance(hours=25)
+        a.site_ok = False
+        a.run()
+        a.advance(minutes=5)
+        a.run()
+        self.assertEqual((len(a.slack_messages), len(a.issues)), (2, 2))
+        self.assertNotIn("/issues/1", a.slack_messages[1][1])
+        self.assertIn("未作成", a.slack_messages[1][1])
 
     # 16. 続いている間の追記は、進んだときと 1 日 1 回だけにする
     def test_続いている間の追記は進んだときと1日1回だけにする(self):

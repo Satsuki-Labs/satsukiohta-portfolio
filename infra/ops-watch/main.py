@@ -6,10 +6,8 @@ from datetime import datetime, timezone
 from functools import cached_property
 import json
 import os
-import re
 import time
 from typing import Any
-from urllib.parse import urlsplit
 
 import functions_framework
 from google.api_core import exceptions
@@ -19,7 +17,7 @@ from google.cloud import storage
 from google.cloud.storage.retry import DEFAULT_RETRY
 import requests
 
-from decide import Config, StateConflictError, handle_request
+from decide import Config, StateConflictError, handle_request, parse_notify
 from issues import format_utc, parse_timestamp
 
 _GCS = {"timeout": 10, "retry": DEFAULT_RETRY.with_timeout(20.0)}
@@ -30,15 +28,10 @@ _GITHUB_API_VERSION = "2026-03-10"
 _CONFIG_CACHE_TTL_SECONDS = 3600
 _MAX_LOG_PAGES = 10
 _MAX_ISSUE_PAGES = 10
+_ISSUES_PER_PAGE = 100
 
 # モジュール変数で ops-notify.json を 1 時間キャッシュする。
-_CONFIG_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
-
-_LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
-
-
-def _clear_config_cache() -> None:
-    _CONFIG_CACHE.clear()
+_CONFIG_CACHE: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
 
 
 class Api:
@@ -284,16 +277,16 @@ class Api:
                     total += int(val_obj["doubleValue"])
         return total
 
-    def read_config(self, name: str = "ops-notify.json") -> dict[str, Any]:
+    def read_config(self, name: str = "ops-notify.json") -> dict[str, str]:
         cache_key = (self.cfg.config_bucket, name)
         now_mono = self._clock()
         cached = _CONFIG_CACHE.get(cache_key)
         if cached is not None and now_mono - cached[0] < _CONFIG_CACHE_TTL_SECONDS:
             return dict(cached[1])
         blob = self.storage.bucket(self.cfg.config_bucket).blob(name)
-        data = json.loads(blob.download_as_text(encoding="utf-8", **_GCS))
-        if isinstance(data, dict):
-            _CONFIG_CACHE[cache_key] = (now_mono, dict(data))
+        # 不正な設定をキャッシュすると、直した後も 1 時間使えないため、先に形式を確かめる。
+        data = parse_notify(json.loads(blob.download_as_text(encoding="utf-8", **_GCS)))
+        _CONFIG_CACHE[cache_key] = (now_mono, dict(data))
         return data
 
     def read_state(self, name: str = "ops-state.json") -> tuple[dict[str, Any], int]:
@@ -390,35 +383,24 @@ class Api:
         )
         return response.headers.get("GitHub-Authentication-Token-Expiration")
 
-    def list_issues(self, token: str) -> list[dict[str, Any]]:
-        url: str | None = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
-        params: dict[str, Any] | None = {"state": "all", "per_page": 100}
-        result: list[dict[str, Any]] = []
-        for _ in range(_MAX_ISSUE_PAGES):
-            if url is None:
+    def find_issue(self, token: str, marker_tag: str) -> int | None:
+        """本文に目印がある Issue の番号を、新しいものから順に探す。"""
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
+        for page in range(1, _MAX_ISSUE_PAGES + 1):
+            params = {
+                "state": "all",
+                "sort": "created",
+                "direction": "desc",
+                "per_page": _ISSUES_PER_PAGE,
+                "page": page,
+            }
+            items = self._github_request("GET", url, token, params=params, retry=True).json()
+            for item in items:
+                if marker_tag in (item.get("body") or ""):
+                    return item["number"]
+            if len(items) < _ISSUES_PER_PAGE:
                 break
-            response = self._github_request("GET", url, token, params=params, retry=True)
-            params = None
-            for item in response.json():
-                if isinstance(item, dict) and "pull_request" not in item:
-                    result.append({
-                        "number": item["number"],
-                        "body": item.get("body") or "",
-                    })
-            link = response.headers.get("Link") or ""
-            match = _LINK_NEXT_RE.search(link)
-            next_url = match.group(1) if match else None
-            if next_url is not None:
-                parsed = urlsplit(next_url)
-                expected_prefix = f"/repos/{self.cfg.issue_repo}/"
-                if (
-                    parsed.scheme != "https"
-                    or parsed.hostname != "api.github.com"
-                    or not parsed.path.startswith(expected_prefix)
-                ):
-                    raise RuntimeError("github_invalid_next_url")
-            url = next_url
-        return result
+        return None
 
     def create_issue(self, token: str, title: str, body: str) -> dict[str, Any]:
         url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
