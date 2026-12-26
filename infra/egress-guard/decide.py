@@ -66,6 +66,10 @@ class StateStore:
                 for key, value in self.data.items():
                     if value != self.saved.get(key):
                         merged[key] = deepcopy(value)
+                # 手動で引き上げた上限を、古い状態から計算した値で下げない。
+                ours, theirs = merged.get("monthLimit"), latest.get("monthLimit")
+                if ours and theirs and ours["month"] == theirs["month"]:
+                    merged["monthLimit"] = max(ours, theirs, key=lambda r: r["bytes"])
                 self.saved, self.data = latest, merged
                 if merged != latest:
                     self.generation = self._write(merged, self.generation)
@@ -303,6 +307,8 @@ def validate_state(data: dict, now: datetime) -> None:
             if "limit" in record and (type(record["limit"]) is not int or record["limit"] < 1):
                 raise ValueError(key)
             if cause == "month":
+                if "limit" not in record:
+                    raise ValueError(key)
                 if key == "pendingStop":
                     validate_month(record["month"])
                 elif key == "unsentStop":

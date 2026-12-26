@@ -3,7 +3,8 @@
 Google Cloud の管理用プロジェクトに、予算と 2 つの Cloud Run functions（第2世代）を構築します。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
 
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
-- `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 08:00 UTC から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。また、ハニーポットの異常確認と自動遮断も行います。動作は `honeypot_guard`（`off`、`simulate`、`on`。既定は `off`）で切り替え、設定用バケットの `honeypot-guard.json` と状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断後の再開手順は非公開の手順書にあります。
+- `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
+- `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL などの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
 
@@ -171,7 +172,7 @@ Slack に「送信量が上限を超えたため、prod の VM を止めまし�
      $state = $raw | ConvertFrom-Json
      if ($state.monthLimit) {
        $gib = [math]::Floor(($state.monthLimit.bytes * 10) / 1073741824) / 10
-       "monthLimit: $($state.monthLimit.month) / $($state.monthLimit.bytes) bytes（$gib GiB）"
+       "monthLimit: $($state.monthLimit.month) / $($state.monthLimit.bytes) bytes（$($gib)GiB）"
      } else {
        "monthLimit: なし（既定の 100GiB）"
      }
@@ -197,7 +198,8 @@ Slack に「送信量が上限を超えたため、prod の VM を止めまし�
      $stateFile = "gs://$adminProjectId-billing-guard-state/egress-state.json"
      gcloud scheduler jobs pause egress-guard --location=us-west1 --project=$adminProjectId
      if ($LASTEXITCODE -ne 0) { throw "定期実行を一時停止できません" }
-     $lsOutput = gcloud storage ls $stateFile 2>&1
+     # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
+     $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
      if ($LASTEXITCODE -eq 0) {
        $raw = gcloud storage cat $stateFile | Out-String
        if ($LASTEXITCODE -ne 0) { throw "egress-state.json を読み取れません" }
@@ -224,7 +226,8 @@ Slack に「送信量が上限を超えたため、prod の VM を止めまし�
      $stateFile = "gs://$adminProjectId-billing-guard-state/egress-state.json"
      gcloud scheduler jobs pause egress-guard --location=us-west1 --project=$adminProjectId
      if ($LASTEXITCODE -ne 0) { throw "定期実行を一時停止できません" }
-     $lsOutput = gcloud storage ls $stateFile 2>&1
+     # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
+     $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
      if ($LASTEXITCODE -eq 0) {
        $raw = gcloud storage cat $stateFile | Out-String
        if ($LASTEXITCODE -ne 0) { throw "egress-state.json を読み取れません" }

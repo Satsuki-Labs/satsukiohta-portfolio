@@ -663,6 +663,24 @@ class EgressTest(unittest.TestCase):
         self.assertEqual(a.stops, 1)
         self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": raised})
 
+    def test_停止の途中に手動で引き上げた上限は状態の書き込みが競合しても下がらない(self):
+        a = self.api
+        raised = {"month": "2026-12", "bytes": 150 * 1024**3}
+        a.points = [(NOW, 0)]
+        a.month_bytes_value = MONTH_LIMIT + 1
+        orig_sleep = a.sleep
+
+        def sleep_and_raise_limit(seconds):
+            orig_sleep(seconds)
+            a.state["monthLimit"] = dict(raised)
+            a.generation += 1
+
+        a.sleep = sleep_and_raise_limit
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertEqual(a.state["monthLimit"], raised)
+        self.assertIn("countFrom", a.state)
+
     def test_前の月に上限を超え月が変わってから停止を確認したとき新しい月の上限は上がらない(self):
         a = self.api
         a.now = datetime(2027, 1, 1, 8, 5, tzinfo=timezone.utc)
