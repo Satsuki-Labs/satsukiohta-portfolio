@@ -17,3 +17,6 @@ egress_simulate = true
 
 # 直近 24 時間の送信量の上限（バイト）。停止の試験で下げた後は、既定の 5GiB に戻す。
 # egress_stop_bytes = 5368709120
+
+# 1 か月の送信量の上限（バイト）。停止の試験で下げた後は、既定の 100GiB に戻す。
+# egress_month_stop_bytes = 107374182400

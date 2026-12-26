@@ -92,7 +92,7 @@ resource "google_cloudfunctions2_function" "egress_guard" {
   project     = var.admin_project_id
   name        = "egress-guard"
   location    = local.region
-  description = "直近 24 時間の送信量が上限を超えたら本番の VM を停止する関数"
+  description = "直近 24 時間か 1 か月の送信量が上限を超えたら本番の VM を停止する関数"
 
   build_config {
     runtime           = "python315"
@@ -123,6 +123,7 @@ resource "google_cloudfunctions2_function" "egress_guard" {
       VM_NAME          = local.egress_vm_name
       ADMIN_PROJECT_ID = var.admin_project_id
       STOP_BYTES       = tostring(var.egress_stop_bytes)
+      MONTH_STOP_BYTES = tostring(var.egress_month_stop_bytes)
       SIMULATE         = tostring(var.egress_simulate)
       CONFIG_BUCKET    = google_storage_bucket.config.name
       STATE_BUCKET     = google_storage_bucket.state.name

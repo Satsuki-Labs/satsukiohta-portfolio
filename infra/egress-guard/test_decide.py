@@ -8,6 +8,7 @@ import unittest
 from decide import StateConflictError, handle_request, message, parse_env, timestamp, utc
 
 LIMIT = 5 * 1024**3
+MONTH_LIMIT = 100 * 1024**3
 NOW = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
 ENV = {
     "PROD_PROJECT_ID": "example-prod",
@@ -17,6 +18,7 @@ ENV = {
     "CONFIG_BUCKET": "bucket-config",
     "STATE_BUCKET": "bucket-state",
     "STOP_BYTES": str(LIMIT),
+    "MONTH_STOP_BYTES": str(MONTH_LIMIT),
     "SIMULATE": "false",
 }
 
@@ -37,6 +39,10 @@ class FakeApi:
         self.stop_delay = 5
         self.terminated_at = None
         self.read_error = self.config_error = self.metrics_error = self.slack_error = False
+        self.month_metrics_error = False
+        self.month_bytes_value = 0
+        self.month_points = None
+        self.month_queries = []
         self.write_errors = 0
 
     def check(self, env=ENV):
@@ -56,6 +62,14 @@ class FakeApi:
             raise OSError
         points = [(t, n) for t, n in self.points if start < t <= end]
         return sum(n for _, n in points), max((t for t, _ in points), default=None)
+
+    def month_bytes(self, start, end):
+        self.month_queries.append((start, end))
+        if self.month_metrics_error:
+            raise OSError
+        if self.month_points is not None:
+            return sum(n for t, n in self.month_points if start <= t < end)
+        return self.month_bytes_value
 
     def stop_vm(self):
         self.stops += 1
@@ -406,3 +420,326 @@ class EgressTest(unittest.TestCase):
                         "権限不足のため停止を確認できませんでした。", sentence
                     ).replace("権限不足（Forbidden）", f"{label}（{reason}）")
                     self.assertEqual(message(cfg, size, NOW, reason), expected)
+
+    def test_1か月の合計が上限ちょうどなら停止せず1バイト超えれば24時間が上限以下でも停止する(self):
+        a = self.api
+        a.points = [(NOW, 0)]
+        a.month_bytes_value = MONTH_LIMIT
+        self.assertEqual(a.check(), 200)
+        self.assertEqual((a.stops, a.pings), (0, 1))
+        a.month_bytes_value = MONTH_LIMIT + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": 110 * 1024**3})
+
+    def test_1か月の上限で停止後に再開すると同じ合計では停止せず引き上げた上限を超えれば再停止する(self):
+        a = self.api
+        a.points = [(NOW, 0)]
+        a.month_bytes_value = MONTH_LIMIT + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        a.sleep(60)
+        a.started, a.status = a.now, "RUNNING"
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        a.month_bytes_value = 110 * 1024**3
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        a.month_bytes_value = 110 * 1024**3 + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 2)
+        self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": 120 * 1024**3})
+
+    def test_引き上げた上限は120GiBを超えず合計が120GiBを超えていれば再開しても再停止する(self):
+        a = self.api
+        a.points = [(NOW, 0)]
+        a.month_bytes_value = 120 * 1024**3 + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": 120 * 1024**3})
+        a.sleep(60)
+        a.started, a.status = a.now, "RUNNING"
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 2)
+        self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": 120 * 1024**3})
+        self.assertIn("そのまま再開すると、もう一度停止します", a.messages[-1][1])
+
+    def test_月の区切りは毎月1日08時UTCで月が変わると合計は0から数え直され上限は元に戻る(self):
+        a = self.api
+        a.state = {"monthLimit": {"month": "2026-12", "bytes": 120 * 1024**3}}
+        a.month_points = [
+            (datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc), 105 * 1024**3),
+            (datetime(2027, 1, 1, 7, 30, tzinfo=timezone.utc), 10 * 1024**3),
+        ]
+        for at in (
+            datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc),
+            datetime(2027, 1, 1, 7, 59, 59, tzinfo=timezone.utc),
+        ):
+            a.now = at
+            a.points = [(at, 0)]
+            self.assertEqual(a.check(), 200)
+            self.assertEqual(a.stops, 0)
+        # 2027-01-01 08:00 UTC 以降は 2027-01 として 0 から数え直され、上限は 100GiB に戻る。
+        a.now = datetime(2027, 1, 1, 8, 0, tzinfo=timezone.utc)
+        a.points = [(a.now, 0)]
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 0)
+        a.month_points.append((a.now, MONTH_LIMIT + 1))
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertEqual(a.state["monthLimit"], {"month": "2027-01", "bytes": 110 * 1024**3})
+
+    def test_24時間の上限で停止したときは1か月の上限を上げない(self):
+        a = self.api
+        a.points = [(NOW, LIMIT + 1)]
+        a.month_bytes_value = 10 * 1024**3
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertNotIn("monthLimit", a.state)
+        self.assertIn("直近 24 時間の送信量が", a.messages[0][1])
+
+    def test_どちらかの合計を読めなくてももう片方が上限を超えていれば停止し1か月を読めなければ500とハートビートなし(self):
+        # 24 時間を読めなくても 1 か月が超えていれば停止する。
+        a = FakeApi()
+        a.metrics_error = True
+        a.month_bytes_value = MONTH_LIMIT + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual((a.stops, a.pings), (1, 0))
+        self.assertEqual(a.state["monthLimit"]["bytes"], 110 * 1024**3)
+
+        # 1 か月を読めなくても 24 時間が超えていれば停止し、500 を返してハートビートを送らない。
+        b = FakeApi()
+        b.month_metrics_error = True
+        b.points = [(NOW, LIMIT + 1)]
+        self.assertEqual(b.check(), 500)
+        self.assertEqual((b.stops, b.pings), (1, 0))
+
+        # 1 か月を読めず 24 時間が上限以下なら 500 でハートビートを送らない。
+        c = FakeApi()
+        c.month_metrics_error = True
+        c.points = [(NOW, 0)]
+        self.assertEqual(c.check(), 500)
+        self.assertEqual((c.stops, c.pings), (0, 0))
+
+        # 停止の途中なら 1 か月を読めなくても記録を消さずに停止をやり直す。
+        d = FakeApi()
+        d.month_metrics_error = True
+        d.points = [(NOW, 0)]
+        d.state = {
+            "pendingStop": {
+                "at": utc(NOW),
+                "bytes": MONTH_LIMIT + 1,
+                "cause": "month",
+                "limit": MONTH_LIMIT,
+                "month": "2026-12",
+            }
+        }
+        self.assertEqual(d.check(), 500)
+        self.assertEqual((d.stops, d.pings), (1, 0))
+        self.assertIn("1 か月の送信量が", d.messages[0][1])
+
+    def test_causeのないpendingStopとunsentStopを読める(self):
+        a = FakeApi()
+        a.state = {"pendingStop": {"at": utc(NOW), "bytes": LIMIT + 1}}
+        a.status = "TERMINATED"
+        self.assertEqual(a.check(), 200)
+        self.assertIn("直近 24 時間の送信量が 5GiB（上限 5GiB）", a.messages[0][1])
+
+        b = FakeApi()
+        b.state = {"unsentStop": {"at": utc(NOW), "bytes": LIMIT + 1}}
+        b.points = [(NOW, 0)]
+        self.assertEqual(b.check(), 200)
+        self.assertNotIn("unsentStop", b.state)
+        self.assertIn("直近 24 時間の送信量が 5GiB（上限 5GiB）", b.messages[0][1])
+
+    def test_テスト設定では停止せずmonthLimitを変えない(self):
+        a = self.api
+        original = {"month": "2026-12", "bytes": 110 * 1024**3}
+        a.state = {"monthLimit": dict(original)}
+        a.points = [(NOW, 0)]
+        a.month_bytes_value = 110 * 1024**3 + 1
+        self.assertEqual(a.check(ENV | {"SIMULATE": "true"}), 200)
+        self.assertEqual(a.stops, 0)
+        self.assertEqual(a.state["monthLimit"], original)
+        self.assertIn("1 か月の送信量が", a.messages[0][1])
+        self.assertIn("テスト設定のため、prod の VM は止めていません。", a.messages[0][1])
+
+    def test_1か月の通知全文が仕様と一致する(self):
+        cfg = parse_env(ENV)
+        simulate = parse_env(ENV | {"SIMULATE": "true", "MONTH_STOP_BYTES": "107374183"})
+        normal = """<!channel> 🚨 *[egress-guard] 送信量が上限を超えたため、prod の VM を止めました*
+
+1 か月の送信量が 101.2GiB（上限 100GiB）に達し、サイトが表示されなくなりました（ディスクのデータは残っています）。
+再開した後の上限は 110GiB です（毎月 1 日 17:00 JST に数え直し、上限は 100GiB に戻ります）。
+下のメモを AI に渡して原因を調べてから、<https://github.com/Satsuki-Labs/satsukiohta-portfolio/blob/main/infra/terraform/admin/README.md#送信量で-vm-が止まった後に再開する手順|再開の手順>に沿って手動で再開してください。
+
+```
+日時: 2026-12-28 22:15 JST
+対象: example-prod / us-west1-b / example-web
+送信量: 101.2GiB（1 か月 / 上限 100GiB）
+結果: VM のみ停止済み（支払いアカウントからは切り離していない）
+再開時: 上限は 110GiB（毎月 1 日 17:00 JST に数え直し、100GiB に戻る）
+ログ確認: gcloud logging read 'resource.labels.service_name="egress-guard"' --project example-admin --freshness=1d
+手順書: infra/terraform/admin/README.md「送信量で VM が止まった後に再開する手順」
+```"""
+        over = """<!channel> 🚨 *[egress-guard] 送信量が上限を超えたため、prod の VM を止めました*
+
+1 か月の送信量が 121.3GiB（上限 120GiB）に達し、サイトが表示されなくなりました（ディスクのデータは残っています）。
+再開した後の上限（120GiB）も超えているので、そのまま再開すると、もう一度停止します（毎月 1 日 17:00 JST に数え直し、上限は 100GiB に戻ります）。
+下のメモを AI に渡して原因を調べてから、<https://github.com/Satsuki-Labs/satsukiohta-portfolio/blob/main/infra/terraform/admin/README.md#送信量で-vm-が止まった後に再開する手順|再開の手順>を確認してください。
+
+```
+日時: 2026-12-28 22:15 JST
+対象: example-prod / us-west1-b / example-web
+送信量: 121.3GiB（1 か月 / 上限 120GiB）
+結果: VM のみ停止済み（支払いアカウントからは切り離していない）
+再開時: 上限 120GiB を超えているので再停止する。再開するなら、手順書に沿って状態ファイルの monthLimit を先に書き換える（毎月 1 日 17:00 JST に数え直し、100GiB に戻る）
+ログ確認: gcloud logging read 'resource.labels.service_name="egress-guard"' --project example-admin --freshness=1d
+手順書: infra/terraform/admin/README.md「送信量で VM が止まった後に再開する手順」
+```"""
+        failed = """<!channel> 🚨 *[egress-guard] 送信量が上限を超えましたが、prod の VM の停止を確認できませんでした*
+
+1 か月の送信量が 101.2GiB（上限 100GiB）に達しましたが、権限不足のため停止を確認できませんでした。
+急いで Google Cloud の<https://console.cloud.google.com/compute/instances?project=example-prod|VM の画面>から `example-web` を手動で停止し、下のメモを AI に渡してください。
+
+```
+日時: 2026-12-28 22:15 JST
+対象: example-prod / us-west1-b / example-web
+送信量: 101.2GiB（1 か月 / 上限 100GiB）
+結果: 停止を確認できず
+理由: 権限不足（Forbidden）
+再試行: 5 分ごとに停止を試みる
+ログ確認: gcloud logging read 'resource.labels.service_name="egress-guard"' --project example-admin --freshness=1d
+手順書: infra/terraform/admin/README.md「送信量で VM が止まった後に再開する手順」
+```"""
+        test = """<!channel> 🧪 *[egress-guard / テスト] 送信量の上限超過時の通知テスト*
+
+1 か月の送信量が 0.2GiB に達し、テスト用の上限（0.1GiB）を超えました。
+テスト設定のため、prod の VM は止めていません。"""
+
+        size_normal = 1012 * 1024**3 // 10 + 1
+        size_over = 1213 * 1024**3 // 10 + 1
+        self.assertEqual(
+            message(cfg, size_normal, NOW, cause="month", limit=MONTH_LIMIT, next_limit=110 * 1024**3),
+            normal,
+        )
+        self.assertEqual(
+            message(cfg, size_over, NOW, cause="month", limit=120 * 1024**3, next_limit=120 * 1024**3),
+            over,
+        )
+        self.assertEqual(
+            message(cfg, size_normal, NOW, "Forbidden", cause="month", limit=MONTH_LIMIT),
+            failed,
+        )
+        self.assertEqual(message(simulate, 214748365, NOW, cause="month"), test)
+        month_changed_text = message(
+            cfg,
+            size_over,
+            NOW,
+            cause="month",
+            limit=120 * 1024**3,
+            next_limit=MONTH_LIMIT,
+            month_changed=True,
+        )
+        self.assertIn("再開した後の上限は 100GiB です", month_changed_text)
+        self.assertNotIn("再停止する", month_changed_text)
+
+    def test_両方の上限を超えたら1か月の上限で停止したものとして扱う(self):
+        a = self.api
+        a.points = [(NOW, LIMIT + 1)]
+        a.month_bytes_value = MONTH_LIMIT + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": 110 * 1024**3})
+        self.assertIn("1 か月の送信量が", a.messages[0][1])
+
+    def test_手順書で120GiBより上げた上限はもう一度停止しても下がらない(self):
+        a = self.api
+        raised = 150 * 1024**3
+        a.state = {"monthLimit": {"month": "2026-12", "bytes": raised}}
+        a.points = [(NOW, 0)]
+        a.month_bytes_value = raised + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": raised})
+
+    def test_前の月に上限を超え月が変わってから停止を確認したとき新しい月の上限は上がらない(self):
+        a = self.api
+        a.now = datetime(2027, 1, 1, 8, 5, tzinfo=timezone.utc)
+        a.status = "TERMINATED"
+        a.state = {
+            "pendingStop": {
+                "at": "2027-01-01T07:55:00Z",
+                "bytes": 121 * 1024**3,
+                "cause": "month",
+                "limit": 120 * 1024**3,
+                "month": "2026-12",
+            }
+        }
+        a.month_bytes_value = 0
+        self.assertEqual(a.check(), 200)
+        self.assertNotIn("monthLimit", a.state)
+        self.assertIn("1 か月の送信量が 121GiB（上限 120GiB）", a.messages[0][1])
+        self.assertIn("再開した後の上限は 100GiB です", a.messages[0][1])
+        self.assertNotIn("再停止する", a.messages[0][1])
+
+    def test_停止を確認したときの合計が増えていれば増えた後の合計より大きい上限にする(self):
+        a = self.api
+        a.points = [(NOW, 0)]
+        a.month_bytes_value = 101 * 1024**3
+        orig_stop = a.stop_vm
+
+        def stop_and_grow():
+            orig_stop()
+            a.month_bytes_value = 112 * 1024**3
+
+        a.stop_vm = stop_and_grow
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.state["monthLimit"], {"month": "2026-12", "bytes": 120 * 1024**3})
+        self.assertIn("1 か月の送信量が 112GiB（上限 100GiB）", a.messages[0][1])
+        self.assertIn("再開した後の上限は 120GiB です", a.messages[0][1])
+
+    def test_month_bytesに渡す範囲は毎時0分から始まり1時間の倍数の長さになる(self):
+        cases = (
+            (datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc),
+             datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+             datetime(2026, 12, 28, 14, 0, tzinfo=timezone.utc)),
+            (datetime(2026, 12, 28, 13, 0, tzinfo=timezone.utc),
+             datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+             datetime(2026, 12, 28, 14, 0, tzinfo=timezone.utc)),
+            (datetime(2027, 1, 1, 7, 59, 59, tzinfo=timezone.utc),
+             datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+             datetime(2027, 1, 1, 8, 0, tzinfo=timezone.utc)),
+            (datetime(2027, 1, 1, 8, 0, tzinfo=timezone.utc),
+             datetime(2027, 1, 1, 8, 0, tzinfo=timezone.utc),
+             datetime(2027, 1, 1, 9, 0, tzinfo=timezone.utc)),
+        )
+        for now, expected_start, expected_end in cases:
+            with self.subTest(now=now):
+                a = FakeApi()
+                a.now = now
+                a.points = [(now, 0)]
+                self.assertEqual(a.check(), 200)
+                start, end = a.month_queries[-1]
+                self.assertEqual((start, end), (expected_start, expected_end))
+                self.assertEqual((start.minute, start.second, start.microsecond), (0, 0, 0))
+                self.assertEqual((end.minute, end.second, end.microsecond), (0, 0, 0))
+                self.assertGreater(end, start)
+                self.assertEqual(int((end - start).total_seconds()) % 3600, 0)
+
+    def test_設定した上限を下げて試した後に元に戻すと設定した上限で判定する(self):
+        a = self.api
+        a.points = [(NOW, 0)]
+        lowered = 100 * 1024**2
+        a.month_bytes_value = lowered + 1
+        self.assertEqual(a.check(ENV | {"MONTH_STOP_BYTES": str(lowered)}), 200)
+        self.assertEqual(a.stops, 1)
+        self.assertLess(a.state["monthLimit"]["bytes"], MONTH_LIMIT)
+        a.sleep(60)
+        a.started, a.status = a.now, "RUNNING"
+        a.month_bytes_value = MONTH_LIMIT
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 1)
+        a.month_bytes_value = MONTH_LIMIT + 1
+        self.assertEqual(a.check(), 200)
+        self.assertEqual(a.stops, 2)

@@ -50,6 +50,18 @@ variable "egress_stop_bytes" {
   }
 }
 
+variable "egress_month_stop_bytes" {
+  description = "1 か月の送信量がこのバイト数を超えたら VM を停止する"
+  type        = number
+  default     = 107374182400
+  nullable    = false
+
+  validation {
+    condition     = var.egress_month_stop_bytes >= 1 && var.egress_month_stop_bytes <= 107374182400 && floor(var.egress_month_stop_bytes) == var.egress_month_stop_bytes
+    error_message = "egress_month_stop_bytes は 1 以上 107374182400（100GiB）以下の整数にしてください。"
+  }
+}
+
 variable "test_project_id" {
   description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string
