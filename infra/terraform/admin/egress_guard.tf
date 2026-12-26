@@ -68,6 +68,28 @@ resource "google_storage_bucket_iam_member" "egress_state" {
   }
 }
 
+resource "google_storage_bucket_iam_member" "honeypot_config" {
+  bucket = google_storage_bucket.config.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.egress_guard.email}"
+
+  condition {
+    title      = "honeypot-guard-only"
+    expression = "resource.name == \"projects/_/buckets/${google_storage_bucket.config.name}/objects/honeypot-guard.json\""
+  }
+}
+
+resource "google_storage_bucket_iam_member" "honeypot_state" {
+  bucket = google_storage_bucket.state.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.egress_guard.email}"
+
+  condition {
+    title      = "honeypot-state-only"
+    expression = "resource.name == \"projects/_/buckets/${google_storage_bucket.state.name}/objects/honeypot-state.json\""
+  }
+}
+
 data "archive_file" "egress_guard_source" {
   type             = "zip"
   source_dir       = "${path.module}/../../egress-guard"
@@ -75,6 +97,7 @@ data "archive_file" "egress_guard_source" {
   output_file_mode = "0644"
   excludes = [
     "test_decide.py",
+    "test_honeypot.py",
     "requirements.in",
     "__pycache__",
     "**/__pycache__/**",
@@ -125,6 +148,7 @@ resource "google_cloudfunctions2_function" "egress_guard" {
       STOP_BYTES       = tostring(var.egress_stop_bytes)
       MONTH_STOP_BYTES = tostring(var.egress_month_stop_bytes)
       SIMULATE         = tostring(var.egress_simulate)
+      HONEYPOT_GUARD   = var.honeypot_guard
       CONFIG_BUCKET    = google_storage_bucket.config.name
       STATE_BUCKET     = google_storage_bucket.state.name
     }
@@ -143,6 +167,8 @@ resource "google_cloudfunctions2_function" "egress_guard" {
     google_project_iam_member.egress_read_metrics,
     google_storage_bucket_iam_member.egress_config,
     google_storage_bucket_iam_member.egress_state,
+    google_storage_bucket_iam_member.honeypot_config,
+    google_storage_bucket_iam_member.honeypot_state,
   ]
 }
 

@@ -62,6 +62,18 @@ variable "egress_month_stop_bytes" {
   }
 }
 
+variable "honeypot_guard" {
+  description = "ハニーポットの自動遮断の動作モード。off（無効）、simulate（遮断せず通知だけ）、on（自動遮断）から選ぶ"
+  type        = string
+  default     = "off"
+  nullable    = false
+
+  validation {
+    condition     = contains(["off", "simulate", "on"], var.honeypot_guard)
+    error_message = "honeypot_guard は off、simulate、on のいずれかにしてください。"
+  }
+}
+
 variable "test_project_id" {
   description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string
