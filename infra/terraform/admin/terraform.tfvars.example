@@ -23,3 +23,15 @@ egress_simulate = true
 
 # ハニーポットの自動遮断の動作モード。off（無効）、simulate（遮断せず通知だけ）、on（自動遮断）から選ぶ。
 # honeypot_guard = "off"
+
+# 外からの監視と自動復旧（ops-watch）の動作モード。off（リソースを作らない）、simulate（リセットせずテスト通知と Issue）、on（自動リセットも行う）から選ぶ。
+# ops_watch = "off"
+
+# ops-watch が外から確認するヘルスチェック URL（https:// のみ）。公開時に本番ドメインへ切り替える。
+# ops_site_url = "https://check.satsukiohta.dev/api/health"
+
+# ops-watch が本番 VM からのハートビートログを確認する Cloud Logging フィルター。空ならログの途絶を判定しない。
+# ops_log_heartbeat_filter = ""
+
+# ops-watch が Issue を作成・追記する GitHub リポジトリ（<owner>/<repo>）。
+# ops_issue_repo = "Satsuki-Labs/satsukiohta-portfolio-ops"

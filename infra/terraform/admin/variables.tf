@@ -74,6 +74,49 @@ variable "honeypot_guard" {
   }
 }
 
+variable "ops_watch" {
+  description = "外からの監視と自動復旧（ops-watch）の動作モード。off（リソースを作らない）、simulate（リセットせずテスト通知と Issue を作る）、on（自動リセットも行う）から選ぶ"
+  type        = string
+  default     = "off"
+  nullable    = false
+
+  validation {
+    condition     = contains(["off", "simulate", "on"], var.ops_watch)
+    error_message = "ops_watch は off、simulate、on のいずれかにしてください。"
+  }
+}
+
+variable "ops_site_url" {
+  description = "ops-watch が外から確認するヘルスチェック URL（https:// のみ）"
+  type        = string
+  default     = "https://check.satsukiohta.dev/api/health"
+  nullable    = false
+
+  validation {
+    condition     = startswith(var.ops_site_url, "https://") && can(regex("^https://[^/\\s]+(/\\S*)?$", var.ops_site_url))
+    error_message = "ops_site_url は https:// で始まる有効な URL にしてください。"
+  }
+}
+
+variable "ops_log_heartbeat_filter" {
+  description = "ops-watch が本番 VM からのハートビートログを確認する Cloud Logging フィルター。空ならログの途絶を判定しない"
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "ops_issue_repo" {
+  description = "ops-watch が Issue を作成・追記する GitHub リポジトリ（<owner>/<repo>）"
+  type        = string
+  default     = "Satsuki-Labs/satsukiohta-portfolio-ops"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$", var.ops_issue_repo)) && !endswith(var.ops_issue_repo, "/.") && !endswith(var.ops_issue_repo, "/..")
+    error_message = "ops_issue_repo は <owner>/<repo> の形式にしてください。"
+  }
+}
+
 variable "test_project_id" {
   description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string
