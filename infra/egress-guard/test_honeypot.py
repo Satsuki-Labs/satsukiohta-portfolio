@@ -833,33 +833,43 @@ class HoneypotTest(unittest.TestCase):
         self.assertEqual(h.hp_state["lastSimulateNotification"], other)
         self.assertTrue(h.hp_state["gatewayDisabled"])
 
-    def test_状態の書き込みが反映されたかわからないまま失敗しても遮断と通知を繰り返さない(self):
-        # 失敗させる書き込み：1 回目は pendingCut、2 回目は unsentCut を書いたところ。
-        for failing_write in (1, 2):
-            with self.subTest(failing_write=failing_write):
-                h = Harness()
-                h.metrics_data[DROPS_METRIC] = [(NOW - timedelta(minutes=1), DROPS_LIMIT)]
-                orig_write = h.write_hp_state
-                writes = 0
+    def test_状態の書き込みが反映された後に失敗しても遮断と通知を繰り返さない(self):
+        old = {"at": utc(NOW - timedelta(hours=1)), "cause": DROPS_METRIC, "value": 1}
+        states = (
+            {},
+            {"pendingCut": old},
+            {"unsentCut": old, "countFrom": utc(NOW - timedelta(minutes=30))},
+        )
+        # Cloud Storage のライブラリが再試行すると、反映された書き込みが世代の衝突になる。
+        for state in states:
+            for error in (OSError, StateConflictError):
+                for failing_write in (1, 2):
+                    with self.subTest(state=state, error=error, failing_write=failing_write):
+                        h = Harness()
+                        h.hp_state = deepcopy(state)
+                        h.metrics_data[DROPS_METRIC] = [(NOW - timedelta(minutes=1), DROPS_LIMIT)]
+                        orig_write = h.write_hp_state
+                        writes = 0
 
-                def write_then_fail(state, generation):
-                    nonlocal writes
-                    writes += 1
-                    result = orig_write(state, generation)
-                    if writes == failing_write:
-                        raise OSError
-                    return result
+                        def write_then_fail(state_, generation):
+                            nonlocal writes
+                            writes += 1
+                            result = orig_write(state_, generation)
+                            if writes == failing_write:
+                                raise error
+                            return result
 
-                h.write_hp_state = write_then_fail
-                self.assertEqual(h.run_all(), 200)
-                self.assertEqual(h.hp_state, {"gatewayDisabled": True})
-                h.sleep(300)
-                h.points = [(h.now, 0)]
-                h.gateway_enabled = True
-                h.metrics_data = {PACKETS_METRIC: [(h.now, 1)]}
-                self.assertEqual(h.run_all(), 200)
-                self.assertEqual(h.disable_calls, 1)
-                self.assertEqual(len(h.messages), 1)
+                        h.write_hp_state = write_then_fail
+                        self.assertEqual(h.run_all(), 200)
+                        self.assertEqual(h.hp_state.keys() - {"countFrom"}, {"gatewayDisabled"})
+                        sent = len(h.messages)
+                        h.sleep(300)
+                        h.points = [(h.now, 0)]
+                        h.gateway_enabled = True
+                        h.metrics_data = {PACKETS_METRIC: [(h.now, 1)]}
+                        self.assertEqual(h.run_all(), 200)
+                        self.assertEqual(h.disable_calls, 1)
+                        self.assertEqual(len(h.messages), sent)
 
 
 class OracleClientTest(unittest.TestCase):

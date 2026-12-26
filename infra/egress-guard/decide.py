@@ -34,54 +34,54 @@ class StateStore:
         self._on_error = on_error
         self.data = {}
         self.saved = {}
+        self.attempts = []  # 書き込もうとして、反映されたかがわからない内容
         self.generation = 0
-        self.keys = set()  # 最後に保存できてから、一度でも持っていた項目
-        self.unsure = False  # 書き込みに失敗し、反映されたかがわからない
 
     def _load_validated(self):
         data, generation = self._read()
         self._validate(data)
         return data, generation
 
+    def _put(self, data):
+        self.attempts.append(deepcopy(data))
+        self.generation = self._write(data, self.generation)
+
     def load(self):
         try:
             self.data, self.generation = self._load_validated()
             self.saved = deepcopy(self.data)
-            self.keys = set(self.data)
             return True
         except Exception as exc:
             self._on_error("read_state", exc)
             return False
 
     def save(self):
-        if self.data == self.saved and not self.unsure:
+        if self.data == self.saved and not self.attempts:
             return
-        self.keys |= self.data.keys()
         try:
             try:
-                self.generation = self._write(self.data, self.generation)
+                self._put(self.data)
             except StateConflictError:
                 # 他の実行の変更は残し、今回の変更だけを新しい世代に適用する。
+                # 失敗した書き込みが反映されていることもあるので、書き込もうとした内容とも比べる。
                 latest, self.generation = self._load_validated()
+                known = [self.saved, *self.attempts]
                 merged = deepcopy(latest)
-                for key in self.keys - self.data.keys():
-                    if key not in self.saved or latest.get(key) == self.saved[key]:
+                for key in set().union(*known) - self.data.keys():
+                    if key not in self.saved or any(latest.get(key) == old.get(key) for old in known):
                         merged.pop(key, None)
                 for key, value in self.data.items():
-                    if value != self.saved.get(key):
+                    if any(value != old.get(key) for old in known):
                         merged[key] = deepcopy(value)
                 # 手動で引き上げた上限を、古い状態から計算した値で下げない。
                 ours, theirs = merged.get("monthLimit"), latest.get("monthLimit")
                 if ours and theirs and ours["month"] == theirs["month"]:
                     merged["monthLimit"] = max(ours, theirs, key=lambda r: r["bytes"])
-                self.saved, self.data = latest, merged
+                self.saved, self.data, self.attempts = latest, merged, []
                 if merged != latest:
-                    self.generation = self._write(merged, self.generation)
-            self.saved = deepcopy(self.data)
-            self.keys = set(self.data)
-            self.unsure = False
+                    self._put(merged)
+            self.saved, self.attempts = deepcopy(self.data), []
         except Exception as exc:
-            self.unsure = True
             self._on_error("write_state", exc)
 
 
