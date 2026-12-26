@@ -396,7 +396,7 @@ class Api:
             }
             items = self._github_request("GET", url, token, params=params, retry=True).json()
             for item in items:
-                if marker_tag in (item.get("body") or ""):
+                if "pull_request" not in item and marker_tag in (item.get("body") or ""):
                     return item["number"]
             if len(items) < _ISSUES_PER_PAGE:
                 break

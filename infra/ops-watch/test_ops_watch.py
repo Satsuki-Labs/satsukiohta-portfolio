@@ -520,7 +520,7 @@ class OpsWatchTest(unittest.TestCase):
                 if issues:
                     self.assertIn("復旧", a.issues[0]["comments"][-1])
 
-    # egress-guard の停止が続いている間に、VM の状態を一時的に読めなくても通知しない
+    # 自動停止（egress-guard、billing-guard）が続いている間に、VM の状態を一時的に読めなくても通知しない
     def test_自動停止の間にVMの状態を読めなくなっても通知もIssueへの追記もしない(self):
         a = FakeApi()
         a.site_ok = False
