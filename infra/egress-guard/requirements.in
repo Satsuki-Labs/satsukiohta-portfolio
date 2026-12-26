@@ -4,3 +4,4 @@ functions-framework
 google-auth
 requests
 google-cloud-storage
+cryptography

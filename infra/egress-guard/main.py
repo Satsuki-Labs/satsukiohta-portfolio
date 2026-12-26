@@ -15,6 +15,8 @@ from google.cloud.storage.retry import DEFAULT_RETRY
 import requests
 
 from decide import Config, StateConflictError, handle_request, timestamp, utc
+from honeypot import run_honeypot
+from oracle import OracleClient
 
 _GCS = {"timeout": 10, "retry": DEFAULT_RETRY.with_timeout(20.0)}
 _TIMEOUT = 15
@@ -116,20 +118,20 @@ class Api:
                 total += int(point["value"]["int64Value"])
         return total
 
-    def read_config(self):
-        blob = self.storage.bucket(self.cfg.config_bucket).blob("egress-notify.json")
+    def read_config(self, name="egress-notify.json"):
+        blob = self.storage.bucket(self.cfg.config_bucket).blob(name)
         return json.loads(blob.download_as_text(encoding="utf-8", **_GCS))
 
-    def read_state(self):
-        blob = self.storage.bucket(self.cfg.state_bucket).blob("egress-state.json")
+    def read_state(self, name="egress-state.json"):
+        blob = self.storage.bucket(self.cfg.state_bucket).blob(name)
         try:
             content = blob.download_as_text(encoding="utf-8", **_GCS)
         except exceptions.NotFound:
             return {}, 0
         return json.loads(content), int(blob.generation)
 
-    def write_state(self, state, generation):
-        blob = self.storage.bucket(self.cfg.state_bucket).blob("egress-state.json")
+    def write_state(self, state, generation, name="egress-state.json"):
+        blob = self.storage.bucket(self.cfg.state_bucket).blob(name)
         try:
             blob.upload_from_string(
                 json.dumps(state), content_type="application/json",
@@ -152,10 +154,34 @@ class Api:
             raise RuntimeError("ping")
 
 
+def _run_honeypot(env, check, deadline):
+    return run_honeypot(
+        env.get("HONEYPOT_GUARD"),
+        check.cfg.admin,
+        read_state=lambda: check.api.read_state("honeypot-state.json"),
+        write_state=lambda state, gen: check.api.write_state(state, gen, "honeypot-state.json"),
+        read_config=lambda: check.api.read_config("honeypot-guard.json"),
+        oracle_factory=lambda cfg: OracleClient(
+            cfg, deadline=deadline, now=check.now, sleep=check.sleep
+        ),
+        send=check.send,
+        now=check.now,
+        sleep=check.sleep,
+        log=check.log,
+        deadline=deadline,
+    )
+
+
 @functions_framework.http
 def check_egress(request):
     try:
-        code = handle_request(os.environ, Api, lambda: datetime.now(timezone.utc), time.sleep)
+        code = handle_request(
+            os.environ,
+            Api,
+            lambda: datetime.now(timezone.utc),
+            time.sleep,
+            honeypot=_run_honeypot,
+        )
     except Exception as exc:
         # 例外の本文には通知先の URL が含まれることがある。
         print(f"ERROR: unexpected {type(exc).__name__}")

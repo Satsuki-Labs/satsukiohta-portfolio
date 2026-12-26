@@ -1,5 +1,6 @@
 """送信量に基づく停止の判定、状態の更新、Slack 通知。"""
 
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
@@ -9,12 +10,79 @@ JST = timezone(timedelta(hours=9))
 NOTIFY_INTERVAL = timedelta(hours=6)
 FRESHNESS = timedelta(minutes=15)
 STOP_TIMEOUT = timedelta(minutes=10)
+HONEYPOT_SKIP_AFTER = timedelta(seconds=200)
+HONEYPOT_DEADLINE = timedelta(seconds=250)
 MONTH_STEP = 10 * 1024**3
 MONTH_PATTERN = r"\d{4}-(?:0[1-9]|1[0-2])"
 
 
 class StateConflictError(Exception):
     """読み取った後に状態ファイルの世代が変わった。"""
+
+
+class Timeout(TimeoutError):
+    """制限時間に達した。"""
+
+
+class StateStore:
+    """状態ファイルの読み書きと、世代衝突時のマージを扱う。"""
+
+    def __init__(self, read_fn, write_fn, validate_fn, on_error):
+        self._read = read_fn
+        self._write = write_fn
+        self._validate = validate_fn
+        self._on_error = on_error
+        self.data = {}
+        self.saved = {}
+        self.attempts = []  # 書き込もうとして、反映されたかがわからない内容
+        self.generation = 0
+
+    def _load_validated(self):
+        data, generation = self._read()
+        self._validate(data)
+        return data, generation
+
+    def _put(self, data):
+        self.attempts.append(deepcopy(data))
+        self.generation = self._write(data, self.generation)
+
+    def load(self):
+        try:
+            self.data, self.generation = self._load_validated()
+            self.saved = deepcopy(self.data)
+            return True
+        except Exception as exc:
+            self._on_error("read_state", exc)
+            return False
+
+    def save(self):
+        if self.data == self.saved and not self.attempts:
+            return
+        try:
+            try:
+                self._put(self.data)
+            except StateConflictError:
+                # 他の実行の変更は残し、今回の変更だけを新しい世代に適用する。
+                # 失敗した書き込みが反映されていることもあるので、書き込もうとした内容とも比べる。
+                latest, self.generation = self._load_validated()
+                known = [self.saved, *self.attempts]
+                merged = deepcopy(latest)
+                for key in set().union(*known) - self.data.keys():
+                    if key not in self.saved or any(latest.get(key) == old.get(key) for old in known):
+                        merged.pop(key, None)
+                for key, value in self.data.items():
+                    if any(value != old.get(key) for old in known):
+                        merged[key] = deepcopy(value)
+                # 手動で引き上げた上限を、古い状態から計算した値で下げない。
+                ours, theirs = merged.get("monthLimit"), latest.get("monthLimit")
+                if ours and theirs and ours["month"] == theirs["month"]:
+                    merged["monthLimit"] = max(ours, theirs, key=lambda r: r["bytes"])
+                self.saved, self.data, self.attempts = latest, merged, []
+                if merged != latest:
+                    self._put(merged)
+            self.saved, self.attempts = deepcopy(self.data), []
+        except Exception as exc:
+            self._on_error("write_state", exc)
 
 
 @dataclass(frozen=True)
@@ -287,46 +355,24 @@ class Check:
         self.month_limit = cfg.month_limit
         self.month = None
         self.start = now() - timedelta(days=1)
-        self.state = {}
-        self.saved = {}
-        self.generation = 0
+        self.store = StateStore(
+            lambda: self.api.read_state(),
+            lambda state, gen: self.api.write_state(state, gen),
+            lambda d: validate_state(d, self.now()),
+            self.error,
+        )
         self.notify = None
+
+    @property
+    def state(self):
+        return self.store.data
 
     def error(self, action, exc=None):
         self.healthy = False
         self.log(f"ERROR: {action} {error_name(exc) if exc else ''}".rstrip())
 
-    def read(self):
-        data, generation = self.api.read_state()
-        validate_state(data, self.now())
-        return data, generation
-
     def save(self):
-        if self.state == self.saved:
-            return
-        try:
-            try:
-                self.generation = self.api.write_state(self.state, self.generation)
-            except StateConflictError:
-                # 他の実行の変更は残し、今回の変更だけを新しい世代に適用する。
-                latest, self.generation = self.read()
-                merged = latest.copy()
-                for key in self.saved.keys() - self.state.keys():
-                    if latest.get(key) == self.saved[key]:
-                        merged.pop(key, None)
-                for key, value in self.state.items():
-                    if value != self.saved.get(key):
-                        merged[key] = value
-                # 手動で引き上げた上限を、古い状態から計算した値で下げない。
-                ours, theirs = merged.get("monthLimit"), latest.get("monthLimit")
-                if ours and theirs and ours["month"] == theirs["month"]:
-                    merged["monthLimit"] = max(ours, theirs, key=lambda r: r["bytes"])
-                self.saved, self.state = latest, merged
-                if merged != latest:
-                    self.generation = self.api.write_state(merged, self.generation)
-            self.saved = self.state.copy()
-        except Exception as exc:
-            self.error("write_state", exc)
+        self.store.save()
 
     def load_notify(self):
         if self.notify is None:
@@ -467,11 +513,7 @@ class Check:
         return "simulate", 200
 
     def decide(self):
-        try:
-            self.state, self.generation = self.read()
-            self.saved = self.state.copy()
-        except Exception as exc:
-            self.error("read_state", exc)
+        self.store.load()
 
         try:
             vm = self.api.get_vm()
@@ -553,24 +595,47 @@ class Check:
             self.send_unsent()
         return "below_limit", 200
 
-    def run(self):
-        action, code = self.decide()
-        self.save()
-        self.log(f"status={self.status} bytes={self.day_total} monthBytes={self.month_total} "
-                 f"countFrom={utc(self.start)} limit={self.cfg.limit} "
-                 f"monthLimit={self.month_limit} action={action}")
+    def send_ping(self):
         if self.healthy:
             try:
                 self.api.ping(self.load_notify()["healthcheck_url"])
             except Exception as exc:
                 self.error("config_or_ping", exc)
+
+    def run(self, ping=True):
+        action, code = self.decide()
+        self.save()
+        self.log(f"status={self.status} bytes={self.day_total} monthBytes={self.month_total} "
+                 f"countFrom={utc(self.start)} limit={self.cfg.limit} "
+                 f"monthLimit={self.month_limit} action={action}")
+        if ping:
+            self.send_ping()
         return code
 
 
-def handle_request(env, api_factory, now, sleep, log=print):
+def handle_request(env, api_factory, now, sleep, log=print, honeypot=None):
     try:
         cfg = parse_env(env)
     except (TypeError, ValueError):
         log("ERROR: invalid_environment")
         return 500
-    return Check(cfg, api_factory(cfg), now, sleep, log).run()
+    started = now()
+    check = Check(cfg, api_factory(cfg), now, sleep, log)
+    code = check.run(ping=False)
+    if honeypot is not None:
+        if now() - started >= HONEYPOT_SKIP_AFTER:
+            if env.get("HONEYPOT_GUARD") != "off":
+                log("honeypot action=skipped_time_limit")
+        else:
+            deadline = started + HONEYPOT_DEADLINE
+            try:
+                hp_code, hp_healthy = honeypot(env, check, deadline)
+            except Exception as exc:
+                check.error("honeypot_unexpected", exc)
+            else:
+                if hp_code != 200:
+                    code = 500
+                if not hp_healthy:
+                    check.healthy = False
+    check.send_ping()
+    return code

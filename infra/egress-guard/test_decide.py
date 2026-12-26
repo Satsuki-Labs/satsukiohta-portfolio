@@ -681,6 +681,38 @@ class EgressTest(unittest.TestCase):
         self.assertEqual(a.state["monthLimit"], raised)
         self.assertIn("countFrom", a.state)
 
+    def test_前回の停止の記録を更新する書き込みが反映された後に失敗しても停止の通知を繰り返さない(self):
+        # 世代の衝突の後の読み直しも失敗すると、書き込もうとした内容を次の保存まで持ち越す。
+        for error, reread_fails in ((OSError, False), (StateConflictError, False), (StateConflictError, True)):
+            for failing_write in (1, 2, 3):
+                with self.subTest(error=error, reread_fails=reread_fails, failing_write=failing_write):
+                    a = FakeApi()
+                    a.points = [(NOW, LIMIT + 2)]
+                    a.state = {"pendingStop": {"at": utc(NOW - timedelta(minutes=5)), "bytes": LIMIT + 1}}
+                    orig_write, orig_read = a.write_state, a.read_state
+                    writes = 0
+
+                    def write_then_fail(state, generation):
+                        nonlocal writes
+                        writes += 1
+                        result = orig_write(state, generation)
+                        if writes == failing_write:
+                            a.read_error = reread_fails
+                            raise error
+                        return result
+
+                    def read_once_failing():
+                        try:
+                            return orig_read()
+                        finally:
+                            a.read_error = False
+
+                    a.write_state, a.read_state = write_then_fail, read_once_failing
+                    self.assertEqual(a.check(), 200)
+                    self.assertEqual(a.state.keys(), {"countFrom"})
+                    self.assertEqual(a.check(), 200)
+                    self.assertEqual((a.stops, len(a.messages)), (1, 1))
+
     def test_前の月に上限を超え月が変わってから停止を確認したとき新しい月の上限は上がらない(self):
         a = self.api
         a.now = datetime(2027, 1, 1, 8, 5, tzinfo=timezone.utc)
