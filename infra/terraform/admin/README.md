@@ -1,13 +1,14 @@
 # 管理用環境（admin）の Terraform 手順
 
-Google Cloud の管理用プロジェクトに、予算と 3 つの Cloud Run functions（第2世代）を構築します（`ops_watch` が既定の `"off"` のときは 2 つ）。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
+Google Cloud の管理用プロジェクトに、予算と 4 つの Cloud Run functions（第2世代）を構築します（`ops_watch`・`ops_button` が既定の `"off"` のときは 2 つ）。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
 
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 - `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
-- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセットせずテスト通知とテスト Issue）、`on`（自動リセットも行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
+- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_auto_stop = true` かつ返事がない場合に本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
+- `ops-button` は Slack のボタン操作（Interactivity）を受け取る HTTPS 関数です。Slack の署名・タイムスタンプ・許可されたユーザー ID を検証し、本番 VM の停止要求または「自分の操作」の記録を行います。動作は `ops_button` で `off`（リソースを作らない。既定）、`simulate`（検証・記録・テスト返信のみ）、`on`（本番 VM を停止）から選びます。設定用バケットの `ops-button.json` と、状態用バケットの `ops-button-state.json` を使います。
 
-請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
+請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL・Signing Secret・ユーザー ID、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
 
 ## 前提
 
@@ -164,6 +165,90 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
 - **費用**：Cloud Scheduler のジョブが 1 つ増えます。請求先アカウント全体でジョブが 3 つを超えている場合、超過分 1 つにつき月 $0.10（約 ¥16）かかります。
 - **戻し方**：`ops_watch = "off"` にして `plan` / `apply` します。急ぐときは、下の「本番の VM で作業する前と後」の手順で Cloud Scheduler のジョブ `ops-watch` を一時停止します。
+
+## ops-button をデプロイする手順
+
+`ops-button` は既定で `ops_button = "off"`（リソースを作らない）になっています。`ops-watch` のデプロイが終わった後に、次の順番で進めます。
+
+1. 普段の費用は無料枠内の見込みです。外部に公開する URL のため、リクエスト数が急増した場合は `ops-watch` が検知して Slack に通知します。
+2. Slack のアカウントで二要素認証（2FA）が有効になっていることを確認します（無効であれば先に有効にします）。
+3. 本番 VM の通知に使う Slack アプリの Basic Information 画面で Signing Secret を表示してパスワードマネージャーに保存し、Slack のプロフィールメニューから自分のユーザー ID をコピーします。
+4. `terraform.tfvars` に `ops_button = "simulate"` と `ops_button_user_id` を足し、`terraform plan` で `billing-guard` や `egress-guard` に意図しない変更がないことを確認してから `terraform apply` を実行します。`allUsers` への IAM 割り当てが組織のポリシーで拒否された場合は、先に進まずに原因を確認します。
+5. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、設定用バケットに `ops-button.json` を配置します。同じコマンドの中で、状態用バケットに `ops-button-state.json` がなければ `{}` を作成します。値は履歴やローカルファイルに残しません。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "設定用バケット名を取得できません" }
+  $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "状態用バケット名を取得できません" }
+  $secretInput = Read-Host "ops-button の signing_secret" -AsSecureString
+  $signingSecret = [Net.NetworkCredential]::new("", $secretInput).Password.Trim()
+  if ($signingSecret -notmatch '^[A-Za-z0-9]{32,}$') { throw "signing_secret は英数字 32 文字以上である必要があります" }
+  @{ signing_secret = $signingSecret } | ConvertTo-Json -Compress | gcloud storage cp - "gs://$configBucket/ops-button.json"
+  if ($LASTEXITCODE -ne 0) { throw "ops-button.json を配置できません" }
+
+  $stateFile = "gs://$stateBucket/ops-button-state.json"
+  # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
+  $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
+  if ($LASTEXITCODE -eq 0) {
+    "ops-button-state.json は既に存在するため変更しません"
+  } elseif ($lsOutput -match "matched no objects") {
+    "{}" | gcloud storage cp - $stateFile
+    if ($LASTEXITCODE -ne 0) { throw "ops-button-state.json を初期化できません" }
+    "ops-button-state.json を {} で作成しました"
+  } else {
+    throw "ops-button-state.json の存在確認に失敗しました: $lsOutput"
+  }
+}
+```
+
+6. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、`ops-button` の Request URL を画面に表示せずクリップボードへコピーします。その後、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を有効にし、Request URL 欄に貼り付けて保存します。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $url = (terraform output -raw ops_button_url | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $url -notmatch '^https://') { throw "ops_button_url を取得できません" }
+  Set-Clipboard -Value $url
+  "Request URL をクリップボードにコピーしました"
+}
+```
+
+7. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、緊急停止ボタンのみのメッセージを Slack チャンネルへ投稿します（設定用バケットの `ops-notify.json` から Webhook URL を読み取り、値を画面に表示せず `../../ops-button/pinned-message.json` を UTF-8 で送信します）。投稿されたメッセージを Slack 上でピン留めし、ボタンを押して「テスト」と付いた返信が届くことを確認します。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "設定用バケット名を取得できません" }
+  $rawConfig = gcloud storage cat "gs://$configBucket/ops-notify.json" | Out-String
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawConfig)) { throw "ops-notify.json を取得できません" }
+  $webhookUrl = ($rawConfig | ConvertFrom-Json).slack_webhook_url
+  if ($webhookUrl -notmatch '^https://[^/]+/') { throw "slack_webhook_url が不正です" }
+  $payloadPath = Resolve-Path "../../ops-button/pinned-message.json"
+  $bodyBytes = [System.IO.File]::ReadAllBytes($payloadPath)
+  $resp = Invoke-WebRequest -Method Post -Uri $webhookUrl -ContentType "application/json; charset=utf-8" -Body $bodyBytes -MaximumRedirection 0 -TimeoutSec 15 -UseBasicParsing
+  if ($resp.StatusCode -ne 200) { throw "投稿に失敗しました: HTTP $($resp.StatusCode)" }
+  "ピン留め用のメッセージを投稿しました"
+}
+```
+
+8. `ops-button` のログで、しばらく呼び出していない状態（コールドスタート）と連続して押したときの両方の応答時間が 3 秒以内であること、および `ops-watch` のハートビートが継続していることを確認します（3 秒を超える場合は vCPU の増量を検討します）。
+9. `terraform.tfvars` の `ops_test_alert` に任意の値を入れて `plan` / `apply` し、1 通目の通知が届いたら「自分の操作」を押して対象 Issue が閉じることを確認します。次に `ops_test_alert` を別の値に変えてもう一度 `plan` / `apply` し、ボタンを押さずに約 5 分後に 2 通目が届くこと、および自動停止が有効であれば停止していた旨が Issue に記録されることを確認します。終わったら `ops_test_alert = ""` に戻して `plan` / `apply` します。
+10. `terraform.tfvars` を `ops_button = "on"` にして `plan` / `apply` します。サイトを止めてよい時間帯に、ピン留めしたボタンから本番 VM を実際に停止し、約 5 分以内に停止確認の投稿が届くことを確認します。その後 Google Cloud コンソールから VM を起動し、サイトが HTTP 200 を返すことを確認します。
+
+- **自動停止（`ops_auto_stop`）**：最初は `false` のままにします。検知処理の実装後に誤検知がないことを確認してから `true` に切り替え、`ops_test_alert` で実際に停止することを 1 回確認します。
+- **戻し方**：`ops_auto_stop = false` にしてから `ops_button = "off"` にして `plan` / `apply` します。`ops_button = "off"` にするとカスタムロールも削除され、削除から 7 日を過ぎると最大で約 44 日間は同じ ID で作り直せなくなるため注意してください。急ぐときは、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を無効にします。
+
+## `ops-button` の Signing Secret を更新する手順
+
+Signing Secret を再生成して切り替えるときは、次の順番で行います。
+
+1. Slack アプリの Basic Information 画面で Signing Secret を再生成し、新しい値をコピーします。
+2. 上の「`ops-button` をデプロイする手順」の手順 5 の PowerShell コマンドを再実行し、`ops-button.json` を新しい Signing Secret で置き換えます（既存の `ops-button-state.json` は変更されません）。
+3. 関数は Signing Secret をメモリに 1 時間キャッシュするため、置き換えた直後に新しい Signing Secret を反映したい場合は関数を作り直すか、1 時間待ってから動作確認します。
 
 ## 本番の VM で作業する前と後（ops-watch の一時停止と再開）
 

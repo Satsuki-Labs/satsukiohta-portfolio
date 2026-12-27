@@ -47,12 +47,24 @@ STOP_AUDIT_METHODS = frozenset({
 
 _METHOD_PREFIX_RE = re.compile(r"^(?:v1|beta|alpha)\.")
 _SAFE_ERROR_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_INTRUSION_ISSUE_KEY_RE = re.compile(r"^intrusion-[A-Za-z0-9_-]{8,64}$")
+
+STATIC_ISSUE_KINDS = ("outage", "guard_stop", "log_gap", "button_flood")
 
 ISSUE_TITLES = {
     "outage": "サイトが停止しました",
     "guard_stop": "自動停止により VM が停止しました",
     "log_gap": "prod の VM から調査用のログが届かなくなりました",
+    "button_flood": "ops-button へのリクエスト数の急増",
+    "intrusion_vm": "prod の VM で見覚えのない変更・ログインを検知",
+    "intrusion_account": "アカウントの権限・重要な設定の変更を検知",
 }
+
+
+def is_valid_issue_kind(kind: Any) -> bool:
+    if not isinstance(kind, str):
+        return False
+    return kind in STATIC_ISSUE_KINDS or bool(_INTRUSION_ISSUE_KEY_RE.fullmatch(kind))
 
 
 def parse_timestamp(value: str) -> datetime:
@@ -216,9 +228,16 @@ def format_sent_bytes_line(metrics: dict[str, Any]) -> str:
     return format_bytes_human(sent)
 
 
-def issue_title(kind: str, simulate: bool) -> str:
-    base = ISSUE_TITLES[kind]
-    prefix = "[ops-watch / テスト]" if simulate else "[ops-watch]"
+def issue_title(
+    kind: str,
+    simulate: bool,
+    *,
+    title_kind: str | None = None,
+    is_test: bool = False,
+) -> str:
+    base_key = title_kind if title_kind is not None else kind
+    base = ISSUE_TITLES[base_key]
+    prefix = "[ops-watch / テスト]" if (simulate or is_test) else "[ops-watch]"
     return f"{prefix} {base}"
 
 
@@ -375,17 +394,22 @@ def sync_issues(
     past_deadline: Any,
     on_error: Any,
 ) -> None:
-    """pending にある Issue の作成・追記を GitHub へ反映する。"""
+    """pending にある Issue の作成・追記・クローズを GitHub へ反映する。"""
     issues = state.get("issues")
     if not isinstance(issues, dict):
         return
 
-    for kind in ("outage", "guard_stop", "log_gap"):
+    ordered_kinds = [k for k in STATIC_ISSUE_KINDS if k in issues]
+    ordered_kinds.extend(k for k in issues if k not in STATIC_ISSUE_KINDS)
+
+    for kind in ordered_kinds:
         rec = issues.get(kind)
         if not isinstance(rec, dict):
             continue
         pending = rec.get("pending")
-        if not isinstance(pending, list) or not pending:
+        has_pending = isinstance(pending, list) and bool(pending)
+        close_pending = bool(rec.get("closePending"))
+        if not has_pending and not close_pending:
             continue
 
         if past_deadline():
@@ -398,7 +422,7 @@ def sync_issues(
         marker = rec["marker"]
         marker_tag = marker_comment(marker)
 
-        if rec.get("number") is None:
+        if rec.get("number") is None and has_pending:
             previously_attempted = bool(rec.get("createAttempted"))
             if not previously_attempted:
                 rec["createAttempted"] = True
@@ -435,7 +459,12 @@ def sync_issues(
                 try:
                     created = api.create_issue(
                         token,
-                        issue_title(kind, simulate),
+                        issue_title(
+                            kind,
+                            simulate,
+                            title_kind=rec.get("titleKind"),
+                            is_test=bool(rec.get("isTest")),
+                        ),
                         first_body,
                     )
                 except Exception as exc:
@@ -447,7 +476,7 @@ def sync_issues(
                 rec["lastPostedAt"] = format_utc(now)
                 save_state()
 
-        while pending:
+        while isinstance(pending, list) and pending and rec.get("number") is not None:
             if past_deadline():
                 on_error("github_deadline")
                 return
@@ -458,4 +487,21 @@ def sync_issues(
                 break
             pending.pop(0)
             rec["lastPostedAt"] = format_utc(now)
+            save_state()
+
+        if (
+            rec.get("closePending")
+            and rec.get("number") is not None
+            and (not isinstance(pending, list) or not pending)
+        ):
+            if past_deadline():
+                on_error("github_deadline")
+                return
+            try:
+                api.close_issue(token, int(rec["number"]))
+            except Exception as exc:
+                on_error("github_close_issue", exc)
+                continue
+            rec.pop("closePending", None)
+            rec["closedAt"] = format_utc(now)
             save_state()

@@ -22,6 +22,7 @@ from issues import format_utc, parse_timestamp
 
 _GCS = {"timeout": 10, "retry": DEFAULT_RETRY.with_timeout(20.0)}
 _TIMEOUT = 15
+_BUTTON_HEALTH_TIMEOUT = 10
 _SITE_MAX_BYTES = 1024
 _USER_AGENT = "portfolio-ops-watch"
 _GITHUB_API_VERSION = "2026-03-10"
@@ -29,6 +30,9 @@ _CONFIG_CACHE_TTL_SECONDS = 3600
 _MAX_LOG_PAGES = 10
 _MAX_ISSUE_PAGES = 10
 _ISSUES_PER_PAGE = 100
+
+# 検知処理の登録先。今後の実装でここに検知関数を追加する。
+DETECTORS: tuple = ()
 
 # モジュール変数で ops-notify.json を 1 時間キャッシュする。
 _CONFIG_CACHE: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
@@ -133,6 +137,18 @@ class Api:
     def reset_vm(self) -> None:
         self._gcp_request("POST", f"{self.instance_url}/reset", retry=False)
 
+    def stop_vm(self) -> None:
+        self._gcp_request("POST", f"{self.instance_url}/stop", retry=False)
+
+    def check_button_health(self, url: str) -> bool:
+        response = requests.get(
+            url,
+            headers={"User-Agent": _USER_AGENT},
+            timeout=_BUTTON_HEALTH_TIMEOUT,
+            allow_redirects=False,
+        )
+        return response.status_code == 200
+
     def _list_log_entries(
         self,
         filter_expr: str,
@@ -190,8 +206,9 @@ class Api:
         page = self._gcp_request("POST", url, json_body=body, retry=True).json()
         return bool(page.get("entries"))
 
-    def _time_series(self, params: dict[str, Any]):
-        url = f"https://monitoring.googleapis.com/v3/projects/{self.cfg.prod}/timeSeries"
+    def _time_series(self, params: dict[str, Any], *, project: str | None = None):
+        target_project = self.cfg.prod if project is None else project
+        url = f"https://monitoring.googleapis.com/v3/projects/{target_project}/timeSeries"
         query = dict(params)
         while True:
             page = self._gcp_request("GET", url, params=query, retry=True).json()
@@ -277,6 +294,30 @@ class Api:
                     total += int(val_obj["doubleValue"])
         return total
 
+    def read_button_request_count(self, start: datetime, end: datetime) -> int:
+        params = {
+            "filter": (
+                'metric.type="run.googleapis.com/request_count" '
+                'AND resource.type="cloud_run_revision" '
+                'AND resource.labels.service_name="ops-button"'
+            ),
+            "interval.startTime": format_utc(start),
+            "interval.endTime": format_utc(end),
+            "aggregation.alignmentPeriod": "3600s",
+            "aggregation.perSeriesAligner": "ALIGN_DELTA",
+            "aggregation.crossSeriesReducer": "REDUCE_SUM",
+            "view": "FULL",
+        }
+        total = 0
+        for series in self._time_series(params, project=self.cfg.admin):
+            for point in series.get("points", []):
+                val_obj = point.get("value", {})
+                if "int64Value" in val_obj:
+                    total += int(val_obj["int64Value"])
+                elif "doubleValue" in val_obj:
+                    total += int(val_obj["doubleValue"])
+        return total
+
     def read_config(self, name: str = "ops-notify.json") -> dict[str, str]:
         cache_key = (self.cfg.config_bucket, name)
         now_mono = self._clock()
@@ -302,6 +343,11 @@ class Api:
 
     def read_month_state(self) -> dict[str, Any] | None:
         return self._read_other_state("month-state.json")
+
+    def read_button_state(self) -> dict[str, Any]:
+        blob = self.storage.bucket(self.cfg.state_bucket).blob("ops-button-state.json")
+        content = blob.download_as_text(encoding="utf-8", **_GCS)
+        return json.loads(content)
 
     def _read_other_state(self, name: str) -> dict[str, Any] | None:
         blob = self.storage.bucket(self.cfg.state_bucket).blob(name)
@@ -424,9 +470,22 @@ class Api:
             retry=False,
         )
 
-    def slack(self, url: str, text: str) -> None:
+    def close_issue(self, token: str, number: int) -> None:
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues/{number}"
+        self._github_request(
+            "PATCH",
+            url,
+            token,
+            json_body={"state": "closed", "state_reason": "completed"},
+            retry=True,
+        )
+
+    def slack(self, url: str, text: str, blocks: list[dict[str, Any]] | None = None) -> None:
+        payload: dict[str, Any] = {"text": text}
+        if blocks is not None:
+            payload["blocks"] = blocks
         response = requests.post(
-            url, json={"text": text}, timeout=_TIMEOUT, allow_redirects=False
+            url, json=payload, timeout=_TIMEOUT, allow_redirects=False
         )
         if response.status_code != 200 or response.text.strip() != "ok":
             raise RuntimeError("slack")
@@ -444,6 +503,7 @@ def watch(request):
             os.environ,
             Api,
             lambda: datetime.now(timezone.utc),
+            detectors=DETECTORS,
         )
     except Exception as exc:
         # 例外の本文には URL やトークンが含まれることがあるため、クラス名だけを出す。

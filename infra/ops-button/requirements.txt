@@ -1,0 +1,72 @@
+anyio==4.16.0
+    # via starlette
+blinker==1.9.0
+    # via flask
+certifi==2026.11.20
+    # via requests
+cffi==2.1.1
+    # via cryptography
+charset-normalizer==3.5.3
+    # via requests
+click==8.5.1
+    # via
+    #   flask
+    #   functions-framework
+    #   uvicorn
+cloudevents==1.12.0
+    # via functions-framework
+cryptography==51.0.1
+    # via google-auth
+deprecation==2.1.0
+    # via cloudevents
+flask==3.1.3
+    # via functions-framework
+functions-framework==3.10.3
+    # via -r requirements.in
+google-auth==2.63.7
+    # via -r requirements.in
+gunicorn==27.0.1
+    # via
+    #   functions-framework
+    #   uvicorn-worker
+h11==0.16.0
+    # via uvicorn
+idna==3.22
+    # via
+    #   anyio
+    #   requests
+itsdangerous==2.2.0
+    # via flask
+jinja2==3.1.6
+    # via flask
+markupsafe==3.0.4
+    # via
+    #   flask
+    #   jinja2
+    #   werkzeug
+packaging==26.4
+    # via deprecation
+pyasn1==0.6.5
+    # via pyasn1-modules
+pyasn1-modules==0.4.2
+    # via google-auth
+pycparser==3.12
+    # via cffi
+requests==2.34.2
+    # via -r requirements.in
+starlette==1.11.2
+    # via functions-framework
+urllib3==2.8.1
+    # via requests
+uvicorn==0.58.0
+    # via
+    #   functions-framework
+    #   uvicorn-worker
+uvicorn-worker==0.4.0
+    # via functions-framework
+watchdog==7.1.1
+    # via functions-framework
+werkzeug==3.1.9
+    # via
+    #   flask
+    #   functions-framework

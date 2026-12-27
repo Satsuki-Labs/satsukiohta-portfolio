@@ -117,6 +117,65 @@ variable "ops_issue_repo" {
   }
 }
 
+variable "ops_button" {
+  description = "Slack のボタンで本番 VM を停止する関数（ops-button）の動作モード。off（リソースを作らない）、simulate（検証・記録・テスト返信のみ）、on（VM を停止する）から選ぶ"
+  type        = string
+  default     = "off"
+  nullable    = false
+
+  validation {
+    condition     = contains(["off", "simulate", "on"], var.ops_button)
+    error_message = "ops_button は off、simulate、on のいずれかにしてください。"
+  }
+
+  validation {
+    condition     = var.ops_button == "off" || (var.ops_watch != "off" && var.ops_button_user_id != "")
+    error_message = "ops_button を off 以外にするには、ops_watch が off でなく、ops_button_user_id が空でない必要があります。"
+  }
+}
+
+variable "ops_button_user_id" {
+  description = "ops-button の操作を許可する Slack ユーザー ID（U または W で始まる英大文字と数字）"
+  type        = string
+  default     = ""
+  nullable    = false
+  sensitive   = true
+
+  validation {
+    condition     = var.ops_button_user_id == "" || can(regex("^[UW][A-Z0-9]+$", var.ops_button_user_id))
+    error_message = "ops_button_user_id は空、または U か W で始まる英大文字と数字にしてください。"
+  }
+}
+
+variable "ops_auto_stop" {
+  description = "見覚えのない変更・ログインの通知に返事がないときに、ops-watch から本番 VM を自動停止するかどうか"
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.ops_auto_stop || (var.ops_watch == "on" && var.ops_button == "on")
+    error_message = "ops_auto_stop を true にできるのは、ops_watch と ops_button がどちらも on のときだけです。"
+  }
+}
+
+variable "ops_test_alert" {
+  description = "ops-watch のボタン付き通知・自動停止を試験するための入力値（空なら無効、値ごとに 1 回だけテスト通知を送る）"
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.ops_test_alert == "" || can(regex("^[A-Za-z0-9-]{1,32}$", var.ops_test_alert))
+    error_message = "ops_test_alert は空、または英数字とハイフンの 32 文字以内にしてください。"
+  }
+
+  validation {
+    condition     = var.ops_test_alert == "" || var.ops_button != "off"
+    error_message = "ops_test_alert を設定できるのは ops_button が off でないときだけです。"
+  }
+}
+
 variable "test_project_id" {
   description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string

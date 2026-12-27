@@ -13,7 +13,16 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from alerts import (
+    BUTTON_STOP_GRACE,
+    STOPPING_STATUSES,
+    AlertCoordinator,
+    get_recent_ops_stop_status,
+    is_valid_https_url,
+    validate_alerts_state,
+)
 from issues import (
+    ISSUE_TITLES,
     JST,
     KNOWN_VM_STATUSES,
     RUNNING_STATUSES,
@@ -22,6 +31,7 @@ from issues import (
     TRANSITION_STATUSES,
     format_jst,
     format_utc,
+    is_valid_issue_kind,
     needs_daily_update,
     needs_new_issue,
     parse_timestamp,
@@ -52,6 +62,7 @@ _ZONE_RE = r"[a-z]+-[a-z]+[0-9]+-[a-z]"
 _VM_NAME_RE = r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _REPO_RE = r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+"
 _EMAIL_RE = r"[^@\s]+@[^@\s]+\.[^@\s]+"
+_TEST_ALERT_RE = r"[A-Za-z0-9-]{1,32}"
 
 
 class StateConflictError(Exception):
@@ -71,6 +82,9 @@ class Config:
     egress_guard_email: str
     config_bucket: str
     state_bucket: str
+    button_url: str = ""
+    auto_stop: bool = False
+    test_alert: str = ""
 
     @property
     def simulate(self) -> bool:
@@ -101,18 +115,43 @@ def parse_env(env) -> Config:
     if repo_part in (".", ".."):
         raise ValueError("ISSUE_REPO")
 
+    mode = required("MODE", r"simulate|on")
+
+    button_url = env.get("BUTTON_URL")
+    if not isinstance(button_url, str):
+        raise ValueError("BUTTON_URL")
+    button_url = button_url.strip()
+    if button_url and not is_valid_https_url(button_url):
+        raise ValueError("BUTTON_URL")
+
+    auto_stop_raw = env.get("AUTO_STOP")
+    if auto_stop_raw not in ("true", "false"):
+        raise ValueError("AUTO_STOP")
+    auto_stop = auto_stop_raw == "true"
+    if auto_stop and (mode != "on" or not button_url):
+        raise ValueError("AUTO_STOP")
+
+    test_alert = env.get("TEST_ALERT")
+    if not isinstance(test_alert, str):
+        raise ValueError("TEST_ALERT")
+    if test_alert and not re.fullmatch(_TEST_ALERT_RE, test_alert):
+        raise ValueError("TEST_ALERT")
+
     return Config(
         prod=required("PROD_PROJECT_ID", _PROJECT_RE),
         zone=required("VM_ZONE", _ZONE_RE),
         name=required("VM_NAME", _VM_NAME_RE),
         admin=required("ADMIN_PROJECT_ID", _PROJECT_RE),
-        mode=required("MODE", r"simulate|on"),
+        mode=mode,
         site_url=site_url,
         log_heartbeat_filter=log_filter,
         issue_repo=issue_repo,
         egress_guard_email=required("EGRESS_GUARD_EMAIL", _EMAIL_RE),
         config_bucket=required("CONFIG_BUCKET", _BUCKET_RE),
         state_bucket=required("STATE_BUCKET", _BUCKET_RE),
+        button_url=button_url,
+        auto_stop=auto_stop,
+        test_alert=test_alert,
     )
 
 
@@ -247,7 +286,7 @@ def validate_state(data: Any) -> None:
         if not isinstance(issues, dict):
             raise ValueError("issues")
         for kind, rec in issues.items():
-            if kind not in ("outage", "guard_stop", "log_gap") or not isinstance(rec, dict):
+            if not is_valid_issue_kind(kind) or not isinstance(rec, dict):
                 raise ValueError("issues.kind")
             if not isinstance(rec.get("marker"), str) or not rec["marker"]:
                 raise ValueError("issues.marker")
@@ -255,7 +294,7 @@ def validate_state(data: Any) -> None:
             if num is not None and (type(num) is not int or num < 1):
                 raise ValueError("issues.number")
             parse_timestamp(rec["startedAt"])
-            for key in ("recoveredAt", "lastPostedAt"):
+            for key in ("recoveredAt", "lastPostedAt", "closedAt"):
                 if rec.get(key) is not None:
                     parse_timestamp(rec[key])
             pending = rec.get("pending")
@@ -263,6 +302,13 @@ def validate_state(data: Any) -> None:
                 raise ValueError("issues.pending")
             if "createAttempted" in rec and not isinstance(rec["createAttempted"], bool):
                 raise ValueError("issues.createAttempted")
+            if "closePending" in rec and not isinstance(rec["closePending"], bool):
+                raise ValueError("issues.closePending")
+            if "isTest" in rec and not isinstance(rec["isTest"], bool):
+                raise ValueError("issues.isTest")
+            if "titleKind" in rec and rec["titleKind"] not in ISSUE_TITLES:
+                raise ValueError("issues.titleKind")
+    validate_alerts_state(data)
 
 
 def validate_egress_state(data: Any) -> dict[str, Any]:
@@ -333,8 +379,8 @@ def outage_auto_action_text(
         )
     if reason == "stopped_no_manual":
         return (
-            f"prod の VM が停止（`{safe_status}`）しており、監査ログに手動停止の記録がないため、リセットしていません。",
-            "リセットなし（VM 停止中・監査ログに手動停止なし）",
+            f"prod の VM が停止（`{safe_status}`）しており、監査ログに停止操作の記録がないため、リセットしていません。",
+            "リセットなし（VM 停止中・監査ログに停止操作なし）",
         )
     if reason == "vm_unavailable":
         return (
@@ -345,6 +391,16 @@ def outage_auto_action_text(
         return (
             "`egress-guard` か `billing-guard` の状態を確認できないため、リセットしていません。",
             "リセットなし（egress-guard か billing-guard の状態を確認できず）",
+        )
+    if reason == "button_state_unavailable":
+        return (
+            "`ops-button` の状態を確認できないため、リセットしていません。",
+            "リセットなし（ops-button の状態を確認できず）",
+        )
+    if reason == "stop_reason_button_unavailable":
+        return (
+            f"prod の VM が停止（`{safe_status}`）していますが、監査ログに停止操作の記録がなく、`ops-button` の状態も読めないため、止まった理由を確認できません。リセットはしていません。",
+            "リセットなし（VM 停止中・止まった理由を確認できず）",
         )
     if reason == "stop_reason_unknown":
         return (
@@ -461,11 +517,12 @@ def _strip_mode(data: dict[str, Any]) -> dict[str, Any]:
 class Watch:
     """1 回の実行の状態、判定、通知、Issue 同期を管理する。"""
 
-    def __init__(self, cfg: Config, api: Any, now: Any, log: Any):
+    def __init__(self, cfg: Config, api: Any, now: Any, log: Any, detectors: tuple[Any, ...] = ()):
         self.cfg = cfg
         self.api = api
         self.now = now
         self.log = log
+        self.detectors = tuple(detectors)
         self.started = now()
         self.deadline = self.started + timedelta(seconds=DEADLINE_SECONDS)
         self.healthy = True
@@ -490,6 +547,7 @@ class Watch:
         self._month_state: dict[str, Any] | None = None
         self._context_fetched = False
         self._issue_context: dict[str, Any] | None = None
+        self._alerts = AlertCoordinator(self)
 
     def past_deadline(self) -> bool:
         return self.now() >= self.deadline
@@ -513,10 +571,11 @@ class Watch:
         self.saved_state = deepcopy(data)
 
         if data.get("mode") is not None and data["mode"] != self.cfg.mode:
-            # mode が変わったら lastResetAt だけ残して捨てる。
+            # mode が変わったら引き継ぐべき項目だけ残し、alerts や buttonFlood 等は捨てる。
             kept: dict[str, Any] = {}
-            if "lastResetAt" in data and data["lastResetAt"] is not None:
-                kept["lastResetAt"] = data["lastResetAt"]
+            for keep_key in ("lastResetAt", "testAlertHandled", "buttonStop", "wouldStop"):
+                if keep_key in data and data[keep_key] is not None:
+                    kept[keep_key] = deepcopy(data[keep_key])
             self.state = kept
         else:
             self.state = deepcopy(data)
@@ -555,12 +614,15 @@ class Watch:
             self.error("read_config", exc)
             return None
 
-    def send_slack(self, text: str) -> bool:
+    def send_slack(self, text: str, blocks: list[dict[str, Any]] | None = None) -> bool:
         cfg = self.load_notify()
         if cfg is None:
             return False
         try:
-            self.api.slack(cfg["slack_webhook_url"], text)
+            if blocks is None:
+                self.api.slack(cfg["slack_webhook_url"], text)
+            else:
+                self.api.slack(cfg["slack_webhook_url"], text, blocks=blocks)
             return True
         except Exception as exc:
             self.error("slack", exc)
@@ -903,9 +965,26 @@ class Watch:
             return
 
         last_start = self._vm_last_start(vm)
+        active_auto_stop = False
+        latest_ops_stop_at: datetime | None = None
+        if self.cfg.button_url:
+            active_auto_stop, latest_ops_stop_at = get_recent_ops_stop_status(
+                self.state,
+                self._alerts.button_state_ok,
+                self._alerts.button_state,
+                last_start,
+                now,
+            )
 
         # 2. 移行中
         if vm_status in TRANSITION_STATUSES:
+            if vm_status in STOPPING_STATUSES and (
+                active_auto_stop or latest_ops_stop_at is not None
+            ):
+                outage["stage"] = "manual"
+                outage.pop("waitReason", None)
+                self.action = "ops_stopping"
+                return
             first_failed = parse_timestamp(outage["firstFailedAt"])
             if now - first_failed > TRANSITION_WAIT_LIMIT:
                 self._schedule_outage_notify(
@@ -927,6 +1006,12 @@ class Watch:
 
         # 3. 停止中
         if vm_status in STOPPED_STATUSES:
+            if active_auto_stop or latest_ops_stop_at is not None:
+                outage["stage"] = "manual"
+                outage.pop("waitReason", None)
+                self.action = "ops_stop"
+                return
+
             month_ok, month_state = self.get_month_state()
             billing_stopped = self._billing_stopped_for_vm(month_ok, month_state, last_start)
             audit_ok, stopped_by = self._who_stopped_vm(vm, last_start)
@@ -969,6 +1054,28 @@ class Watch:
                 self.action = "manual_stop"
                 return
 
+            if self.cfg.button_url and not self._alerts.button_state_ok:
+                if (
+                    outage.get("stage") == "waiting"
+                    and outage.get("waitReason") == "stop_reason_button_unavailable"
+                ):
+                    self._schedule_outage_notify(
+                        outage,
+                        "stop_reason_button_unavailable",
+                        vm_status,
+                        error_type,
+                        (
+                            f"VM が停止（{vm_status}）していますが、監査ログに停止操作の記録がなく ops-button の状態も読めません。",
+                            "リセットなし・通知",
+                        ),
+                    )
+                else:
+                    outage["stage"] = "waiting"
+                    outage["waitReason"] = "stop_reason_button_unavailable"
+                    outage["lastFailedAt"] = format_utc(now)
+                    self.action = "wait_stop_reason_button"
+                return
+
             # 停止の操作の記録がない（VM 内からのシャットダウン、Google 側の障害など）
             self._schedule_outage_notify(
                 outage,
@@ -976,13 +1083,34 @@ class Watch:
                 vm_status,
                 error_type,
                 (
-                    f"VM が停止（{vm_status}）しており、監査ログに手動停止の記録がありません。",
+                    f"VM が停止（{vm_status}）しており、監査ログに停止操作の記録がありません。",
                     "リセットなし・通知",
                 ),
             )
             return
 
         # 4. 稼働中（RUNNING）
+        if active_auto_stop or (
+            latest_ops_stop_at is not None and now - latest_ops_stop_at <= BUTTON_STOP_GRACE
+        ):
+            if outage.get("stage") != "waiting" or outage.get("waitReason") != "ops_stop_pending":
+                outage["stage"] = "waiting"
+                outage["waitReason"] = "ops_stop_pending"
+            self.action = "wait_ops_stop"
+            return
+
+        if self.cfg.button_url and not self._alerts.button_state_ok:
+            self._schedule_outage_notify(
+                outage,
+                "button_state_unavailable",
+                vm_status,
+                error_type,
+                (
+                    "ops-button の状態を確認できないためリセットを見送りました。",
+                    "リセットなし・通知",
+                ),
+            )
+            return
         egress_ok, egress_state = self.get_egress_state()
         month_ok, month_state = self.get_month_state()
         egress_pending = egress_ok and bool(egress_state.get("pendingStop"))
@@ -1193,11 +1321,13 @@ class Watch:
             "outage": isinstance(outage, dict) and outage.get("stage") in ("reset", "notified", "waiting"),
             "guard_stop": isinstance(outage, dict) and outage.get("stage") == "guard",
             "log_gap": self.state.get("logGap") is not None,
+            "button_flood": self.state.get("buttonFlood") is not None,
         }
         daily_summary = {
             "outage": "サイトの停止が継続しています（1 日 1 回の記録）。",
             "guard_stop": "自動停止による VM の停止が継続しています（1 日 1 回の記録）。",
             "log_gap": "VM からのハートビートログの途絶が継続しています（1 日 1 回の記録）。",
+            "button_flood": "ops-button へのリクエスト数の急増が継続しています（1 日 1 回の記録）。",
         }
         for kind, is_active in active_map.items():
             if needs_daily_update(self.state, kind, now, is_active):
@@ -1219,10 +1349,10 @@ class Watch:
                 )
             self._queued_issue_events.clear()
 
-        # pending の Issue があるか、1 日 1 回のトークン確認が必要かをチェック
+        # pending の Issue・クローズ待ちがあるか、1 日 1 回のトークン確認が必要かをチェック
         issues = self.state.get("issues")
         has_pending_issues = isinstance(issues, dict) and any(
-            isinstance(rec, dict) and bool(rec.get("pending"))
+            isinstance(rec, dict) and (bool(rec.get("pending")) or bool(rec.get("closePending")))
             for rec in issues.values()
         )
         token_checked_raw = self.state.get("tokenCheckedAt")
@@ -1299,35 +1429,49 @@ class Watch:
             self._log_summary()
             return 500
 
-        # 2. サイトを確認する
+        # 2. ops-button の状態と動作の確認
+        self._alerts.check_button_health_and_state()
+
+        # 3. 続いている通知の処理（返事、2 通目、停止、止まったかの確認）
+        self._alerts.process_ongoing()
+        # 状態が変わっていれば、サイト確認（リセット前のロールバックがあり得る処理）の前に保存する。
+        self.save_state()
+
+        # 4. サイトの確認と判定（リセット前に状態を保存する）
         if self.past_deadline():
             self.error("site_check_deadline")
             self.site_result = "skipped_deadline"
             self.action = "deadline"
         else:
             site_ok, site_error = self.api.check_site(self.cfg.site_url)
-            # 3. 判定と操作（リセット前に状態を保存する）
             if site_ok:
                 self._handle_site_ok()
             else:
                 self._handle_site_failure(site_error or "接続の失敗")
 
-        # 4. ログの途絶の確認
+        # 5. 検知処理
+        self._alerts.run_detectors(self.detectors)
+
+        # 6. ログの途絶の確認
         self._check_log_gap()
 
-        # 5. Slack 送信
-        self._send_pending_slack_notifications()
+        # 7. ops-button のリクエスト数確認
+        self._alerts.check_button_request_count()
 
-        # 6. 状態を保存する（Slack 後、GitHub 前）
+        # 8. Slack 送信（新しい通知の前に状態を保存する）
+        self._send_pending_slack_notifications()
+        self._alerts.send_notifications()
+
+        # 9. 状態を保存する（Slack 後、GitHub 前）
         self.save_state()
 
-        # 7. Issue とトークン確認
+        # 10. Issue とトークン確認
         self._process_issues_and_token()
 
-        # 8. 状態を保存する（GitHub 後）
+        # 11. 状態を保存する（GitHub 後）
         self.save_state()
 
-        # 9. ハートビート
+        # 12. ハートビート
         self._send_ping()
 
         self._log_summary()
@@ -1342,11 +1486,11 @@ class Watch:
         )
 
 
-def handle_request(env, api_factory, now, log=print) -> int:
+def handle_request(env, api_factory, now, log=print, detectors=()) -> int:
     try:
         cfg = parse_env(env)
     except (TypeError, ValueError):
         log("ERROR: invalid_environment")
         return 500
-    watch = Watch(cfg, api_factory(cfg), now, log)
+    watch = Watch(cfg, api_factory(cfg), now, log, detectors=detectors)
     return watch.run()

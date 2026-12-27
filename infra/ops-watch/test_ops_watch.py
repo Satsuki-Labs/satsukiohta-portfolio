@@ -32,6 +32,9 @@ ENV = {
     "EGRESS_GUARD_EMAIL": EGRESS_SA,
     "CONFIG_BUCKET": "bucket-config",
     "STATE_BUCKET": "bucket-state",
+    "BUTTON_URL": "",
+    "AUTO_STOP": "false",
+    "TEST_ALERT": "",
 }
 
 
@@ -572,7 +575,7 @@ class OpsWatchTest(unittest.TestCase):
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual((a.reset_calls, len(a.slack_messages), len(a.issues)), (0, 1, 1))
-        self.assertIn("監査ログに手動停止の記録がない", a.slack_messages[0][1])
+        self.assertIn("監査ログに停止操作の記録がない", a.slack_messages[0][1])
 
     # 10. 起動、停止、修復の途中は 30 分まで待ち、超えたら通知する
     def test_起動や停止や修復の途中は30分まで待ち超えたら通知する(self):
@@ -1071,8 +1074,8 @@ class OpsWatchTest(unittest.TestCase):
             (
                 "stopped_no_manual",
                 "TERMINATED",
-                "prod の VM が停止（`TERMINATED`）しており、監査ログに手動停止の記録がないため、リセットしていません。",
-                "リセットなし（VM 停止中・監査ログに手動停止なし）",
+                "prod の VM が停止（`TERMINATED`）しており、監査ログに停止操作の記録がないため、リセットしていません。",
+                "リセットなし（VM 停止中・監査ログに停止操作なし）",
             ),
             (
                 "vm_unavailable",

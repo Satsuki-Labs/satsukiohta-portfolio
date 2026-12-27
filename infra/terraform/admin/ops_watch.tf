@@ -127,6 +127,62 @@ resource "google_storage_bucket_iam_member" "ops_watch_month_state" {
   }
 }
 
+resource "google_storage_bucket_iam_member" "ops_watch_button_state" {
+  count = var.ops_button == "off" ? 0 : 1
+
+  bucket = google_storage_bucket.state.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.ops_watch[0].email}"
+
+  condition {
+    title      = "ops-button-state-only"
+    expression = "resource.name == \"projects/_/buckets/${google_storage_bucket.state.name}/objects/ops-button-state.json\""
+  }
+}
+
+resource "google_project_iam_custom_role" "ops_watch_read_admin_metrics" {
+  count = var.ops_button == "off" ? 0 : 1
+
+  project     = var.admin_project_id
+  role_id     = "opsWatchReadAdminMetrics"
+  title       = "Ops Watch Read Admin Metrics"
+  permissions = ["monitoring.timeSeries.list"]
+
+  depends_on = [google_project_service.admin_apis["iam.googleapis.com"]]
+}
+
+resource "google_project_iam_member" "ops_watch_read_admin_metrics" {
+  count = var.ops_button == "off" ? 0 : 1
+
+  project = var.admin_project_id
+  role    = google_project_iam_custom_role.ops_watch_read_admin_metrics[0].id
+  member  = "serviceAccount:${google_service_account.ops_watch[0].email}"
+}
+
+resource "google_project_iam_custom_role" "ops_watch_stop_vm" {
+  count = var.ops_button == "off" ? 0 : 1
+
+  project     = var.prod_project_id
+  role_id     = "opsWatchStopVm"
+  title       = "Ops Watch Stop VM"
+  permissions = ["compute.instances.stop"]
+
+  depends_on = [google_project_service.admin_apis["iam.googleapis.com"]]
+}
+
+resource "google_project_iam_member" "ops_watch_stop_vm" {
+  count = var.ops_auto_stop ? 1 : 0
+
+  project = var.prod_project_id
+  role    = google_project_iam_custom_role.ops_watch_stop_vm[0].id
+  member  = "serviceAccount:${google_service_account.ops_watch[0].email}"
+
+  condition {
+    title      = "portfolio-web-only"
+    expression = "resource.type == \"compute.googleapis.com/Instance\" && resource.name == \"projects/${var.prod_project_id}/zones/${local.ops_watch_vm_zone}/instances/${local.ops_watch_vm_name}\""
+  }
+}
+
 data "archive_file" "ops_watch_source" {
   count = var.ops_watch == "off" ? 0 : 1
 
@@ -195,6 +251,9 @@ resource "google_cloudfunctions2_function" "ops_watch" {
       EGRESS_GUARD_EMAIL   = google_service_account.egress_guard.email
       CONFIG_BUCKET        = google_storage_bucket.config.name
       STATE_BUCKET         = google_storage_bucket.state.name
+      BUTTON_URL           = var.ops_button == "off" ? "" : google_cloudfunctions2_function.ops_button[0].service_config[0].uri
+      AUTO_STOP            = var.ops_auto_stop ? "true" : "false"
+      TEST_ALERT           = var.ops_test_alert
     }
   }
 
@@ -215,6 +274,9 @@ resource "google_cloudfunctions2_function" "ops_watch" {
     google_storage_bucket_iam_member.ops_watch_state,
     google_storage_bucket_iam_member.ops_watch_egress_state,
     google_storage_bucket_iam_member.ops_watch_month_state,
+    google_storage_bucket_iam_member.ops_watch_button_state,
+    google_project_iam_member.ops_watch_read_admin_metrics,
+    google_project_iam_member.ops_watch_stop_vm,
   ]
 }
 
