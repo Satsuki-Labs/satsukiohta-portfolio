@@ -50,7 +50,8 @@ _USER_ID_RE = r"[UW][A-Z0-9]+"
 _SIGNATURE_RE = re.compile(r"^v0=[0-9a-f]{64}$")
 _SIGNING_SECRET_RE = re.compile(r"^[A-Za-z0-9]{32,}$")
 _ALERT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-_DIGITS_RE = re.compile(r"^[0-9]+$")
+# 桁数を制限する。桁の多い数字を int() に渡すと例外になり、拒否の待ち時間を通らないため。
+_DIGITS_RE = re.compile(r"[0-9]{1,12}")
 
 
 class StateConflictError(Exception):
@@ -318,6 +319,11 @@ def _header(headers: Mapping[str, str], target: str) -> str | None:
         if key.lower() == lower:
             return value
     return None
+
+
+def is_content_length_ok(value: str) -> bool:
+    stripped = value.strip()
+    return bool(_DIGITS_RE.fullmatch(stripped)) and int(stripped) <= MAX_BODY_BYTES
 
 
 def _is_form_urlencoded(content_type: str | None) -> bool:
@@ -631,11 +637,9 @@ def handle_request(
         return INVALID_RESPONSE_BODY, 401
 
     content_length = _header(headers, "Content-Length")
-    if content_length is not None:
-        cl_stripped = content_length.strip()
-        if not _DIGITS_RE.fullmatch(cl_stripped) or int(cl_stripped) > MAX_BODY_BYTES:
-            _wait_remaining(started_mono, mono, sleeper)
-            return INVALID_RESPONSE_BODY, 401
+    if content_length is not None and not is_content_length_ok(content_length):
+        _wait_remaining(started_mono, mono, sleeper)
+        return INVALID_RESPONSE_BODY, 401
 
     if body_too_large or len(raw_body) > MAX_BODY_BYTES:
         _wait_remaining(started_mono, mono, sleeper)

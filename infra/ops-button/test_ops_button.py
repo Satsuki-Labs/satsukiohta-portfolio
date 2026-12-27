@@ -456,6 +456,20 @@ class OpsButtonTest(unittest.TestCase):
         _, code = f.post(build_action_body(action_id=ACTION_OWN_ACTION, value="pinned"))
         self.assertEqual((code, f.stop_calls), (400, 0))
 
+        # 桁の多い時刻ヘッダーや Content-Length でも、例外にせず、待ってから拒否し、ログを出さない
+        for name in ("X-Slack-Request-Timestamp", "Content-Length"):
+            h = FakeApi()
+            ts = int(NOW.timestamp())
+            headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Content-Length": str(len(valid_body)),
+                "X-Slack-Request-Timestamp": str(ts),
+                "X-Slack-Signature": sign_body(SECRET, ts, valid_body),
+            } | {name: "9" * 5000}
+            _, code = h.post(valid_body, headers=headers)
+            self.assertEqual((code, h.stop_calls, h.logs), (401, 0, []))
+            self.assertAlmostEqual(sum(h.slept), 0.35)
+
         # 401 と 400 の応答本文は理由がわからないように同一
         self.assertEqual(resp_401_big, resp_401_put)
         self.assertEqual(resp_401_ct, resp_400_json)
@@ -536,7 +550,7 @@ class OpsButtonTest(unittest.TestCase):
             "*[非常用] prod の VM の緊急停止ボタン*\n\n"
             "通知が届いていないときや、`egress-guard` が停止に失敗したときなど、prod の VM を緊急で止めたいときに使います。\n"
             "「VM を停止」を押して確認ダイアログで承認すると、prod の VM の停止を要求します（サイトは停止しますが、ディスクのデータは残ります）。停止できたかは約 5 分以内にこのチャンネルへ投稿します。\n"
-            "侵入の疑いで止めた場合は起動せず、Claude と残りの手順を進めてください（誤って押したときだけ Google Cloud のコンソールから起動できます）。"
+            "侵入の疑いで止めた場合は起動せず、Claude と残りの手順を進めてください（誤って押したときと、侵入ではないと確かめて原因を解消したときだけ、Google Cloud のコンソールから起動できます）。"
         )
         self.assertEqual(section_text, expected_pinned)
 

@@ -356,7 +356,8 @@ class OpsWatchAlertsTest(unittest.TestCase):
         a.advance(minutes=5)
         a.run()
         self.assertEqual(len(a.slack_messages), 1)
-        a.advance(days=3)
+        # 30 分を過ぎたら、ボタンによる停止とは知らせない
+        a.advance(minutes=30)
         a.run()
         a.vm_status, a.site_ok = "TERMINATED", False
         for _ in range(2):
@@ -364,6 +365,37 @@ class OpsWatchAlertsTest(unittest.TestCase):
             a.run()
         self.assertEqual((a.reset_calls, len(a.slack_messages)), (0, 2))
         self.assertIn("停止操作の記録がない", a.slack_messages[1][1])
+
+    def test_やり直した停止が受け付けられても要求の通知を重ねず期限切れなら要求の記録を残さない(self):
+        a = FakeApi()
+        a.stop_error = make_http_error(503)
+        a.run(detectors=(lambda api, now: [vm_finding()],))
+        for _ in range(2):
+            a.advance(minutes=5)
+            a.run()
+        self.assertEqual((a.stop_calls, len(a.slack_messages)), (1, 2))
+        a.stop_error = None
+        a.advance(minutes=5)
+        self.assertEqual(a.run(), 200)
+        self.assertEqual((a.stop_calls, len(a.slack_messages)), (2, 3))
+        self.assertIn("止まっていません", a.slack_messages[2][1])
+        self.assertTrue(any("停止を要求しました。" in c for c in a.issues[0]["comments"]))
+
+        b = FakeApi()
+        b.run(detectors=(lambda api, now: [vm_finding()],))
+        b.advance(minutes=5)
+        b.run()
+        b.advance(minutes=5)
+        reads = b.button_state_reads
+
+        def slow_second_read(api):
+            if api.button_state_reads == reads + 2:
+                api.advance(seconds=140)
+
+        b.on_button_state_read = slow_second_read
+        b.run()
+        self.assertEqual(b.stop_calls, 0)
+        self.assertIsNone(b.state["alerts"][first_alert_id(b)]["stopRequestedAt"])
 
     # 4. 1 通目か 2 通目を送れなければ、送れてから時間を数える
     def test_1通目や2通目の送信に失敗したら送れた時刻から時間を数える(self):
@@ -1012,7 +1044,7 @@ Issue: 未作成（この通知の後に作る）
         # 6. ボタンを使えない
         expected6 = f"""<!channel> 🚨 *[ops-watch] 返事待ちの通知がありますが、停止ボタンを使えません*
 
-返事待ちの通知（2026-12-28 22:15 JST）がありますが、`ops-button` の動作を 2 回続けて確認できませんでした。返事を受け取れないため、prod の VM は自動では停止しません。
+返事待ちの通知（2026-12-28 22:15 JST）がありますが、`ops-button` の動作を 2 回続けて確認できませんでした。返事を受け取れないため、ボタンが使えるようになるまで prod の VM は自動では停止しません。
 急ぎで確認してください。自分の操作でなければ、<{console}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
 
 ```
@@ -1029,8 +1061,21 @@ Issue: 未作成（この通知の後に作る）
                 now=NOW + timedelta(minutes=10),
                 first_notified_at=NOW,
                 reason="応答がない",
+                will_auto_stop=True,
             ),
             expected6,
+        )
+        self.assertEqual(
+            format_button_unhealthy_slack(
+                cfg,
+                now=NOW + timedelta(minutes=10),
+                first_notified_at=NOW,
+                reason="応答がない",
+            ),
+            expected6.replace(
+                "返事を受け取れないため、ボタンが使えるようになるまで prod の VM は自動では停止しません。",
+                "自動停止は無効のため、prod の VM は自動では停止しません。",
+            ).replace("通知のみ（ボタンが使えるようになるまで自動では停止しない）", "通知のみ（自動停止は無効）"),
         )
 
         # 7. VM が止まった（ボタン・自動）

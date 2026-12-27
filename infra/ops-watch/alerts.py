@@ -29,7 +29,6 @@ AUTO_STOP_FROM_FIRST = timedelta(minutes=9)
 AUTO_STOP_FROM_SECOND = timedelta(minutes=4)
 STOP_VERIFY_LIMIT = timedelta(minutes=4)
 BUTTON_STOP_GRACE = timedelta(minutes=30)
-BUTTON_STOP_TRACK_LIMIT = timedelta(hours=24)
 ALERT_RETENTION = timedelta(days=7)
 WOULD_STOP_RETENTION = timedelta(days=60)
 BUTTON_FLOOD_THRESHOLD = 600
@@ -579,16 +578,22 @@ def format_button_unhealthy_slack(
     first_jst = format_jst(first_notified_at)
     safe_reason = reason if reason in ("状態を読めない", "応答がない") else "状態を読めない"
     issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
+    if will_auto_stop:
+        sentence = "返事を受け取れないため、ボタンが使えるようになるまで prod の VM は自動では停止しません。"
+        memo = "通知のみ（ボタンが使えるようになるまで自動では停止しない）"
+    else:
+        sentence = "自動停止は無効のため、prod の VM は自動では停止しません。"
+        memo = "通知のみ（自動停止は無効）"
     text = f"""<!channel> 🚨 *[ops-watch] 返事待ちの通知がありますが、停止ボタンを使えません*
 
-返事待ちの通知（{first_jst}）がありますが、`ops-button` の動作を 2 回続けて確認できませんでした。返事を受け取れないため、prod の VM は自動では停止しません。
+返事待ちの通知（{first_jst}）がありますが、`ops-button` の動作を 2 回続けて確認できませんでした。{sentence}
 急ぎで確認してください。自分の操作でなければ、<{console_url(cfg)}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
 
 ```
 日時: {format_jst(now)}
 対象: {cfg.prod} / {cfg.zone} / {cfg.name}（ops-button）
 状態: 返事待ちの通知あり、ops-button を 2 回続けて確認できず（{safe_reason}）
-行ったこと: 通知のみ（ボタンが使えるようになるまで自動では停止しない）
+行ったこと: {memo}
 Issue: {issue_text}
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
 ```"""
@@ -937,6 +942,10 @@ class AlertCoordinator:
             self._mark_alert_acked(alert, fresh_state["acks"][alert_id], now)
             return
 
+        if w.past_deadline():
+            w.error("stop_vm_deadline")
+            return
+
         snapshot = deepcopy(w.state)
         if not is_retry:
             alert["stage"] = "stopping"
@@ -950,17 +959,22 @@ class AlertCoordinator:
             w.state = snapshot
             return
 
-        if w.past_deadline():
-            w.error("stop_vm_deadline")
-            return
-
         try:
             w.api.stop_vm()
         except Exception as exc:
             w.error("stop_vm", exc)
+            if not is_retry:
+                queue_intrusion_issue_update(
+                    w.state,
+                    alert,
+                    now=now,
+                    simulate=w.cfg.simulate,
+                    event_summary="返事がなかったため prod の VM の停止を要求しましたが、失敗しました。次の実行でやり直します。",
+                )
             return
 
-        if not is_retry:
+        if not alert.get("stopAccepted"):
+            alert["stopAccepted"] = True
             queue_intrusion_issue_update(
                 w.state,
                 alert,
@@ -968,8 +982,8 @@ class AlertCoordinator:
                 simulate=w.cfg.simulate,
                 event_summary="返事がなかったため、prod の VM の停止を要求しました。",
             )
-            self._pending_alert_sends.append({"kind": "stop_requested", "alertId": alert_id})
-        elif not alert.get("stopRequestNotified") and not alert.get("notStoppedNotified"):
+        # やり直したときは、止まっていないことの通知か、停止を確認した通知を送るので、ここでは送らない。
+        if not is_retry:
             self._pending_alert_sends.append({"kind": "stop_requested", "alertId": alert_id})
 
     def process_ongoing(self) -> None:
@@ -1208,8 +1222,8 @@ class AlertCoordinator:
                 bs["stoppedNotified"] = True
                 return
 
-        # 止まらないまま 24 時間たったら終える。後の別の停止を、ボタンによる停止と知らせないため。
-        if now - stop_at > BUTTON_STOP_TRACK_LIMIT and bs.get("notStoppedNotified"):
+        # 止まらないまま 30 分たったら終える。後の別の停止を、ボタンによる停止と知らせないため。
+        if now - stop_at > BUTTON_STOP_GRACE and bs.get("notStoppedNotified"):
             bs["status"] = "stopped"
             bs["stoppedNotified"] = True
             return

@@ -166,15 +166,16 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 - **費用**：Cloud Scheduler のジョブが 1 つ増えます。請求先アカウント全体でジョブが 3 つを超えている場合、超過分 1 つにつき月 $0.10（約 ¥16）かかります。
 - **戻し方**：`ops_watch = "off"` にして `plan` / `apply` します。急ぐときは、下の「本番の VM で作業する前と後」の手順で Cloud Scheduler のジョブ `ops-watch` を一時停止します。
 
-## ops-button をデプロイする手順
+## `ops-button` をデプロイする手順
 
 `ops-button` は既定で `ops_button = "off"`（リソースを作らない）になっています。`ops-watch` のデプロイが終わった後に、次の順番で進めます。
 
-1. 普段の費用は無料枠内の見込みです。外部に公開する URL のため、リクエスト数が急増した場合は `ops-watch` が検知して Slack に通知します。
-2. Slack のアカウントで二要素認証（2FA）が有効になっていることを確認します（無効であれば先に有効にします）。
-3. 本番 VM の通知に使う Slack アプリの Basic Information 画面で Signing Secret を表示してパスワードマネージャーに保存し、Slack のプロフィールメニューから自分のユーザー ID をコピーします。
-4. `terraform.tfvars` に `ops_button = "simulate"` と `ops_button_user_id` を足し、`terraform plan` で `billing-guard` や `egress-guard` に意図しない変更がないことを確認してから `terraform apply` を実行します。`allUsers` への IAM 割り当てが組織のポリシーで拒否された場合は、先に進まずに原因を確認します。
-5. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、設定用バケットに `ops-button.json` を配置します。同じコマンドの中で、状態用バケットに `ops-button-state.json` がなければ `{}` を作成します。値は履歴やローカルファイルに残しません。
+普段の費用は無料枠内の見込みです。外部に公開する URL なので、リクエスト数が急増すると、`ops-watch` が検知して Slack に通知します。
+
+1. Slack のアカウントで二要素認証（2FA）が有効になっていることを確認します（無効であれば先に有効にします）。
+2. 本番 VM の通知に使う Slack アプリの Basic Information 画面で Signing Secret を表示してパスワードマネージャーに保存し、Slack のプロフィールメニューから自分のユーザー ID をコピーします。
+3. `terraform.tfvars` に `ops_button = "simulate"` と `ops_button_user_id` を足し、`terraform plan` で `billing-guard` や `egress-guard` に意図しない変更がないことを確認してから `terraform apply` を実行します。`allUsers` への IAM 割り当てが組織のポリシーで拒否された場合は、先に進まずに原因を確認します。適用した後は、手順 4 のファイルを置くまで `ops-watch` のハートビートが止まります。30 分を過ぎると Healthchecks.io から通知が届くので、続けて手順 4 まで進めてください。
+4. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、設定用バケットに `ops-button.json` を配置します。同じコマンドの中で、状態用バケットに `ops-button-state.json` がなければ `{}` を作成します。値は履歴やローカルファイルに残しません。
 
 ```powershell
 & {
@@ -204,7 +205,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 }
 ```
 
-6. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、`ops-button` の Request URL を画面に表示せずクリップボードへコピーします。その後、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を有効にし、Request URL 欄に貼り付けて保存します。
+5. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、`ops-button` の Request URL を画面に表示せずクリップボードへコピーします。その後、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を有効にし、Request URL 欄に貼り付けて保存します。
 
 ```powershell
 & {
@@ -216,7 +217,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 }
 ```
 
-7. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、緊急停止ボタンのみのメッセージを Slack チャンネルへ投稿します（設定用バケットの `ops-notify.json` から Webhook URL を読み取り、値を画面に表示せず `../../ops-button/pinned-message.json` を UTF-8 で送信します）。投稿されたメッセージを Slack 上でピン留めし、ボタンを押して「テスト」と付いた返信が届くことを確認します。
+6. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、緊急停止ボタンのみのメッセージを Slack チャンネルへ投稿します（設定用バケットの `ops-notify.json` から Webhook URL を読み取り、値を画面に表示せず `../../ops-button/pinned-message.json` を UTF-8 で送信します）。投稿されたメッセージを Slack 上でピン留めし、ボタンを押して「テスト」と付いた返信が届くことを確認します。
 
 ```powershell
 & {
@@ -235,20 +236,20 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 }
 ```
 
-8. `ops-button` のログで、しばらく呼び出していない状態（コールドスタート）と連続して押したときの両方の応答時間が 3 秒以内であること、および `ops-watch` のハートビートが継続していることを確認します（3 秒を超える場合は vCPU の増量を検討します）。
-9. `terraform.tfvars` の `ops_test_alert` に任意の値を入れて `plan` / `apply` し、1 通目の通知が届いたら「自分の操作」を押して対象 Issue が閉じることを確認します。次に `ops_test_alert` を別の値に変えてもう一度 `plan` / `apply` し、ボタンを押さずに約 5 分後に 2 通目が届くこと、および自動停止が有効であれば停止していた旨が Issue に記録されることを確認します。終わったら `ops_test_alert = ""` に戻して `plan` / `apply` します。
-10. `terraform.tfvars` を `ops_button = "on"` にして `plan` / `apply` します。サイトを止めてよい時間帯に、ピン留めしたボタンから本番 VM を実際に停止し、約 5 分以内に停止確認の投稿が届くことを確認します。その後 Google Cloud コンソールから VM を起動し、サイトが HTTP 200 を返すことを確認します。
+7. Cloud Run のリクエストログの `httpRequest.latency` で、デプロイの直後に最初に押したとき（コールドスタート）と、続けて押したときの両方の応答時間が 3 秒以内であることを確認します（関数のログの `elapsed_ms` には、コンテナの起動時間が含まれません）。3 秒を超える場合は vCPU の増量を検討します。`ops-watch` のハートビートが継続していることも確認します。
+8. `terraform.tfvars` の `ops_test_alert` に、英数字とハイフンの 32 文字以内の値（例：`"test-1"`）を入れて `plan` / `apply` します。次の定期実行（最大約 5 分後）で 1 通目の通知が届いたら「自分の操作」を押し、その次の定期実行で対象の Issue が閉じることを確認します。続けて `ops_test_alert` を別の値に変えて `plan` / `apply` し、今度はボタンを押さずに、1 通目の約 5 分後に 2 通目が届くことと、約 10 分後に、自動停止が有効であれば停止していたことが Issue に記録されることを確認します。終わったら `ops_test_alert = ""` に戻して `plan` / `apply` します。
+9. `terraform.tfvars` を `ops_button = "on"` にして `plan` / `apply` します。サイトを止めてよい時間帯に、ピン留めしたボタンから本番 VM を実際に停止し、約 5 分以内に停止確認の投稿が届くことを確認します。その後 Google Cloud コンソールから VM を起動し、サイトが HTTP 200 を返すことを確認します。
 
 - **自動停止（`ops_auto_stop`）**：最初は `false` のままにします。検知処理の実装後に誤検知がないことを確認してから `true` に切り替え、`ops_test_alert` で実際に停止することを 1 回確認します。
-- **戻し方**：`ops_auto_stop = false` にしてから `ops_button = "off"` にして `plan` / `apply` します。`ops_button = "off"` にするとカスタムロールも削除され、削除から 7 日を過ぎると最大で約 44 日間は同じ ID で作り直せなくなるため注意してください。急ぐときは、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を無効にします。
+- **戻し方**：`ops_auto_stop = false` にしてから `ops_button = "off"` にして `plan` / `apply` します。`ops_button = "off"` にするとカスタムロールも削除され、削除から 7 日を過ぎると最大で約 44 日間は同じ ID で作り直せなくなるため注意してください。ボタンの操作だけを急いで止めるときは、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を無効にします。公開 URL へのリクエストの急増は、これでは止まらないので、`ops_button = "off"` にします。
 
 ## `ops-button` の Signing Secret を更新する手順
 
 Signing Secret を再生成して切り替えるときは、次の順番で行います。
 
 1. Slack アプリの Basic Information 画面で Signing Secret を再生成し、新しい値をコピーします。
-2. 上の「`ops-button` をデプロイする手順」の手順 5 の PowerShell コマンドを再実行し、`ops-button.json` を新しい Signing Secret で置き換えます（既存の `ops-button-state.json` は変更されません）。
-3. 関数は Signing Secret をメモリに 1 時間キャッシュするため、置き換えた直後に新しい Signing Secret を反映したい場合は関数を作り直すか、1 時間待ってから動作確認します。
+2. 上の「`ops-button` をデプロイする手順」の手順 4 の PowerShell コマンドを再実行し、`ops-button.json` を新しい Signing Secret で置き換えます（既存の `ops-button-state.json` は変更されません）。
+3. 関数は Signing Secret をメモリに 1 時間キャッシュするため、置き換えた後も最大 1 時間は、ボタンが失敗し、古い値の署名が受け付けられます。すぐに反映するには、`ops_button` を `"simulate"` にして `plan` / `apply` し、`"on"` に戻してもう一度 `plan` / `apply` します（環境変数が変わり、新しいリビジョンに切り替わります。`ops_auto_stop` が `true` なら、その間は `false` にします）。
 
 ## 本番の VM で作業する前と後（ops-watch の一時停止と再開）
 

@@ -17,9 +17,11 @@ import requests
 
 from button import (
     MAX_BODY_BYTES,
+    MIN_ERROR_RESPONSE_SECONDS,
     Config,
     StateConflictError,
     handle_request,
+    is_content_length_ok,
     is_valid_response_url,
     parse_signing_secret,
 )
@@ -170,10 +172,8 @@ class Api:
 def _read_bounded_body(request) -> tuple[bytes, bool]:
     # Content-Length が上限を超えていれば、本文を読み込まずに打ち切る。
     content_length = request.headers.get("Content-Length")
-    if content_length is not None:
-        stripped = content_length.strip()
-        if not stripped.isdigit() or int(stripped) > MAX_BODY_BYTES:
-            return b"", True
+    if content_length is not None and not is_content_length_ok(content_length):
+        return b"", True
     chunk = request.stream.read(MAX_BODY_BYTES + 1)
     if len(chunk) > MAX_BODY_BYTES:
         return b"", True
@@ -203,4 +203,5 @@ def button(request):
         )
     except Exception as exc:
         print(f"ERROR: unexpected {type(exc).__name__}")
+        time.sleep(MIN_ERROR_RESPONSE_SECONDS)
         return "error", 500
