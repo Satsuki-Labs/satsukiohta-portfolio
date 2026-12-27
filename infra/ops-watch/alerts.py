@@ -837,7 +837,7 @@ def format_account_token_expiry_slack(
 ) -> str:
     if token_kind == "github":
         title_name = "GitHub の設定を読むトークン"
-        purpose = "GitHub の設定の変更を検知するための fine-grained PAT"
+        purpose = "GitHub の設定の変更を検知するための fine-grained PAT "
         target = "ops-watch / GitHub の設定を読むトークン（設定ファイル: ops-notify.json）"
     elif token_kind == "cloudflare":
         title_name = "Cloudflare の API トークン"
