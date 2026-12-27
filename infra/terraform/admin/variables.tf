@@ -176,6 +176,55 @@ variable "ops_test_alert" {
   }
 }
 
+variable "ops_prod_detect" {
+  description = "本番 VM への見覚えのないログイン、ファイルの変更、承認されていないデプロイを ops-watch で検知するかどうか"
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.ops_prod_detect || (var.ops_button != "off" && trimspace(var.ops_log_heartbeat_filter) != "" && length(var.ops_known_logins) > 0 && var.ops_deploy_approver_id != "")
+    error_message = "ops_prod_detect を true にできるのは、ops_button が off 以外で、ops_log_heartbeat_filter、ops_known_logins、ops_deploy_approver_id がすべて空でないときだけです。"
+  }
+}
+
+variable "ops_known_logins" {
+  description = "本番 VM への通常のログインとして登録する SSH 鍵のフィンガープリントと接続元 IP アドレスの一覧"
+  type        = list(object({ fingerprint = string, addresses = list(string) }))
+  default     = []
+  nullable    = false
+  sensitive   = true
+
+  validation {
+    condition     = alltrue([for item in var.ops_known_logins : item != null && item.fingerprint != null && can(regex("^SHA256:[A-Za-z0-9+/]{43}$", item.fingerprint)) && item.addresses != null && length(item.addresses) > 0 && alltrue([for addr in item.addresses : addr != null && trimspace(addr) == addr && !strcontains(addr, "/") && (can(cidrhost("${addr}/32", 0)) || can(cidrhost("${addr}/128", 0)))])])
+    error_message = "ops_known_logins の各項目には、SHA256: と 43 文字のフィンガープリント、および 1 件以上の有効な IPv4 または IPv6 アドレス（CIDR 表記不可）を指定してください。"
+  }
+}
+
+variable "ops_deploy_approver_id" {
+  description = "GitHub Actions のデプロイ承認者として照合する GitHub ユーザー ID（数字のみ）"
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.ops_deploy_approver_id == "" || can(regex("^[0-9]+$", var.ops_deploy_approver_id))
+    error_message = "ops_deploy_approver_id は空、または数字だけにしてください。"
+  }
+}
+
+variable "ops_release_repo" {
+  description = "デプロイの承認記録を照合する公開リポジトリ（<owner>/<repo>）"
+  type        = string
+  default     = "Satsuki-Labs/satsukiohta-portfolio"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$", var.ops_release_repo)) && !endswith(var.ops_release_repo, "/.") && !endswith(var.ops_release_repo, "/..")
+    error_message = "ops_release_repo は <owner>/<repo> の形式にしてください。"
+  }
+}
+
 variable "test_project_id" {
   description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string

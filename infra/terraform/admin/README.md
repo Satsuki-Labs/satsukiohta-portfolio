@@ -5,7 +5,7 @@ Google Cloud の管理用プロジェクトに、予算と 4 つの Cloud Run fu
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 - `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
-- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_auto_stop = true` かつ返事がない場合に本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
+- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠けを検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
 - `ops-button` は Slack のボタン操作（Interactivity）を受け取る HTTPS 関数です。Slack の署名・タイムスタンプ・許可されたユーザー ID を検証し、本番 VM の停止要求または「自分の操作」の記録を行います。動作は `ops_button` で `off`（リソースを作らない。既定）、`simulate`（検証・記録・テスト返信のみ）、`on`（本番 VM を停止）から選びます。設定用バケットの `ops-button.json` と、状態用バケットの `ops-button-state.json` を使います。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL・Signing Secret・ユーザー ID、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
@@ -250,6 +250,33 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 1. Slack アプリの Basic Information 画面で Signing Secret を再生成し、新しい値をコピーします。
 2. 上の「`ops-button` をデプロイする手順」の手順 4 の PowerShell コマンドを再実行し、`ops-button.json` を新しい Signing Secret で置き換えます（既存の `ops-button-state.json` は変更されません）。
 3. 関数は Signing Secret をメモリに 1 時間キャッシュするため、置き換えた後も最大 1 時間は、ボタンが失敗し、古い値の署名が受け付けられます。すぐに反映するには、`ops_button` を `"simulate"` にして `plan` / `apply` し、`"on"` に戻してもう一度 `plan` / `apply` します（環境変数が変わり、新しいリビジョンに切り替わります。`ops_auto_stop` が `true` なら、その間は `false` にします）。
+
+## 本番 VM の見覚えのない操作の検知（`ops_prod_detect`）を有効にする手順
+
+`ops_prod_detect` は既定で `false` になっており、無効の間は Cloud Logging のイベントも GitHub Actions の記録も読みません。有効にしても IAM の権限やリソースは増えません（`ops-watch` の環境変数だけが変わります）。
+
+### 有効にする手順
+
+1. `ops-watch` と `ops-button` のデプロイ、および本番 VM からのログ送信（`portfolio-file-watch`・`portfolio-log-ship`）が完了しており、`ops_log_heartbeat_filter` が設定済みであることを確認します。これから新しくデプロイするリリース（VM の再構築を含む）は、GitHub Actions に `release-sha256-` で始まる成果物が残っているものにします。成果物がないリリース（保存期間の 90 日を過ぎたものなど）は承認の記録と照合できず、未承認のデプロイとして通知されるため、先に新しいリリースを公開します。
+2. 手元の公開鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）、PC の Tailscale アドレス（`tailscale ip` の IPv4・IPv6）、承認者の GitHub ユーザー ID（`gh api users/<ユーザー名> --jq .id`）を確認します。
+3. `terraform.tfvars.example` の書式を参考に、手元の `terraform.tfvars` に `ops_known_logins`、`ops_deploy_approver_id`、`ops_prod_detect = true` を設定します（`ops_auto_stop` は誤検知がないことを確認するまで `false` のままにします）。`ops_known_logins` は `sensitive` 変数なので `plan` の出力には表示されません。
+4. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
+5. 2 回の定期実行の後、`ops-watch` のハートビートが続いており、エラーや意図しない通知が出ていないことを確認します。初回の実行では過去 24 時間から継続中のセッションだけを読み取り、通知は送りません。
+
+### SSH 鍵や PC を変更するときの順番
+
+誤検知による通知や自動停止を防ぐため、次の順番で入れ替えます。
+
+1. 新しい鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）と PC のアドレス（`tailscale ip`）を `terraform.tfvars` の `ops_known_logins` に追加して `plan` / `apply` します。
+2. 新しい公開鍵を本番 VM の `authorized_keys` に追加します（権限のファイルの変更なので通知が 1 通届きます。自分の操作であることを確認して「自分の操作」を押します）。
+3. 新しい鍵と PC で SSH ログインし、10 分ほど待って通知が届かないことを確認します。
+4. 古い公開鍵を本番 VM の `authorized_keys` から削除し（このときも通知が 1 通届くので「自分の操作」を押します）、`ops_known_logins` からも削除して `plan` / `apply` します。
+
+一覧を更新する前に新しい鍵や PC でログインしてしまった場合は、届いた Slack 通知の「自分の操作」を押せば自動停止されません。
+
+### 戻し方
+
+- `terraform.tfvars` で `ops_prod_detect = false` に戻して `plan` / `apply` します。`ops-watch` の外からの監視、ログの途絶の検知、`ops-button` などのほかの機能はそのまま動作を続けます。
 
 ## 本番の VM で作業する前と後（ops-watch の一時停止と再開）
 

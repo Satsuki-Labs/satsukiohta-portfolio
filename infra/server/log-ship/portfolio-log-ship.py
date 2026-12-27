@@ -59,6 +59,13 @@ DAILY_MAX_LINES = 60
 DAILY_MAX_LINE_CHARS = 300
 MAX_FIELD_CHARS = 200
 
+UNPARSED_TRACKED_KINDS = ("login", "file", "package", "deploy")
+FILE_META_KEYS = frozenset({"type", "check", "package", "since", "accounts"})
+FILE_TYPES = frozenset({"file", "link", "directory", "other"})
+FILE_CHECKS = frozenset({"match", "mismatch", "none", "busy", "unknown"})
+FILE_ACCOUNTS = frozenset({"added", "unchanged"})
+FILE_PACKAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]*")
+
 JST = timezone(timedelta(hours=9), "JST")
 
 PARTIAL_ERRORS_TYPE = "type.googleapis.com/google.logging.v2.WriteLogEntriesPartialErrors"
@@ -133,7 +140,7 @@ SUDO_REST_RE = re.compile(
 )
 
 FILE_WATCH_RE = re.compile(
-    r"portfolio-file-watch: (追加|変更|削除): (.+?)(?:（表示を一部変更）)?(?:（読み取れません）)?"
+    r"portfolio-file-watch: (追加|変更|削除): ([^\s]+?)(?:（表示を一部変更）)?(?:（読み取れません）)?(?: (\{.*\}))?"
 )
 FILE_CHANGE_MAP = {"追加": "added", "変更": "modified", "削除": "deleted"}
 
@@ -339,6 +346,13 @@ def is_valid_state(state):
     for key in ("dropped", "unparsed", "lost", "lost_dpkg_files", "shipped"):
         if not is_non_bool_int(counts.get(key)) or counts[key] < 0:
             return False
+    unparsed_by_kind = counts.get("unparsed_by_kind")
+    if unparsed_by_kind is not None:
+        if not isinstance(unparsed_by_kind, dict):
+            return False
+        for kind, count in unparsed_by_kind.items():
+            if kind not in UNPARSED_TRACKED_KINDS or not is_non_bool_int(count) or count < 0:
+                return False
 
     hb = state.get("last_heartbeat_bucket")
     if hb is not None and not is_non_bool_int(hb):
@@ -411,6 +425,7 @@ def load_state_if_exists(state_dir):
         raise FatalError(f"状態ファイルを読めません（{type(e).__name__}）") from e
     if not is_valid_state(state):
         raise FatalError("状態ファイルの形式が不正です")
+    state["counts"].setdefault("unparsed_by_kind", {})
     return state
 
 
@@ -672,6 +687,12 @@ def build_log_entry(token, log_id, timestamp, insert_id, payload, severity="INFO
 # --- イベント判定 ---
 
 
+def attach_boot_id(entry, payload):
+    boot_id = entry.get("_BOOT_ID")
+    if isinstance(boot_id, str) and boot_id:
+        payload["boot_id"] = sanitize_ascii(boot_id, 64)
+
+
 def parse_sshd(entry, msg):
     pid = parse_int(entry.get("_PID"))
     m = SSH_ACCEPTED_RE.fullmatch(msg)
@@ -692,7 +713,8 @@ def parse_sshd(entry, msg):
             payload["fingerprint"] = sanitize_ascii(m.group(6))
         if pid is not None:
             payload["pid"] = pid
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
     m = SSH_FAILED_RE.fullmatch(msg)
     if m:
@@ -712,7 +734,8 @@ def parse_sshd(entry, msg):
             payload["fingerprint"] = sanitize_ascii(m.group(6))
         if pid is not None:
             payload["pid"] = pid
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
     m = SSH_INVALID_USER_RE.fullmatch(msg)
     if m:
@@ -728,7 +751,8 @@ def parse_sshd(entry, msg):
         payload["port"] = int(m.group(3))
         if pid is not None:
             payload["pid"] = pid
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
     m = SSH_PAM_SESSION_RE.fullmatch(msg)
     if m:
@@ -740,11 +764,14 @@ def parse_sshd(entry, msg):
         }
         if pid is not None:
             payload["pid"] = pid
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
-    if msg.startswith(("Accepted ", "Failed ", "Invalid user ", "pam_unix(sshd:session): session ")):
-        return None, True
-    return None, False
+    if msg.startswith(("Accepted ", "pam_unix(sshd:session): session ")):
+        return None, True, "login"
+    if msg.startswith(("Failed ", "Invalid user ")):
+        return None, True, None
+    return None, False, None
 
 
 def parse_console_login(entry, msg):
@@ -760,7 +787,8 @@ def parse_console_login(entry, msg):
         }
         if pid is not None:
             payload["pid"] = pid
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
     m = CONSOLE_PAM_SESSION_RE.fullmatch(msg)
     if m:
@@ -772,11 +800,14 @@ def parse_console_login(entry, msg):
         }
         if pid is not None:
             payload["pid"] = pid
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
-    if msg.startswith(("FAILED LOGIN ", "pam_unix(login:session): session ")):
-        return None, True
-    return None, False
+    if msg.startswith("pam_unix(login:session): session "):
+        return None, True, "login"
+    if msg.startswith("FAILED LOGIN "):
+        return None, True, None
+    return None, False, None
 
 
 def parse_sudo(msg):
@@ -839,26 +870,63 @@ def parse_sudo(msg):
 def parse_file_watch(msg):
     m = FILE_WATCH_RE.fullmatch(msg)
     if m:
-        return {
+        payload = {
             "kind": "file",
             "change": FILE_CHANGE_MAP[m.group(1)],
             "path": sanitize_ascii(m.group(2)),
-        }, False
+        }
+        raw_meta = m.group(3)
+        if raw_meta is not None:
+            if not raw_meta.isascii():
+                return None, True, "file"
+            try:
+                meta = json.loads(raw_meta)
+            except (ValueError, RecursionError):
+                return None, True, "file"
+            if not isinstance(meta, dict) or not set(meta.keys()).issubset(FILE_META_KEYS):
+                return None, True, "file"
+            item_type = meta.get("type")
+            check = meta.get("check")
+            if not isinstance(item_type, str) or item_type not in FILE_TYPES:
+                return None, True, "file"
+            if not isinstance(check, str) or check not in FILE_CHECKS:
+                return None, True, "file"
+            payload["type"] = item_type
+            payload["check"] = check
+            if "package" in meta:
+                pkg = meta["package"]
+                if not isinstance(pkg, str) or len(pkg) > MAX_FIELD_CHARS or not FILE_PACKAGE_RE.fullmatch(pkg):
+                    return None, True, "file"
+                payload["package"] = pkg
+            if "since" in meta:
+                since = meta["since"]
+                if not is_non_bool_int(since) or since < 0:
+                    return None, True, "file"
+                try:
+                    payload["since"] = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                except (OSError, OverflowError, ValueError):
+                    return None, True, "file"
+            if "accounts" in meta:
+                accounts = meta["accounts"]
+                if not isinstance(accounts, str) or accounts not in FILE_ACCOUNTS:
+                    return None, True, "file"
+                payload["accounts"] = accounts
+        return payload, False, None
     if msg.startswith(("portfolio-file-watch: 追加:", "portfolio-file-watch: 変更:", "portfolio-file-watch: 削除:")):
-        return None, True
-    return None, False
+        return None, True, "file"
+    return None, False, None
 
 
 def parse_deploy(msg):
     m = DEPLOY_SHA256_RE.fullmatch(msg)
     if m:
-        return {"kind": "deploy", "target": sanitize_ascii(m.group(1)), "sha256": m.group(2)}, False
+        return {"kind": "deploy", "target": sanitize_ascii(m.group(1)), "sha256": m.group(2)}, False, None
     m = DEPLOY_RESULT_RE.fullmatch(msg)
     if m:
-        return {"kind": "deploy", "target": sanitize_ascii(m.group(1)), "result": sanitize_ascii(m.group(2))}, False
+        return {"kind": "deploy", "target": sanitize_ascii(m.group(1)), "result": sanitize_ascii(m.group(2))}, False, None
     if DEPLOY_PREFIX_RE.match(msg):
-        return None, True
-    return None, False
+        return None, True, "deploy"
+    return None, False, None
 
 
 def parse_kernel(msg):
@@ -946,14 +1014,14 @@ def collect_daily_report_line(entry, msg, daily_state, today_jst, entry_epoch):
 
 
 def parse_journal_entry(entry, daily_state, today_jst, entry_epoch):
-    """1 件の journal JSON を解析し、(payload or None, unparsed_bool) を返す。"""
+    """1 件の journal JSON を解析し、(payload or None, unparsed_bool, unparsed_kind or None) を返す。"""
     unit = entry.get("_SYSTEMD_UNIT")
     target_unit = entry.get("UNIT")
     # 自分自身のログは最初に除く。
     if unit == "portfolio-log-ship.service":
-        return None, False
+        return None, False, None
     if isinstance(target_unit, str) and target_unit.startswith("portfolio-log-ship."):
-        return None, False
+        return None, False, None
 
     uid = entry.get("_UID")
     pid = entry.get("_PID")
@@ -973,15 +1041,15 @@ def parse_journal_entry(entry, daily_state, today_jst, entry_epoch):
             payload["user"] = sanitize_ascii(entry["USER_ID"])
         if isinstance(entry.get("SESSION_ID"), str) and entry["SESSION_ID"]:
             payload["session"] = sanitize_ascii(entry["SESSION_ID"])
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
     is_startup = pid == "1" and comm == "systemd" and msg_id == SYSTEMD_STARTUP_FINISHED_ID
     is_shutdown = uid == "0" and unit == "systemd-logind.service" and msg_id == LOGIND_SHUTDOWN_ID
     if is_startup or is_shutdown:
         payload = {"kind": "boot", "event": "started" if is_startup else "shutdown"}
-        if isinstance(entry.get("_BOOT_ID"), str) and entry["_BOOT_ID"]:
-            payload["boot_id"] = sanitize_ascii(entry["_BOOT_ID"], 64)
-        return payload, False
+        attach_boot_id(entry, payload)
+        return payload, False, None
 
     if pid == "1" and comm == "systemd" and isinstance(msg_id, str):
         event_name = SYSTEMD_ALL_UNITS_EVENTS.get(msg_id)
@@ -1002,8 +1070,8 @@ def parse_journal_entry(entry, daily_state, today_jst, entry_epoch):
             restarts = parse_int(entry.get("N_RESTARTS"))
             if restarts is not None:
                 payload["restarts"] = restarts
-            return payload, False
-        return None, False
+            return payload, False, None
+        return None, False, None
 
     # ここから先は送信元を確認してから MESSAGE を読む。
     is_health_or_cert = uid == "0" and unit in ("portfolio-health.service", "portfolio-cert-check.service")
@@ -1023,28 +1091,34 @@ def parse_journal_entry(entry, daily_state, today_jst, entry_epoch):
     is_kernel = transport == "kernel"
 
     if not (is_health_or_cert or is_sshd or is_console_login or is_sudo or is_file_watch or is_deploy or is_kernel):
-        return None, False
+        return None, False, None
 
     msg = entry.get("MESSAGE")
     if not isinstance(msg, str):
-        return None, True
+        if is_file_watch:
+            return None, True, "file"
+        if is_deploy:
+            return None, True, "deploy"
+        return None, True, None
 
     if is_health_or_cert:
         collect_daily_report_line(entry, msg, daily_state, today_jst, entry_epoch)
-        return None, False
+        return None, False, None
     if is_sshd:
         return parse_sshd(entry, msg)
     if is_console_login:
         return parse_console_login(entry, msg)
     if is_sudo:
-        return parse_sudo(msg)
+        payload, is_unparsed = parse_sudo(msg)
+        return payload, is_unparsed, None
     if is_file_watch:
         return parse_file_watch(msg)
     if is_deploy:
         return parse_deploy(msg)
     if is_kernel:
-        return parse_kernel(msg)
-    return None, False
+        payload, is_unparsed = parse_kernel(msg)
+        return payload, is_unparsed, None
+    return None, False, None
 
 
 def update_split_sudo(entry, payload, sudo_payloads):
@@ -1223,6 +1297,7 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
 
     events = []
     unparsed = 0
+    unparsed_by_kind = {}
     lost = 0
     lines_read = 0
     stopped_early = False
@@ -1295,14 +1370,21 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
                             last_read_ts = entry_epoch
 
                     if entry is not None:
-                        payload, is_unparsed = parse_journal_entry(entry, daily_state, today_jst, entry_epoch)
+                        payload, is_unparsed, unparsed_kind = parse_journal_entry(entry, daily_state, today_jst, entry_epoch)
                         if update_split_sudo(entry, payload, sudo_payloads):
                             is_unparsed = True
                         if is_unparsed:
                             unparsed += 1
+                            if unparsed_kind is not None:
+                                unparsed_by_kind[unparsed_kind] = unparsed_by_kind.get(unparsed_kind, 0) + 1
                         elif payload is not None:
                             if not isinstance(cursor, str) or not cursor:
                                 unparsed += 1
+                                kind = payload.get("kind")
+                                if kind in ("file", "package", "deploy") or (
+                                    kind == "login" and payload.get("result") in ("accepted", "opened", "closed")
+                                ):
+                                    unparsed_by_kind[kind] = unparsed_by_kind.get(kind, 0) + 1
                             else:
                                 events.append((ts_rfc3339, make_insert_id(cursor), payload, entry_epoch))
 
@@ -1327,7 +1409,7 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
         if rc != 0:
             raise FatalError(f"journalctl が異常終了しました（終了コード {rc}）")
 
-    return events, unparsed, lost, stopped_early, last_read_ts
+    return events, unparsed, unparsed_by_kind, lost, stopped_early, last_read_ts
 
 
 def parse_dpkg_line(line):
@@ -1519,12 +1601,16 @@ def build_daily_payload(state, today_jst, disk_used_percent, missing):
 
 def build_heartbeat_payload(state, boot_id, uptime_seconds, lag_seconds, sessions):
     counts = state["counts"]
+    raw_by_kind = counts.get("unparsed_by_kind") or {}
     payload = {
         "boot_id": boot_id,
         "uptime_seconds": uptime_seconds,
         "lag_seconds": lag_seconds,
         "dropped": counts["dropped"],
         "unparsed": counts["unparsed"],
+        "unparsed_by_kind": {
+            kind: raw_by_kind[kind] for kind in UNPARSED_TRACKED_KINDS if raw_by_kind.get(kind, 0) > 0
+        },
         "lost": counts["lost"],
         "lost_dpkg_files": counts["lost_dpkg_files"],
     }
@@ -1553,6 +1639,7 @@ def initialize(args, now):
         "counts": {
             "dropped": 0,
             "unparsed": 0,
+            "unparsed_by_kind": {},
             "lost": 0,
             "lost_dpkg_files": 0,
             "shipped": 0,
@@ -1583,7 +1670,7 @@ def ship(args, endpoint_info, now):
 
     # 4. journal と dpkg.log を読む（送信に失敗したら位置・件数・日次結果を元に戻せるよう作業用コピーを使う）。
     candidate = copy.deepcopy(state)
-    j_events, j_unparsed, j_lost, j_hit_limit, j_last_ts = read_journal_batch(
+    j_events, j_unparsed, j_unparsed_by_kind, j_lost, j_hit_limit, j_last_ts = read_journal_batch(
         args, candidate["journal"], candidate["daily"], today_jst, now
     )
     remaining_budget = MAX_EVENTS_PER_RUN - len(j_events)
@@ -1592,6 +1679,12 @@ def ship(args, endpoint_info, now):
     )
     all_events = j_events + d_events
     candidate["counts"]["unparsed"] += j_unparsed + d_unparsed
+    by_kind = candidate["counts"].setdefault("unparsed_by_kind", {})
+    for kind, count in j_unparsed_by_kind.items():
+        if count > 0:
+            by_kind[kind] = by_kind.get(kind, 0) + count
+    if d_unparsed > 0:
+        by_kind["package"] = by_kind.get("package", 0) + d_unparsed
     candidate["counts"]["lost"] += j_lost
     candidate["counts"]["lost_dpkg_files"] += d_lost_files
 
@@ -1720,6 +1813,7 @@ def ship(args, endpoint_info, now):
                 state["last_heartbeat_bucket"] = bucket
                 state["counts"]["dropped"] = 0
                 state["counts"]["unparsed"] = 0
+                state["counts"]["unparsed_by_kind"] = {}
                 state["counts"]["lost"] = 0
                 state["counts"]["lost_dpkg_files"] = 0
                 save_state(args.state_dir, state)

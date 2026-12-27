@@ -49,13 +49,14 @@ _METHOD_PREFIX_RE = re.compile(r"^(?:v1|beta|alpha)\.")
 _SAFE_ERROR_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _INTRUSION_ISSUE_KEY_RE = re.compile(r"^intrusion-[A-Za-z0-9_-]{8,64}$")
 
-STATIC_ISSUE_KINDS = ("outage", "guard_stop", "log_gap", "button_flood")
+STATIC_ISSUE_KINDS = ("outage", "guard_stop", "log_gap", "button_flood", "log_loss")
 
 ISSUE_TITLES = {
     "outage": "サイトが停止しました",
     "guard_stop": "自動停止により VM が停止しました",
     "log_gap": "prod の VM から調査用のログが届かなくなりました",
     "button_flood": "ops-button へのリクエスト数の急増",
+    "log_loss": "検知に使うログの一部が欠けました",
     "intrusion_vm": "prod の VM で見覚えのない変更・ログインを検知",
     "intrusion_account": "アカウントの権限・重要な設定の変更を検知",
 }

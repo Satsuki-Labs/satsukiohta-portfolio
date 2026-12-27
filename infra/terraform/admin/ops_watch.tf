@@ -254,6 +254,10 @@ resource "google_cloudfunctions2_function" "ops_watch" {
       BUTTON_URL           = var.ops_button == "off" ? "" : google_cloudfunctions2_function.ops_button[0].service_config[0].uri
       AUTO_STOP            = var.ops_auto_stop ? "true" : "false"
       TEST_ALERT           = var.ops_test_alert
+      PROD_DETECT          = var.ops_prod_detect ? "true" : "false"
+      KNOWN_LOGINS         = var.ops_prod_detect ? jsonencode(var.ops_known_logins) : "[]"
+      RELEASE_REPO         = var.ops_release_repo
+      DEPLOY_APPROVER_ID   = var.ops_prod_detect ? var.ops_deploy_approver_id : ""
     }
   }
 

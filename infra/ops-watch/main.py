@@ -19,6 +19,14 @@ import requests
 
 from decide import Config, StateConflictError, handle_request, parse_notify
 from issues import format_utc, parse_timestamp
+from prod_detect import (
+    LOG_MAX_PAGES,
+    LOG_PAGE_SIZE,
+    PROD_DETECT_MAX_ATTEMPTS,
+    PROD_DETECT_TIMEOUT_SECONDS,
+    LogPageLimitError,
+    ProdDetectDeadlineError,
+)
 
 _GCS = {"timeout": 10, "retry": DEFAULT_RETRY.with_timeout(20.0)}
 _TIMEOUT = 15
@@ -39,14 +47,19 @@ _CONFIG_CACHE: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
 
 
 class Api:
-    def __init__(self, cfg: Config, *, clock=time.monotonic, sleeper=time.sleep):
+    def __init__(self, cfg: Config, *, clock=time.monotonic, sleeper=time.sleep, now=None):
         self.cfg = cfg
         self._clock = clock
         self._sleep = sleeper
+        self._now = now if now is not None else (lambda: datetime.now(timezone.utc))
         self.instance_url = (
             f"https://compute.googleapis.com/compute/v1/projects/{cfg.prod}"
             f"/zones/{cfg.zone}/instances/{cfg.name}"
         )
+
+    def _check_deadline(self, deadline: datetime | None) -> None:
+        if deadline is not None and self._now() >= deadline:
+            raise ProdDetectDeadlineError("prod_detect_deadline")
 
     @cached_property
     def session(self):
@@ -67,16 +80,25 @@ class Api:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
         retry: bool = True,
+        max_attempts: int | None = None,
+        timeout: int | float = _TIMEOUT,
+        deadline: datetime | None = None,
     ):
-        max_attempts = 3 if retry else 1
-        for attempt in range(max_attempts):
+        attempts = max_attempts if max_attempts is not None else (3 if retry else 1)
+        retry_errors: tuple[type[BaseException], ...] = (
+            (requests.ConnectionError, requests.Timeout)
+            if max_attempts is not None
+            else (requests.ConnectionError,)
+        )
+        for attempt in range(attempts):
+            self._check_deadline(deadline)
             try:
                 response = self.session.request(
                     method,
                     url,
                     params=params,
                     json=json_body,
-                    timeout=_TIMEOUT,
+                    timeout=timeout,
                     allow_redirects=False,
                 )
                 if not 200 <= response.status_code < 300:
@@ -84,11 +106,12 @@ class Api:
                 return response
             except requests.HTTPError as exc:
                 status = exc.response.status_code
-                if attempt == max_attempts - 1 or not (status == 429 or 500 <= status < 600):
+                if attempt == attempts - 1 or not (status == 429 or 500 <= status < 600):
                     raise
-            except requests.ConnectionError:
-                if attempt == max_attempts - 1:
+            except retry_errors:
+                if attempt == attempts - 1:
                     raise
+            self._check_deadline(deadline)
             self._sleep(2**attempt)
 
     def check_site(self, url: str) -> tuple[bool, str | None]:
@@ -193,6 +216,46 @@ class Api:
 
     def list_recent_audit_logs(self, instance_id: str, start: datetime) -> list[dict[str, Any]]:
         return self._list_log_entries(self._audit_base_filter(instance_id, start))
+
+    def list_prod_logs(
+        self,
+        filter_expr: str,
+        *,
+        page_size: int = LOG_PAGE_SIZE,
+        max_pages: int = LOG_MAX_PAGES,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        url = "https://logging.googleapis.com/v2/entries:list"
+        entries: list[dict[str, Any]] = []
+        page_token: str | None = None
+        for _ in range(max_pages):
+            self._check_deadline(deadline)
+            body: dict[str, Any] = {
+                "resourceNames": [f"projects/{self.cfg.prod}"],
+                "filter": filter_expr,
+                "orderBy": "timestamp asc",
+                "pageSize": page_size,
+            }
+            if page_token is not None:
+                body["pageToken"] = page_token
+            page = self._gcp_request(
+                "POST",
+                url,
+                json_body=body,
+                max_attempts=PROD_DETECT_MAX_ATTEMPTS,
+                timeout=PROD_DETECT_TIMEOUT_SECONDS,
+                deadline=deadline,
+            ).json()
+            if not isinstance(page, dict):
+                raise ValueError("log_entries_response")
+            page_entries = page.get("entries", [])
+            if not isinstance(page_entries, list):
+                raise ValueError("log_entries_list")
+            entries.extend(page_entries)
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                return entries
+        raise LogPageLimitError("log_page_limit")
 
     def has_heartbeat_log(self, filter_expr: str, start: datetime) -> bool:
         full_filter = f'timestamp >= "{format_utc(start)}" AND ({filter_expr})'
@@ -375,27 +438,38 @@ class Api:
             raise StateConflictError from exc
         return int(blob.generation)
 
-    def _github_headers(self, token: str) -> dict[str, str]:
-        return {
+    def _github_headers(self, token: str | None) -> dict[str, str]:
+        headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": _GITHUB_API_VERSION,
-            "Authorization": f"Bearer {token}",
             "User-Agent": _USER_AGENT,
         }
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
 
     def _github_request(
         self,
         method: str,
         url: str,
-        token: str,
+        token: str | None,
         *,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
         retry: bool = True,
+        max_attempts: int | None = None,
+        timeout: int | float = _TIMEOUT,
+        deadline: datetime | None = None,
     ):
-        max_attempts = 3 if retry else 1
+        attempts = max_attempts if max_attempts is not None else (3 if retry else 1)
+        retry_errors: tuple[type[BaseException], ...] = (
+            (requests.ConnectionError, requests.Timeout)
+            if max_attempts is not None
+            else (requests.ConnectionError,)
+        )
         headers = self._github_headers(token)
-        for attempt in range(max_attempts):
+        for attempt in range(attempts):
+            self._check_deadline(deadline)
             try:
                 response = requests.request(
                     method,
@@ -403,7 +477,7 @@ class Api:
                     headers=headers,
                     params=params,
                     json=json_body,
-                    timeout=_TIMEOUT,
+                    timeout=timeout,
                     allow_redirects=False,
                 )
                 if not 200 <= response.status_code < 300:
@@ -411,12 +485,106 @@ class Api:
                 return response
             except requests.HTTPError as exc:
                 status = exc.response.status_code
-                if attempt == max_attempts - 1 or not (status == 429 or 500 <= status < 600):
+                if attempt == attempts - 1 or not (status == 429 or 500 <= status < 600):
                     raise
-            except requests.ConnectionError:
-                if attempt == max_attempts - 1:
+            except retry_errors:
+                if attempt == attempts - 1:
                     raise
+            self._check_deadline(deadline)
             self._sleep(2**attempt)
+
+    def _github_release_get(
+        self,
+        path: str,
+        token: str | None,
+        *,
+        params: dict[str, Any] | None = None,
+        deadline: datetime | None = None,
+    ) -> Any:
+        url = f"https://api.github.com{path}"
+        try:
+            return self._github_request(
+                "GET",
+                url,
+                token,
+                params=params,
+                max_attempts=PROD_DETECT_MAX_ATTEMPTS,
+                timeout=PROD_DETECT_TIMEOUT_SECONDS,
+                deadline=deadline,
+            ).json()
+        except requests.HTTPError as exc:
+            status = exc.response.status_code
+            if token is not None and status in (401, 403, 404):
+                self._check_deadline(deadline)
+                return self._github_request(
+                    "GET",
+                    url,
+                    None,
+                    params=params,
+                    max_attempts=PROD_DETECT_MAX_ATTEMPTS,
+                    timeout=PROD_DETECT_TIMEOUT_SECONDS,
+                    deadline=deadline,
+                ).json()
+            raise
+
+    def list_release_workflow_runs(
+        self,
+        repo: str,
+        head_sha: str,
+        token: str | None,
+        *,
+        deadline: datetime | None = None,
+    ) -> Any:
+        return self._github_release_get(
+            f"/repos/{repo}/actions/workflows/release.yml/runs",
+            token,
+            params={"head_sha": head_sha, "per_page": 20},
+            deadline=deadline,
+        )
+
+    def list_workflow_run_artifacts(
+        self,
+        repo: str,
+        run_id: int,
+        token: str | None,
+        *,
+        deadline: datetime | None = None,
+    ) -> Any:
+        return self._github_release_get(
+            f"/repos/{repo}/actions/runs/{run_id}/artifacts",
+            token,
+            params={"per_page": 100},
+            deadline=deadline,
+        )
+
+    def list_workflow_run_approvals(
+        self,
+        repo: str,
+        run_id: int,
+        token: str | None,
+        *,
+        deadline: datetime | None = None,
+    ) -> Any:
+        return self._github_release_get(
+            f"/repos/{repo}/actions/runs/{run_id}/approvals",
+            token,
+            deadline=deadline,
+        )
+
+    def list_workflow_run_jobs(
+        self,
+        repo: str,
+        run_id: int,
+        token: str | None,
+        *,
+        deadline: datetime | None = None,
+    ) -> Any:
+        return self._github_release_get(
+            f"/repos/{repo}/actions/runs/{run_id}/jobs",
+            token,
+            params={"filter": "all", "per_page": 100},
+            deadline=deadline,
+        )
 
     def check_github_token(self, token: str) -> str | None:
         url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"

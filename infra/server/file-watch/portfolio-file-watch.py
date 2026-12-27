@@ -16,6 +16,7 @@ import json
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -82,10 +83,31 @@ MAX_CONTENT_BYTES = 16 * 1024 * 1024
 
 STATE_FILE = "state.json"
 SUCCESS_FILE = "last-success"
+LAST_SCAN_FILE = "last-scan"
+OWNERS_FILE = "owners.json"
+ACCOUNTS_FILE = "accounts.json"
 LOCK_FILE = "lock"
 SENT_FILE = "last-sent"
 FAILURES_FILE = "failures.json"
 STATE_VERSION = 1
+
+VERIFY_BUDGET_SECONDS = 5.0
+DPKG_LOCK_PATH = "/var/lib/dpkg/lock"
+DPKG_STATUS_PATH = "/var/lib/dpkg/status"
+DPKG_INFO_DIR = "/var/lib/dpkg/info"
+UCF_REGISTRY_PATH = "/var/lib/ucf/registry"
+UCF_HASHFILE_PATH = "/var/lib/ucf/hashfile"
+DSH_ENABLED_DIR = "/var/lib/systemd/deb-systemd-helper-enabled"
+
+PASSWD_PATH = "/etc/passwd"
+GROUP_PATH = "/etc/group"
+NON_LOGIN_SHELLS = frozenset({"/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false"})
+PRIVILEGED_GROUPS = frozenset({"sudo", "admin", "adm", "shadow", "disk", "docker", "lxd"})
+USRMERGE_DIRS = ("/lib", "/lib64", "/bin", "/sbin")
+
+MD5_HEX_RE = re.compile(r"[0-9a-fA-F]{32}")
+MD5_LINE_RE = re.compile(r"([0-9a-fA-F]{32})[ ]{1,2}(.+)")
+PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]*")
 
 NOTIFY_INTERVAL_SECONDS = 300
 # タイマーの起動が前後しても、5 回後の実行で送れるようにする。
@@ -166,6 +188,14 @@ class WatchError(Exception):
 
 class Replaced(Exception):
     """種類を確かめてから開くまでの間に、別のものに置き換えられた。"""
+
+
+class _VerifyError(Exception):
+    """パッケージ照合の中だけで使うエラー。通知や終了コードには影響させない。"""
+
+
+class _VerifyTimeout(Exception):
+    """パッケージ照合の制限時間を超えた。"""
 
 
 def log(message, stream=None):
@@ -453,6 +483,942 @@ def scan(root):
     return result
 
 
+def is_non_bool_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def json_type_of(record):
+    kind = record.get("kind") if isinstance(record, dict) else None
+    if kind in ("file", "link", "directory"):
+        return kind
+    return "other"
+
+
+def is_secret_path(path):
+    return any(path == target or path.startswith(target + "/") for target in SECRET_TARGETS)
+
+
+def clean_package_name(raw):
+    pkg = raw.split(":", 1)[0]
+    if pkg and len(pkg) <= 200 and PACKAGE_NAME_RE.fullmatch(pkg):
+        return pkg
+    return None
+
+
+def format_log_meta(item_type, check, package=None, since=None, accounts=None):
+    meta = {"type": item_type, "check": check}
+    if package is not None:
+        meta["package"] = package
+    if since is not None:
+        meta["since"] = since
+    if accounts is not None:
+        meta["accounts"] = accounts
+    return json.dumps(meta, ensure_ascii=True, separators=(",", ":"))
+
+
+# --- 照合・持ち主・アカウント ---
+
+
+def open_optional_dir(root_fd, path):
+    """ディレクトリを開く。存在しなければ None、別の種類やエラーなら _VerifyError。"""
+    fd = os.dup(root_fd)
+    try:
+        for part in path.split("/"):
+            if not part:
+                continue
+            name = encode(part)
+            st = lstat(name, fd)
+            if not stat.S_ISDIR(st.st_mode):
+                os.close(fd)
+                raise _VerifyError("not a directory")
+            child_fd, _ = open_checked(name, fd, st)
+            os.close(fd)
+            fd = child_fd
+    except FileNotFoundError:
+        os.close(fd)
+        return None
+    except _VerifyError:
+        raise
+    except (OSError, Replaced) as e:
+        os.close(fd)
+        raise _VerifyError("open dir failed") from e
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def open_optional_regular(root_fd, path):
+    """通常ファイルを開く。存在しなければ None、別の種類やエラーなら _VerifyError。"""
+    parent, name = path.rsplit("/", 1)
+    parent_fd = open_optional_dir(root_fd, parent)
+    if parent_fd is None:
+        return None
+    try:
+        encoded = encode(name)
+        try:
+            st = lstat(encoded, parent_fd)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            raise _VerifyError("not a regular file")
+        return open_checked(encoded, parent_fd, st)
+    except _VerifyError:
+        raise
+    except (OSError, Replaced) as e:
+        raise _VerifyError("open regular failed") from e
+    finally:
+        os.close(parent_fd)
+
+
+def is_dpkg_locked(root_fd):
+    """/var/lib/dpkg/lock が他プロセスに POSIX ロックされているかを F_GETLK で確かめる。"""
+    opened = open_optional_regular(root_fd, DPKG_LOCK_PATH)
+    if opened is None:
+        return False
+    fd, _ = opened
+    try:
+        # Linux の struct flock (64-bit off_t): l_type, l_whence, l_start, l_len, l_pid
+        flock = struct.pack("hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+        result = fcntl.fcntl(fd, fcntl.F_GETLK, flock)
+        l_type = struct.unpack_from("h", result, 0)[0]
+        return l_type != fcntl.F_UNLCK
+    except OSError as e:
+        raise _VerifyError("fcntl failed") from e
+    finally:
+        os.close(fd)
+
+
+def usrmerge_aliases(root_fd, path):
+    """/lib -> usr/lib のような usrmerge シンボリックリンクがあるとき、対応する別名パスも返す。"""
+    candidates = {path}
+    for short_dir in USRMERGE_DIRS:
+        name = encode(short_dir[1:])
+        try:
+            st = lstat(name, root_fd)
+            if not stat.S_ISLNK(st.st_mode):
+                continue
+            target = read_link(name, root_fd, st).rstrip("/")
+        except (OSError, Replaced):
+            continue
+        if target not in (f"usr{short_dir}", f"/usr{short_dir}"):
+            continue
+        usr_prefix = f"/usr{short_dir}/"
+        short_prefix = f"{short_dir}/"
+        if path.startswith(short_prefix):
+            candidates.add("/usr" + path)
+        elif path.startswith(usr_prefix):
+            candidates.add(path[4:])
+    return candidates
+
+
+def resolve_target_under_root(root_fd, link_path, raw_target):
+    """シンボリックリンク先を root_fd の範囲内で解決し、(lexical, canonical, is_regular) を返す。"""
+    if not isinstance(raw_target, str) or not raw_target:
+        return None, None, False
+    if raw_target.startswith("/"):
+        lexical = os.path.normpath(raw_target)
+    else:
+        lexical = os.path.normpath(os.path.join(os.path.dirname(link_path), raw_target))
+    if not lexical.startswith("/"):
+        return None, None, False
+
+    pending = [p for p in lexical.split("/") if p and p != "."]
+    resolved = []
+    hops = 0
+
+    def open_resolved_dir():
+        fd = os.dup(root_fd)
+        try:
+            for part in resolved:
+                name = encode(part)
+                st = lstat(name, fd)
+                if not stat.S_ISDIR(st.st_mode):
+                    os.close(fd)
+                    return None
+                child_fd, _ = open_checked(name, fd, st)
+                os.close(fd)
+                fd = child_fd
+            return fd
+        except (OSError, Replaced):
+            os.close(fd)
+            return None
+        except BaseException:
+            os.close(fd)
+            raise
+
+    cur_fd = os.dup(root_fd)
+    try:
+        while pending:
+            part = pending.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if resolved:
+                    resolved.pop()
+                os.close(cur_fd)
+                cur_fd = open_resolved_dir()
+                if cur_fd is None:
+                    return lexical, None, False
+                continue
+            name = encode(part)
+            try:
+                st = lstat(name, cur_fd)
+            except OSError:
+                return lexical, None, False
+            if stat.S_ISLNK(st.st_mode):
+                hops += 1
+                if hops > 20:
+                    return lexical, None, False
+                try:
+                    sub = read_link(name, cur_fd, st)
+                except (OSError, Replaced):
+                    return lexical, None, False
+                sub_parts = [p for p in sub.split("/") if p and p != "."]
+                if sub.startswith("/"):
+                    resolved = []
+                    os.close(cur_fd)
+                    cur_fd = os.dup(root_fd)
+                pending = sub_parts + pending
+                continue
+            if pending:
+                if not stat.S_ISDIR(st.st_mode):
+                    return lexical, None, False
+                try:
+                    child_fd, _ = open_checked(name, cur_fd, st)
+                except (OSError, Replaced):
+                    return lexical, None, False
+                os.close(cur_fd)
+                cur_fd = child_fd
+                resolved.append(part)
+            else:
+                canonical = "/" + "/".join([*resolved, part])
+                return lexical, canonical, stat.S_ISREG(st.st_mode)
+    finally:
+        if cur_fd is not None:
+            os.close(cur_fd)
+    return lexical, None, False
+
+
+def check_deadline(deadline):
+    if time.monotonic() >= deadline:
+        raise _VerifyTimeout
+
+
+def parse_conffile_line(line):
+    body = line.strip()
+    if not body:
+        return None
+    parts = body.rsplit(" ", 2)
+    if len(parts) == 3 and parts[2] in ("obsolete", "remove-on-upgrade") and MD5_HEX_RE.fullmatch(parts[1]):
+        return parts[0], parts[1].lower()
+    parts2 = body.rsplit(" ", 1)
+    if len(parts2) == 2 and MD5_HEX_RE.fullmatch(parts2[1]):
+        return parts2[0], parts2[1].lower()
+    return None
+
+
+def load_package_db(root_fd, wanted_paths, wanted_md5_paths, wanted_link_paths, deadline):
+    """照合に必要なパスだけを dpkg・ucf・deb-systemd-helper の記録から読み込む。"""
+    db = {
+        "list_owners": {},
+        "ucf_owners": {},
+        "md5_owners": {},
+        "expected_md5s": {},
+        "dsh_links": set(),
+    }
+
+    # 1. /var/lib/dpkg/info/*.list と *.md5sums
+    if wanted_paths or wanted_md5_paths:
+        check_deadline(deadline)
+        info_fd = open_optional_dir(root_fd, DPKG_INFO_DIR)
+        if info_fd is not None:
+            try:
+                names = os.listdir(info_fd)
+                for raw_name in names:
+                    check_deadline(deadline)
+                    name = decode(os.fsencode(raw_name))
+                    is_list = name.endswith(".list") and bool(wanted_paths)
+                    is_md5 = name.endswith(".md5sums") and bool(wanted_md5_paths)
+                    if not (is_list or is_md5):
+                        continue
+                    pkg = clean_package_name(name[:-5] if is_list else name[:-8])
+                    if not pkg:
+                        continue
+                    encoded = os.fsencode(raw_name)
+                    try:
+                        st = lstat(encoded, info_fd)
+                        if not stat.S_ISREG(st.st_mode):
+                            continue
+                        fd, _ = open_checked(encoded, info_fd, st)
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, Replaced) as e:
+                        raise _VerifyError("read dpkg info failed") from e
+                    with os.fdopen(fd, "r", encoding="utf-8", errors="surrogateescape") as f:
+                        if is_list:
+                            for line in f:
+                                p = line.rstrip("\r\n")
+                                if p in wanted_paths:
+                                    db["list_owners"].setdefault(p, set()).add(pkg)
+                        else:
+                            for line in f:
+                                m = MD5_LINE_RE.fullmatch(line.rstrip("\r\n"))
+                                if not m:
+                                    continue
+                                rel = m.group(2)
+                                p = rel if rel.startswith("/") else "/" + rel
+                                if p in wanted_md5_paths:
+                                    db["expected_md5s"].setdefault(p, set()).add(m.group(1).lower())
+                                    db["md5_owners"].setdefault(p, set()).add(pkg)
+            except (_VerifyError, _VerifyTimeout):
+                raise
+            except OSError as e:
+                raise _VerifyError("list dpkg info failed") from e
+            finally:
+                os.close(info_fd)
+
+    # 2. /var/lib/dpkg/status の Conffiles
+    if wanted_paths or wanted_md5_paths:
+        check_deadline(deadline)
+        opened = open_optional_regular(root_fd, DPKG_STATUS_PATH)
+        if opened is not None:
+            fd, _ = opened
+            try:
+                with os.fdopen(fd, "r", encoding="utf-8", errors="surrogateescape") as f:
+                    pkg = None
+                    status_line = None
+                    conffiles = []
+                    in_conffiles = False
+
+                    def flush_stanza():
+                        if not pkg or not conffiles:
+                            return
+                        if status_line is not None:
+                            words = status_line.split()
+                            if len(words) < 3 or words[2] != "installed":
+                                return
+                        for cf_path, cf_md5 in conffiles:
+                            if cf_path in wanted_paths:
+                                db["list_owners"].setdefault(cf_path, set()).add(pkg)
+                            if cf_path in wanted_md5_paths:
+                                db["expected_md5s"].setdefault(cf_path, set()).add(cf_md5)
+
+                    line_count = 0
+                    for raw_line in f:
+                        line_count += 1
+                        if (line_count & 1023) == 0:
+                            check_deadline(deadline)
+                        line = raw_line.rstrip("\r\n")
+                        if not line:
+                            flush_stanza()
+                            pkg = None
+                            status_line = None
+                            conffiles = []
+                            in_conffiles = False
+                            continue
+                        if line.startswith("Package:"):
+                            pkg = clean_package_name(line[8:].strip())
+                            in_conffiles = False
+                        elif line.startswith("Status:"):
+                            status_line = line[7:].strip()
+                            in_conffiles = False
+                        elif line.startswith("Conffiles:"):
+                            in_conffiles = True
+                        elif in_conffiles and line.startswith(" "):
+                            parsed = parse_conffile_line(line)
+                            if parsed is not None:
+                                conffiles.append(parsed)
+                        elif not line.startswith((" ", "\t")):
+                            in_conffiles = False
+                    flush_stanza()
+            except (_VerifyError, _VerifyTimeout):
+                raise
+            except OSError as e:
+                raise _VerifyError("read dpkg status failed") from e
+
+    # 3. /var/lib/ucf/registry と hashfile
+    if wanted_paths:
+        check_deadline(deadline)
+        opened = open_optional_regular(root_fd, UCF_REGISTRY_PATH)
+        if opened is not None:
+            fd, _ = opened
+            try:
+                with os.fdopen(fd, "r", encoding="utf-8", errors="surrogateescape") as f:
+                    for line in f:
+                        parts = line.strip().split(None, 1)
+                        if len(parts) != 2:
+                            continue
+                        pkg = clean_package_name(parts[0])
+                        p = parts[1].strip()
+                        if pkg and p in wanted_paths:
+                            db["ucf_owners"][p] = pkg
+            except OSError as e:
+                raise _VerifyError("read ucf registry failed") from e
+
+    if wanted_md5_paths:
+        check_deadline(deadline)
+        opened = open_optional_regular(root_fd, UCF_HASHFILE_PATH)
+        if opened is not None:
+            fd, _ = opened
+            try:
+                with os.fdopen(fd, "r", encoding="utf-8", errors="surrogateescape") as f:
+                    for line in f:
+                        m = MD5_LINE_RE.fullmatch(line.rstrip("\r\n"))
+                        if not m:
+                            continue
+                        p = m.group(2)
+                        if not p.startswith("/"):
+                            p = "/" + p
+                        if p in wanted_md5_paths:
+                            db["expected_md5s"].setdefault(p, set()).add(m.group(1).lower())
+            except OSError as e:
+                raise _VerifyError("read ucf hashfile failed") from e
+
+    # 4. /var/lib/systemd/deb-systemd-helper-enabled/*.dsh-also
+    if wanted_link_paths:
+        check_deadline(deadline)
+        dsh_fd = open_optional_dir(root_fd, DSH_ENABLED_DIR)
+        if dsh_fd is not None:
+            try:
+                for raw_name in os.listdir(dsh_fd):
+                    check_deadline(deadline)
+                    name = decode(os.fsencode(raw_name))
+                    if not name.endswith(".dsh-also"):
+                        continue
+                    encoded = os.fsencode(raw_name)
+                    try:
+                        st = lstat(encoded, dsh_fd)
+                        if not stat.S_ISREG(st.st_mode):
+                            continue
+                        fd, _ = open_checked(encoded, dsh_fd, st)
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, Replaced) as e:
+                        raise _VerifyError("read dsh-also failed") from e
+                    with os.fdopen(fd, "r", encoding="utf-8", errors="surrogateescape") as f:
+                        for line in f:
+                            p = line.strip()
+                            if p in wanted_link_paths:
+                                db["dsh_links"].add(p)
+            except (_VerifyError, _VerifyTimeout):
+                raise
+            except OSError as e:
+                raise _VerifyError("list dsh-also failed") from e
+            finally:
+                os.close(dsh_fd)
+
+    return db
+
+
+def owner_for_path(db, path):
+    pkgs = db["list_owners"].get(path)
+    if pkgs:
+        return sorted(pkgs)[0]
+    if path in db["ucf_owners"]:
+        return db["ucf_owners"][path]
+    pkgs = db["md5_owners"].get(path)
+    if pkgs:
+        return sorted(pkgs)[0]
+    return None
+
+
+def read_md5_and_sha256(root_fd, path):
+    """path をリンクをたどらずに開き直し、(md5_hex, sha256_hex, stat_result) を返す。"""
+    parent, name = path.rsplit("/", 1)
+    try:
+        parent_fd = open_directory(root_fd, parent)
+    except WatchError:
+        return None
+    if parent_fd is None:
+        return None
+    try:
+        encoded = encode(name)
+        st = lstat(encoded, parent_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CONTENT_BYTES:
+            return None
+        fd, after = open_checked(encoded, parent_fd, st)
+        try:
+            md5 = hashlib.md5()
+            sha256 = hashlib.sha256()
+            size = 0
+            while chunk := os.read(fd, 65536):
+                size += len(chunk)
+                if size > MAX_CONTENT_BYTES:
+                    return None
+                md5.update(chunk)
+                sha256.update(chunk)
+            return md5.hexdigest(), sha256.hexdigest(), after
+        finally:
+            os.close(fd)
+    except (FileNotFoundError, OSError, Replaced):
+        return None
+    finally:
+        os.close(parent_fd)
+
+
+def load_last_scan(state_dir):
+    try:
+        with open(os.path.join(state_dir, LAST_SCAN_FILE), encoding="utf-8") as f:
+            raw = f.read().strip()
+        if raw.isascii() and raw.isdigit():
+            return int(raw)
+    except OSError:
+        pass
+    return None
+
+
+def load_owners_data(state_dir):
+    try:
+        with open(os.path.join(state_dir, OWNERS_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != 1:
+        return None
+    owners = data.get("owners")
+    if not isinstance(owners, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in owners.items()
+    ):
+        return None
+    return data
+
+
+def dpkg_status_stamp(root_fd):
+    """/var/lib/dpkg/status の更新日時などの印を返す。存在しなければ None。"""
+    opened = open_optional_regular(root_fd, DPKG_STATUS_PATH)
+    if opened is None:
+        return None
+    fd, st = opened
+    os.close(fd)
+    return [st.st_mtime_ns, st.st_size, st.st_ino]
+
+
+def maybe_rebuild_owners(root, state_dir, current):
+    """ロックがなく、/var/lib/dpkg/status が変わっていれば owners.json を作り直す。"""
+    deadline = time.monotonic() + VERIFY_BUDGET_SECONDS
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        if is_dpkg_locked(root_fd):
+            return
+        stamp = dpkg_status_stamp(root_fd)
+        existing = load_owners_data(state_dir)
+        if existing is not None and existing.get("status") == stamp:
+            return
+
+        wanted_paths = set()
+        wanted_link_paths = set()
+        link_targets = {}
+        for path, rec in current.items():
+            if is_secret_path(path):
+                continue
+            kind = rec.get("kind")
+            if kind == "file":
+                wanted_paths.add(path)
+            elif kind == "link":
+                wanted_paths.add(path)
+                wanted_link_paths.add(path)
+                lexical, canonical, is_reg = resolve_target_under_root(root_fd, path, rec.get("target"))
+                candidates = set()
+                if lexical is not None:
+                    candidates.update(usrmerge_aliases(root_fd, lexical))
+                if canonical is not None:
+                    candidates.update(usrmerge_aliases(root_fd, canonical))
+                link_targets[path] = (is_reg, candidates)
+                wanted_paths.update(candidates)
+            elif kind == "directory":
+                wanted_paths.add(path)
+
+        db = load_package_db(root_fd, wanted_paths, set(), wanted_link_paths, deadline)
+        if is_dpkg_locked(root_fd):
+            return
+
+        owners = {}
+        for path, rec in current.items():
+            if is_secret_path(path):
+                continue
+            kind = rec.get("kind")
+            if kind == "file":
+                pkg = owner_for_path(db, path)
+                if pkg:
+                    owners[path] = pkg
+            elif kind == "link":
+                own_pkgs = db["list_owners"].get(path)
+                if own_pkgs or path in db["dsh_links"]:
+                    is_reg, candidates = link_targets.get(path, (False, ()))
+                    target_pkg = None
+                    if is_reg:
+                        for cand in sorted(candidates):
+                            target_pkg = owner_for_path(db, cand)
+                            if target_pkg:
+                                break
+                    pkg = target_pkg or (sorted(own_pkgs)[0] if own_pkgs else None)
+                    if pkg:
+                        owners[path] = pkg
+            elif kind == "directory":
+                dir_pkgs = db["list_owners"].get(path)
+                if dir_pkgs and len(dir_pkgs) == 1:
+                    owners[path] = next(iter(dir_pkgs))
+
+        write_file(
+            state_dir,
+            OWNERS_FILE,
+            json.dumps({"version": 1, "status": stamp, "owners": owners}, sort_keys=True),
+        )
+    finally:
+        os.close(root_fd)
+
+
+def read_small_text_under_root(root_fd, path):
+    parent, name = path.rsplit("/", 1)
+    try:
+        parent_fd = open_directory(root_fd, parent)
+    except WatchError:
+        return None
+    if parent_fd is None:
+        return None
+    try:
+        encoded = encode(name)
+        st = lstat(encoded, parent_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CONTENT_BYTES:
+            return None
+        fd, _ = open_checked(encoded, parent_fd, st)
+        try:
+            chunks = []
+            size = 0
+            while chunk := os.read(fd, 65536):
+                size += len(chunk)
+                if size > MAX_CONTENT_BYTES:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks).decode("utf-8")
+        finally:
+            os.close(fd)
+    except (OSError, Replaced, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(parent_fd)
+
+
+def hash_line(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def parse_passwd_privileged(text):
+    if text is None:
+        return None
+    privileged = set()
+    for line in text.splitlines():
+        if not line:
+            continue
+        parts = line.split(":")
+        if len(parts) != 7:
+            return None
+        name, passwd, uid_s, gid_s, _gecos, home, shell = parts
+        if not name or not (uid_s.isascii() and uid_s.isdigit()) or not (gid_s.isascii() and gid_s.isdigit()):
+            return None
+        uid = int(uid_s)
+        gid = int(gid_s)
+        if uid == 0 or passwd != "x" or shell not in NON_LOGIN_SHELLS:
+            privileged.add(hash_line(f"{name}:{passwd}:{uid}:{gid}:{home}:{shell}"))
+    return sorted(privileged)
+
+
+def parse_group_privileged(text):
+    if text is None:
+        return None
+    rows = []
+    privileged_gids = {0}
+    for line in text.splitlines():
+        if not line:
+            continue
+        parts = line.split(":")
+        if len(parts) != 4:
+            return None
+        name, passwd, gid_s, members = parts
+        if not name or not (gid_s.isascii() and gid_s.isdigit()):
+            return None
+        gid = int(gid_s)
+        rows.append((name, passwd, gid, members))
+        if name in PRIVILEGED_GROUPS:
+            privileged_gids.add(gid)
+    privileged = set()
+    for name, passwd, gid, members in rows:
+        if gid in privileged_gids:
+            privileged.add(hash_line(f"{name}:{passwd}:{gid}:{members}"))
+    return sorted(privileged)
+
+
+def scan_accounts(root):
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return {"passwd": None, "group": None}
+    try:
+        return {
+            "passwd": parse_passwd_privileged(read_small_text_under_root(root_fd, PASSWD_PATH)),
+            "group": parse_group_privileged(read_small_text_under_root(root_fd, GROUP_PATH)),
+        }
+    except Exception:
+        return {"passwd": None, "group": None}
+    finally:
+        os.close(root_fd)
+
+
+def load_accounts(state_dir):
+    try:
+        with open(os.path.join(state_dir, ACCOUNTS_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != 1:
+        return None
+    for key in ("passwd", "group"):
+        val = data.get(key)
+        if val is not None and not (isinstance(val, list) and all(isinstance(x, str) for x in val)):
+            return None
+    return {"passwd": data.get("passwd"), "group": data.get("group")}
+
+
+def check_accounts_added(path, prev_accounts, curr_accounts):
+    key = "passwd" if path == PASSWD_PATH else "group"
+    if prev_accounts is None or prev_accounts.get(key) is None or curr_accounts.get(key) is None:
+        return "added"
+    return "added" if set(curr_accounts[key]) - set(prev_accounts[key]) else "unchanged"
+
+
+def verify_items(root, state_dir, items):
+    """変更のあった各項目を dpkg・ucf・deb-systemd-helper と照合し、(check, package) の一覧を返す。"""
+    if not items:
+        return []
+    results = [("unknown", None)] * len(items)
+    deadline = time.monotonic() + VERIFY_BUDGET_SECONDS
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return results
+
+    try:
+        if is_dpkg_locked(root_fd):
+            return [("busy", None)] * len(items)
+
+        owners_data = None
+        owners_loaded = False
+
+        wanted_paths = set()
+        wanted_md5_paths = set()
+        wanted_link_paths = set()
+        link_targets = {}
+
+        for idx, item in enumerate(items):
+            after = item["after"]
+            path = item["path"]
+            if after is None:
+                continue
+            item_type = json_type_of(after)
+            if item_type == "file":
+                if is_secret_path(path) or "sha256" not in after:
+                    continue
+                wanted_paths.add(path)
+                wanted_md5_paths.add(path)
+            elif item_type == "link":
+                wanted_paths.add(path)
+                wanted_link_paths.add(path)
+                lexical, canonical, is_reg = resolve_target_under_root(root_fd, path, after.get("target"))
+                candidates = set()
+                if lexical is not None:
+                    candidates.update(usrmerge_aliases(root_fd, lexical))
+                if canonical is not None:
+                    candidates.update(usrmerge_aliases(root_fd, canonical))
+                link_targets[idx] = (is_reg, candidates)
+                wanted_paths.update(candidates)
+            elif item_type == "directory":
+                wanted_paths.add(path)
+            else:
+                if after != UNREADABLE:
+                    wanted_paths.add(path)
+
+        db = None
+        db_failed = False
+        if wanted_paths or wanted_md5_paths or wanted_link_paths:
+            try:
+                db = load_package_db(root_fd, wanted_paths, wanted_md5_paths, wanted_link_paths, deadline)
+            except (_VerifyError, _VerifyTimeout):
+                db_failed = True
+
+        for idx, item in enumerate(items):
+            if time.monotonic() >= deadline:
+                results[idx] = ("unknown", None)
+                continue
+            path = item["path"]
+            after = item["after"]
+
+            if after is None:
+                if is_secret_path(path):
+                    results[idx] = ("none", None)
+                    continue
+                if not owners_loaded:
+                    owners_data = load_owners_data(state_dir)
+                    owners_loaded = True
+                if owners_data is None:
+                    results[idx] = ("unknown", None)
+                elif path in owners_data["owners"]:
+                    results[idx] = ("mismatch", owners_data["owners"][path])
+                else:
+                    results[idx] = ("none", None)
+                continue
+
+            item_type = json_type_of(after)
+            if item_type == "file" and (is_secret_path(path) or "sha256" not in after):
+                results[idx] = ("none", None)
+                continue
+
+            if db_failed:
+                results[idx] = ("unknown", None)
+                continue
+
+            if item_type == "file":
+                pkg = owner_for_path(db, path) if db else None
+                expected = db["expected_md5s"].get(path) if db else None
+                if pkg is None and not expected:
+                    results[idx] = ("none", None)
+                elif not expected:
+                    results[idx] = ("mismatch", pkg)
+                else:
+                    digests = read_md5_and_sha256(root_fd, path)
+                    if digests is None:
+                        results[idx] = ("unknown", pkg)
+                    else:
+                        md5_hex, sha256_hex, st = digests
+                        if (
+                            sha256_hex != after.get("sha256")
+                            or st.st_uid != after.get("uid")
+                            or st.st_gid != after.get("gid")
+                            or stat.S_IMODE(st.st_mode) != after.get("mode")
+                        ):
+                            results[idx] = ("unknown", pkg)
+                        elif (
+                            md5_hex in expected
+                            and after.get("uid") == 0
+                            and (after.get("mode", 0o777) & 0o022) == 0
+                            and (after.get("mode", 0o777) & 0o6000) == 0
+                        ):
+                            results[idx] = ("match", pkg)
+                        else:
+                            results[idx] = ("mismatch", pkg)
+            elif item_type == "link":
+                own_pkgs = db["list_owners"].get(path) if db else None
+                in_dsh = path in db["dsh_links"] if db else False
+                if not own_pkgs and not in_dsh:
+                    results[idx] = ("none", None)
+                else:
+                    is_reg, candidates = link_targets.get(idx, (False, ()))
+                    target_pkg = None
+                    if is_reg and db:
+                        for cand in sorted(candidates):
+                            target_pkg = owner_for_path(db, cand)
+                            if target_pkg:
+                                break
+                    if is_reg and target_pkg:
+                        results[idx] = ("match", target_pkg)
+                    else:
+                        results[idx] = ("mismatch", sorted(own_pkgs)[0] if own_pkgs else None)
+            elif item_type == "directory":
+                dir_pkgs = db["list_owners"].get(path) if db else None
+                pkg = next(iter(dir_pkgs)) if dir_pkgs and len(dir_pkgs) == 1 else None
+                if after.get("uid") == 0 and (after.get("mode", 0o777) & 0o022) == 0:
+                    results[idx] = ("match", pkg)
+                else:
+                    results[idx] = ("mismatch", pkg)
+            else:
+                if after == UNREADABLE:
+                    results[idx] = ("unknown", None)
+                else:
+                    pkg = owner_for_path(db, path) if db else None
+                    results[idx] = ("mismatch", pkg) if pkg else ("none", None)
+
+        if is_dpkg_locked(root_fd):
+            return [("busy", None)] * len(items)
+        return results
+    except (_VerifyError, _VerifyTimeout, Exception):
+        return [("unknown", None)] * len(items)
+    finally:
+        os.close(root_fd)
+
+
+def get_logged_records(state):
+    raw = state.get("logged")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        path: rec
+        for path, rec in raw.items()
+        if isinstance(path, str) and (rec is None or (isinstance(rec, dict) and "kind" in rec))
+    }
+
+
+def get_busy_entries(state):
+    raw = state.get("busy")
+    if not isinstance(raw, dict):
+        return {}
+    valid = {}
+    for path, entry in raw.items():
+        if not isinstance(path, str) or not isinstance(entry, dict):
+            continue
+        kind = entry.get("kind")
+        item_type = entry.get("type")
+        since = entry.get("since")
+        accounts = entry.get("accounts")
+        if kind not in ("追加", "変更", "削除"):
+            continue
+        if item_type not in ("file", "link", "directory", "other"):
+            item_type = "other"
+        if since is not None and not is_non_bool_int(since):
+            since = None
+        if accounts not in (None, "added", "unchanged"):
+            accounts = None
+        cleaned = {"kind": kind, "type": item_type}
+        if since is not None:
+            cleaned["since"] = since
+        if accounts is not None:
+            cleaned["accounts"] = accounts
+        valid[path] = cleaned
+    return valid
+
+
+def store_optional_state(state, logged_records, busy_entries):
+    if logged_records:
+        state["logged"] = logged_records
+    else:
+        state.pop("logged", None)
+    if busy_entries:
+        state["busy"] = busy_entries
+    else:
+        state.pop("busy", None)
+
+
+def finish_aux_state(root, state_dir, current, scan_started, prev_accounts, curr_accounts, has_busy):
+    """last-scan・accounts.json・owners.json を更新する。失敗しても通知・ログ・終了コードを変えない。"""
+    try:
+        write_file(state_dir, LAST_SCAN_FILE, f"{scan_started}\n")
+    except Exception:
+        pass
+    try:
+        if prev_accounts is None or curr_accounts != prev_accounts:
+            write_file(
+                state_dir,
+                ACCOUNTS_FILE,
+                json.dumps({"version": 1, "passwd": curr_accounts["passwd"], "group": curr_accounts["group"]}, sort_keys=True),
+            )
+    except Exception:
+        pass
+    if not has_busy:
+        try:
+            maybe_rebuild_owners(root, state_dir, current)
+        except Exception:
+            pass
+
+
 # --- 状態 ---
 
 
@@ -623,11 +1589,14 @@ def notify_failures(args, failures):
 def initialize(args):
     if os.path.lexists(os.path.join(args.state_dir, STATE_FILE)):
         raise WatchError(f"基準（{STATE_FILE}）がすでにあります。何も変更していません")
+    scan_started = int(time.time())
     baseline = scan(args.root)
     save_state(
         args.state_dir,
         {"version": STATE_VERSION, "baseline": baseline, "pending": [], "pending_since": None, "last_sent": None},
     )
+    curr_accounts = scan_accounts(args.root)
+    finish_aux_state(args.root, args.state_dir, baseline, scan_started, None, curr_accounts, has_busy=False)
     log(f"基準を作りました（{len(baseline)} 件）")
     return 0
 
@@ -635,19 +1604,129 @@ def initialize(args):
 def watch(args):
     state = load_state(args.state_dir)
     now = time.time()
+    scan_started = int(now)
     current = scan(args.root)
     baseline = state["baseline"]
 
+    logged_records = get_logged_records(state)
+    busy_entries = get_busy_entries(state)
+
     changed = {path for path in current.keys() | baseline.keys() if current.get(path) != baseline.get(path)}
-    found = sorted(changed.difference(state["pending"]))
+    pending_set = set(state["pending"])
+    found = sorted(changed.difference(pending_set))
+
+    rechanged = []
+    migrated_logged = False
+    for path in state["pending"]:
+        if path in logged_records:
+            if current.get(path) != logged_records[path]:
+                rechanged.append(path)
+        else:
+            logged_records[path] = current.get(path)
+            migrated_logged = True
+
+    prev_scan = load_last_scan(args.state_dir)
+    prev_accounts = load_accounts(args.state_dir)
+    curr_accounts = scan_accounts(args.root)
+
+    items = []
+    handled = set()
+    for path in sorted(busy_entries):
+        entry = busy_entries[path]
+        is_new_change = path in found or path in rechanged
+        after = current.get(path)
+        if after is not None:
+            kind = entry["kind"] if entry["kind"] in ("追加", "変更") else "変更"
+        else:
+            kind = "削除"
+        accounts_val = None
+        if path in (PASSWD_PATH, GROUP_PATH):
+            accounts_val = entry.get("accounts")
+            if is_new_change or accounts_val not in ("added", "unchanged"):
+                latest_acc = check_accounts_added(path, prev_accounts, curr_accounts)
+                if accounts_val != "added":
+                    accounts_val = latest_acc
+        items.append(
+            {
+                "path": path,
+                "kind": kind,
+                "after": after,
+                "item_type": json_type_of(after) if after is not None else entry["type"],
+                "since": entry.get("since"),
+                "accounts": accounts_val,
+                "from_busy": True,
+            }
+        )
+        handled.add(path)
+
+    for path in sorted(set(found) | set(rechanged)):
+        if path in handled:
+            continue
+        before = baseline.get(path) if path in found else logged_records[path]
+        after = current.get(path)
+        kind = change_kind(before, after)
+        accounts_val = (
+            check_accounts_added(path, prev_accounts, curr_accounts)
+            if path in (PASSWD_PATH, GROUP_PATH)
+            else None
+        )
+        items.append(
+            {
+                "path": path,
+                "kind": kind,
+                "after": after,
+                "item_type": json_type_of(after if after is not None else before),
+                "since": prev_scan,
+                "accounts": accounts_val,
+                "from_busy": False,
+            }
+        )
+
+    checks = verify_items(args.root, args.state_dir, items)
+    busy_changed = False
+    for item, (check, pkg) in zip(items, checks):
+        path = item["path"]
+        if check == "busy":
+            prev_busy = busy_entries.get(path)
+            new_busy = {"kind": item["kind"], "type": item["item_type"]}
+            if item["since"] is not None:
+                new_busy["since"] = item["since"]
+            if item["accounts"] is not None:
+                new_busy["accounts"] = item["accounts"]
+            if prev_busy != new_busy:
+                busy_entries[path] = new_busy
+                busy_changed = True
+            accounts_escalated = (
+                prev_busy is not None
+                and prev_busy.get("accounts") != "added"
+                and new_busy.get("accounts") == "added"
+            )
+            if item["from_busy"] and not accounts_escalated:
+                continue
+        elif path in busy_entries:
+            del busy_entries[path]
+            busy_changed = True
+
+        note = "（読み取れません）" if item["after"] == UNREADABLE else ""
+        meta = format_log_meta(
+            item["item_type"],
+            check,
+            package=pkg,
+            since=item["since"],
+            accounts=item["accounts"],
+        )
+        log(f"{item['kind']}: {display(path)}{note} {meta}")
+
     save_error = None
+    state_dirty = bool(found or rechanged or busy_changed or migrated_logged)
     if found:
-        for path in found:
-            note = "（読み取れません）" if current.get(path) == UNREADABLE else ""
-            log(f"{change_kind(baseline.get(path), current.get(path))}: {display(path)}{note}")
         if not state["pending"]:
             state["pending_since"] = now
         state["pending"] = sorted([*state["pending"], *found])
+    for path in set(found) | set(rechanged):
+        logged_records[path] = current.get(path)
+    if state_dirty:
+        store_optional_state(state, logged_records, busy_entries)
         try:
             save_state(args.state_dir, state)
         except OSError as e:
@@ -661,15 +1740,35 @@ def watch(args):
         failure = send(args, build_message(changes, state["pending_since"], now))
         if failure is not None:
             log(f"通知の送信に失敗しました（{failure}）。次の実行で送り直します", sys.stderr)
+            if save_error is None:
+                finish_aux_state(
+                    args.root,
+                    args.state_dir,
+                    current,
+                    scan_started,
+                    prev_accounts,
+                    curr_accounts,
+                    has_busy=bool(busy_entries),
+                )
             return EXIT_NOTIFY_FAILED
         log(f"{len(changes)} 件の変更を通知しました")
         write_file(args.runtime_dir, SENT_FILE, "")
         os.utime(os.path.join(args.runtime_dir, SENT_FILE), (now, now))
         state.update(baseline=current, pending=[], pending_since=None, last_sent=now)
+        store_optional_state(state, {}, busy_entries)
         save_state(args.state_dir, state)
     elif save_error:
         raise save_error
 
+    finish_aux_state(
+        args.root,
+        args.state_dir,
+        current,
+        scan_started,
+        prev_accounts,
+        curr_accounts,
+        has_busy=bool(busy_entries),
+    )
     write_file(args.state_dir, SUCCESS_FILE, f"{int(time.time())}\n")
     return 0
 

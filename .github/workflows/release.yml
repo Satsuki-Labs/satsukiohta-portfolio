@@ -93,6 +93,23 @@ jobs:
           archive=$(bash infra/release/build.sh "$RUNNER_TEMP/release")
           bash infra/release/make-site.sh "$archive" "$RUNNER_TEMP/site"
 
+      - name: Read release SHA-256
+        id: release_sha256
+        if: steps.check.outputs.latest == 'true'
+        run: |
+          set -euo pipefail
+          sha256=$(jq -ers 'select(length == 1) | .[0].sha256 | strings | select(test("\\A[0-9a-f]{64}\\z"))' "$RUNNER_TEMP/site/latest.json")
+          [[ $sha256 =~ ^[0-9a-f]{64}$ ]]
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.latest == 'true'
+        with:
+          name: release-sha256-${{ steps.release_sha256.outputs.sha256 }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/site/latest.json
+          retention-days: 90
+          if-no-files-found: error
+
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: steps.check.outputs.latest == 'true'
         with:

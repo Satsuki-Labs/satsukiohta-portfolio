@@ -904,6 +904,271 @@ class LogShipTest(unittest.TestCase):
         self.assertEqual(per_run_counts[3], 0)
         self.assertEqual(sent_users, [f"user{i}" for i in range(700)])
 
+    def test_login_events_include_boot_id(self):
+        """login のすべての種類（sshd・console・logind）に _BOOT_ID から boot_id を付ける。"""
+        self.init_state()
+        boot = "c" * 32
+        self.append_journal(
+            self.make_entry(
+                _UID="0",
+                _COMM="sshd",
+                _EXE="/usr/sbin/sshd",
+                _PID="10",
+                _BOOT_ID=boot,
+                MESSAGE="Accepted publickey for alice from 10.0.0.2 port 50001 ssh2: ED25519 SHA256:key1",
+            ),
+            self.make_entry(
+                _UID="0",
+                _COMM="sshd",
+                _EXE="/usr/sbin/sshd",
+                _PID="11",
+                _BOOT_ID=boot,
+                MESSAGE="Failed password for bob from 10.0.0.2 port 50002 ssh2",
+            ),
+            self.make_entry(
+                _UID="0",
+                _COMM="sshd",
+                _EXE="/usr/sbin/sshd",
+                _PID="12",
+                _BOOT_ID=boot,
+                MESSAGE="Invalid user mallory from 10.0.0.2 port 50003",
+            ),
+            self.make_entry(
+                _UID="0",
+                _COMM="sshd",
+                _EXE="/usr/sbin/sshd",
+                _PID="10",
+                _BOOT_ID=boot,
+                MESSAGE="pam_unix(sshd:session): session opened for user alice(uid=1000) by (uid=0)",
+            ),
+            self.make_entry(
+                _UID="0",
+                _COMM="sshd",
+                _EXE="/usr/sbin/sshd",
+                _PID="10",
+                _BOOT_ID=boot,
+                MESSAGE="pam_unix(sshd:session): session closed for user alice",
+            ),
+            self.make_entry(
+                _UID="0",
+                _COMM="login",
+                _EXE="/usr/bin/login",
+                _PID="20",
+                _BOOT_ID=boot,
+                MESSAGE="FAILED LOGIN (1) on '/dev/ttyS0' FOR 'root', Authentication failure",
+            ),
+            self.make_entry(
+                _UID="0",
+                _COMM="login",
+                _EXE="/usr/bin/login",
+                _PID="21",
+                _BOOT_ID=boot,
+                MESSAGE="pam_unix(login:session): session opened for user root(uid=0) by LOGIN(uid=0)",
+            ),
+            self.make_entry(
+                _UID="0",
+                _SYSTEMD_UNIT="systemd-logind.service",
+                _BOOT_ID=boot,
+                MESSAGE_ID="8d45620c1a4348dbb17410da57c60c66",
+                USER_ID="alice",
+                SESSION_ID="1",
+            ),
+            self.make_entry(
+                _UID="0",
+                _SYSTEMD_UNIT="systemd-logind.service",
+                _BOOT_ID=boot,
+                MESSAGE_ID="3354939424b4456d9802ca8333ed424a",
+                USER_ID="alice",
+                SESSION_ID="1",
+            ),
+        )
+        res = self.run_ship()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        events = [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")]
+        self.assertEqual(len(events), 9)
+        for ev in events:
+            self.assertEqual(ev["kind"], "login")
+            self.assertEqual(ev["boot_id"], boot)
+
+    def test_file_watch_json_fields_legacy_lines_and_invalid_json(self):
+        """file イベントの行末 JSON を読み取って since を RFC 3339 に直し、旧形式も読め、不正な JSON は unparsed にする。"""
+        self.init_state()
+        since_ts = int(datetime(2026, 12, 27, 8, 44, 9, tzinfo=timezone.utc).timestamp())
+        fw = {"_UID": "0", "_SYSTEMD_UNIT": "portfolio-file-watch.service"}
+        self.append_journal(
+            self.make_entry(
+                **fw,
+                MESSAGE=(
+                    f'portfolio-file-watch: 変更: /etc/nginx/nginx.conf '
+                    f'{{"type":"file","check":"match","package":"nginx-common","since":{since_ts}}}'
+                ),
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE=(
+                    f'portfolio-file-watch: 変更: /etc/passwd '
+                    f'{{"type":"file","check":"none","since":{since_ts},"accounts":"added"}}'
+                ),
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 追加: /etc/cron.d/a?（表示を一部変更） {"type":"file","check":"busy"}',
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 変更: /home/alice/.ssh/authorized_keys（読み取れません） {"type":"other","check":"unknown"}',
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE="portfolio-file-watch: 削除: /etc/cron.d/legacy",
+            ),
+            # 不正な JSON や許可されていない項目・値は unparsed にする。
+            self.make_entry(**fw, MESSAGE="portfolio-file-watch: 変更: /etc/nginx/nginx.conf {broken"),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 変更: /etc/nginx/nginx.conf {"type":"file","check":"match","extra":1}',
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 変更: /etc/nginx/nginx.conf {"type":"file","check":"bogus"}',
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 変更: /etc/nginx/nginx.conf {"type":[],"check":"match"}',
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 変更: /etc/nginx/nginx.conf {"type":"file","check":"match","since":true}',
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 変更: /etc/nginx/nginx.conf {"type":"file","check":"match","accounts":"bad"}',
+            ),
+            self.make_entry(
+                **fw,
+                MESSAGE='portfolio-file-watch: 変更: /etc/nginx/nginx.conf {"type":"file","check":"match","package":"nginx:amd64"}',
+            ),
+        )
+        res = self.run_ship()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        events = [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")]
+        self.assertEqual(
+            events,
+            [
+                {
+                    "kind": "file",
+                    "change": "modified",
+                    "path": "/etc/nginx/nginx.conf",
+                    "type": "file",
+                    "check": "match",
+                    "package": "nginx-common",
+                    "since": "2026-12-27T08:44:09Z",
+                },
+                {
+                    "kind": "file",
+                    "change": "modified",
+                    "path": "/etc/passwd",
+                    "type": "file",
+                    "check": "none",
+                    "since": "2026-12-27T08:44:09Z",
+                    "accounts": "added",
+                },
+                {
+                    "kind": "file",
+                    "change": "added",
+                    "path": "/etc/cron.d/a?",
+                    "type": "file",
+                    "check": "busy",
+                },
+                {
+                    "kind": "file",
+                    "change": "modified",
+                    "path": "/home/alice/.ssh/authorized_keys",
+                    "type": "other",
+                    "check": "unknown",
+                },
+                {
+                    "kind": "file",
+                    "change": "deleted",
+                    "path": "/etc/cron.d/legacy",
+                },
+            ],
+        )
+        hb = self.mock.entries_for("portfolio-heartbeat")[-1]["jsonPayload"]
+        self.assertEqual(hb["unparsed"], 7)
+        self.assertEqual(hb["unparsed_by_kind"], {"file": 7})
+
+    def test_heartbeat_unparsed_by_kind_and_legacy_state_compatibility(self):
+        """unparsed_by_kind は 4 種類だけを集計して送信後に 0 に戻し、旧形式の state.json も基準を作り直さずに読める。"""
+        self.init_state()
+        state_file = self.state_dir / "state.json"
+        legacy = json.loads(state_file.read_text(encoding="utf-8"))
+        legacy["counts"].pop("unparsed_by_kind", None)
+        state_file.write_text(json.dumps(legacy), encoding="utf-8")
+
+        res = self.run_ship(now=BASE_NOW)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        hb0 = self.mock.entries_for("portfolio-heartbeat")[-1]["jsonPayload"]
+        self.assertEqual(hb0["unparsed_by_kind"], {})
+
+        self.mock.clear()
+        self.append_journal(
+            # login のうち unparsed_by_kind に数える 3 系統
+            self.make_entry(
+                _UID="0", _COMM="sshd", _EXE="/usr/sbin/sshd", MESSAGE="Accepted unexpected format"
+            ),
+            self.make_entry(
+                _UID="0", _COMM="sshd", _EXE="/usr/sbin/sshd", MESSAGE="pam_unix(sshd:session): session unexpected"
+            ),
+            self.make_entry(
+                _UID="0", _COMM="login", _EXE="/usr/bin/login", MESSAGE="pam_unix(login:session): session unexpected"
+            ),
+            # 失敗ログインと非文字列 MESSAGE は unparsed にだけ数え、unparsed_by_kind には数えない
+            self.make_entry(
+                _UID="0", _COMM="sshd", _EXE="/usr/sbin/sshd", MESSAGE="Failed unexpected format"
+            ),
+            self.make_entry(
+                _UID="0", _COMM="sshd", _EXE="/usr/sbin/sshd", MESSAGE="Invalid user unexpected"
+            ),
+            self.make_entry(
+                _UID="0", _COMM="login", _EXE="/usr/bin/login", MESSAGE="FAILED LOGIN unexpected"
+            ),
+            self.make_entry(
+                _UID="0", _COMM="sshd", _EXE="/usr/sbin/sshd", MESSAGE=[65, 99, 99]
+            ),
+            # file・deploy・sudo
+            self.make_entry(
+                _UID="0",
+                _SYSTEMD_UNIT="portfolio-file-watch.service",
+                MESSAGE="portfolio-file-watch: 追加: /etc/cron.d/x {bad",
+            ),
+            self.make_entry(
+                _SYSTEMD_UNIT="portfolio-deploy.service",
+                _COMM="portfolio-deplo",
+                _EXE="/usr/local/bin/portfolio-deploy",
+                MESSAGE=f"12-{'a' * 40}: unexpected deploy line",
+            ),
+            self.make_entry(
+                _COMM="sudo", _EXE="/usr/bin/sudo", MESSAGE="unparseable COMMAND=/bin/true"
+            ),
+        )
+        with self.dpkg_log.open("a", encoding="utf-8") as f:
+            f.write("2026-12-27 07:35:00 install broken_line\n")
+
+        res = self.run_ship(now=BASE_NOW + 300)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        hb1 = self.mock.entries_for("portfolio-heartbeat")[-1]["jsonPayload"]
+        self.assertEqual(hb1["unparsed"], 11)
+        self.assertEqual(hb1["unparsed_by_kind"], {"login": 3, "file": 1, "package": 1, "deploy": 1})
+
+        # 次のハートビートでは 0 に戻り、空のオブジェクトになる。
+        self.mock.clear()
+        res = self.run_ship(now=BASE_NOW + 600)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        hb2 = self.mock.entries_for("portfolio-heartbeat")[-1]["jsonPayload"]
+        self.assertEqual(hb2["unparsed"], 0)
+        self.assertEqual(hb2["unparsed_by_kind"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

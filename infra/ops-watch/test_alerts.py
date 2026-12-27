@@ -39,6 +39,10 @@ ENV = {
     "BUTTON_URL": BUTTON_URL,
     "AUTO_STOP": "true",
     "TEST_ALERT": "",
+    "PROD_DETECT": "false",
+    "KNOWN_LOGINS": "[]",
+    "RELEASE_REPO": "example-org/example-site",
+    "DEPLOY_APPROVER_ID": "",
 }
 
 

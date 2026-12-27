@@ -20,8 +20,8 @@ journal の `MESSAGE` 本文をそのまま送ることはせず、送信元（`
 
 | ログ名 | 内容 |
 |---|---|
-| `portfolio-events` | `login`（`sshd`・`login`・`systemd-logind`）、`sudo`（実行ユーザー・対象ユーザー・コマンドパス・成否のみ）、`file`（`portfolio-file-watch`）、`package`（`/var/log/dpkg.log` の `install`・`upgrade`・`remove`・`purge`）、`deploy`（`portfolio-deploy` の結果とアーカイブの SHA-256）、`service`（systemd の失敗・起動失敗・再起動・OOM、および常駐サービスの起動・停止）、`oom`（カーネルの OOM kill）、`drop`（iptables の `portfolio-drop4`/`6`・`portfolio-meta4`/`6`）、`boot`（起動完了・シャットダウン開始） |
-| `portfolio-heartbeat` | 5 分ごとの生存確認（ブート ID、稼働時間、送信の遅れ、捨てた件数、形式不一致件数、欠損件数、セッション数） |
+| `portfolio-events` | `login`（`sshd`・`login`・`systemd-logind`。すべて `boot_id` を付与）、`sudo`（実行ユーザー・対象ユーザー・コマンドパス・成否のみ）、`file`（`portfolio-file-watch`。行末の照合結果 JSON から `type`・`check`・`package`・`since`・`accounts` を付与）、`package`（`/var/log/dpkg.log` の `install`・`upgrade`・`remove`・`purge`）、`deploy`（`portfolio-deploy` の結果とアーカイブの SHA-256）、`service`（systemd の失敗・起動失敗・再起動・OOM、および常駐サービスの起動・停止）、`oom`（カーネルの OOM kill）、`drop`（iptables の `portfolio-drop4`/`6`・`portfolio-meta4`/`6`）、`boot`（起動完了・シャットダウン開始） |
+| `portfolio-heartbeat` | 5 分ごとの生存確認（ブート ID、稼働時間、送信の遅れ、捨てた件数、形式不一致件数、`login`・`file`・`package`・`deploy` ごとの形式不一致件数 `unparsed_by_kind`、欠損件数、セッション数） |
 | `portfolio-daily` | 1 日 1 回の要約（日次ヘルスチェック・期限確認の件数と `[OK]`/`[要確認]`/`[NG]` の行、メモリ空きの最小値、スワップ使用量の最大値、ディスク使用率、送信イベント件数） |
 
 ### 送らないもの
