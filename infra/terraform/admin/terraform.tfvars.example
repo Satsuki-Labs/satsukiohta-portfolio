@@ -35,3 +35,15 @@ egress_simulate = true
 
 # ops-watch が Issue を作成・追記する GitHub リポジトリ（<owner>/<repo>）。
 # ops_issue_repo = "Satsuki-Labs/satsukiohta-portfolio-ops"
+
+# Slack のボタンで本番 VM を停止する関数（ops-button）の動作モード。off（リソースを作らない）、simulate（テスト返信のみ）、on（VM を停止）から選ぶ。
+# ops_button = "off"
+
+# ops-button の操作を許可する Slack ユーザー ID（U または W で始まる英大文字と数字）。手元の terraform.tfvars にだけ書く。
+# ops_button_user_id = "<slack_user_id>"
+
+# 見覚えのない変更・ログインの通知に返事がないときの自動停止。ops_watch と ops_button がどちらも on のときだけ true にできる。
+# ops_auto_stop = false
+
+# ops-watch のボタン付き通知・自動停止を試験するための任意の値（英数字とハイフンの 32 文字以内）。試験後は "" に戻す。
+# ops_test_alert = ""
