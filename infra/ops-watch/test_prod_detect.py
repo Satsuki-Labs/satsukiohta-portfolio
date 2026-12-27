@@ -1897,17 +1897,17 @@ Issue: 未作成（この通知の後に作る）
 
         a.prod_logs_on_call = partial_read_then_deadline
         self.assertEqual(a.run(), 500)
-        # 読めた分の未登録ログインと 30 分経過した busy は確定・通知されるが、pendingLogins と wait_package は持ち越す
+        # 読めた分の未登録ログインだけを通知し、判定待ちは 30 分経過した busy も含めて持ち越す
         self.assertEqual(len(a.slack_messages), 1)
         aid1, rec1 = first_alert(a)
-        self.assertEqual(sorted(rec1["keys"]), ["partial-unreg", "pend-busy-p3"])
+        self.assertEqual(sorted(rec1["keys"]), ["partial-unreg"])
         self.assertEqual(
             sorted(pl["insertId"] for pl in a.state["prodDetect"]["pendingLogins"]),
             ["pend-ld-p3", "pend-ssh-p3"],
         )
         self.assertEqual(
-            [pf["insertId"] for pf in a.state["prodDetect"]["pendingFiles"]],
-            ["pend-wait-p3"],
+            sorted(pf["insertId"] for pf in a.state["prodDetect"]["pendingFiles"]),
+            ["pend-busy-p3", "pend-wait-p3"],
         )
         cursor_after_run2 = parse_timestamp(a.state["prodDetect"]["cursor"])
         self.assertGreater(cursor_after_run2, cursor_after_run1)
@@ -1934,12 +1934,12 @@ Issue: 未作成（この通知の後に作る）
             ["pend-ld-p3", "pend-ssh-p3"],
         )
         self.assertEqual(
-            [pf["insertId"] for pf in a.state["prodDetect"]["pendingFiles"]],
-            ["pend-wait-p3"],
+            sorted(pf["insertId"] for pf in a.state["prodDetect"]["pendingFiles"]),
+            ["pend-busy-p3", "pend-wait-p3"],
         )
         self.assertEqual(parse_timestamp(a.state["prodDetect"]["cursor"]), cursor_after_run2)
 
-        # 4 回目（5 分後）：read_end まで読めた回で、遅延した accepted と package は解消し、未照合の logind だけ確定する
+        # 4 回目（5 分後）：read_end まで読めた回で、遅延した accepted と package は解消し、未照合の logind と busy を確定する
         a.prod_logs_on_call = None
         a.advance(minutes=5)
         a.prod_logs.extend([
@@ -1981,6 +1981,39 @@ Issue: 未作成（この通知の後に作る）
         self.assertNotIn("logLoss", a.state)
         self.assertEqual(len(a.issues[0]["comments"]), 1)
         self.assertIn("30 分間", a.issues[0]["comments"][0])
+
+    # 途中までしか読めなかった回は、ログの欠けを復旧扱いにせず、進んだ位置は保存する
+    def test_途中までしか読めなかった回はログの欠けを復旧扱いにせず進んだ位置を保存する(self):
+        a = FakeApi()
+        a.prod_logs.append(heartbeat_event("hb-part-loss", NOW - timedelta(minutes=1), lost=2))
+        self.assertEqual(a.run(), 200)
+        self.assertIsNotNone(a.state["logLoss"]["notifiedAt"])
+        cursor_before = parse_timestamp(a.state["prodDetect"]["cursor"])
+
+        a.advance(minutes=35)
+        a.prod_logs.append(heartbeat_event("hb-part-clean", cursor_before + timedelta(minutes=2)))
+        calls = 0
+
+        def half_then_deadline(seg_start: datetime, seg_end: datetime, deadline: datetime | None) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise LogPageLimitError("log_page_limit")
+            if calls == 3:
+                raise ProdDetectDeadlineError("prod_detect_deadline")
+
+        a.prod_logs_on_call = half_then_deadline
+        self.assertEqual(a.run(), 500)
+        self.assertIn("logLoss", a.state)
+        self.assertGreater(parse_timestamp(a.state["prodDetect"]["cursor"]), cursor_before)
+
+        # 残りに欠けがあれば続いているものとして扱い、通知を増やさない
+        a.prod_logs_on_call = None
+        a.prod_logs.append(heartbeat_event("hb-part-loss-2", a.now - timedelta(minutes=5), lost=1))
+        a.advance(minutes=5)
+        self.assertEqual(a.run(), 200)
+        self.assertIn("logLoss", a.state)
+        self.assertEqual((len(a.slack_messages), a.issues[0]["comments"]), (1, []))
 
 
 def _load_main_module():

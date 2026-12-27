@@ -1666,7 +1666,7 @@ def evaluate_logs(
                 remaining_pending_files.append(pf)
         elif reason == "busy":
             first_seen = parse_timestamp(pf["firstSeenAt"])
-            if now - first_seen >= BUSY_FILE_TIMEOUT:
+            if finalize_pending and now - first_seen >= BUSY_FILE_TIMEOUT:
                 timed_out = dict(pf)
                 timed_out["check"] = "unknown"
                 cls, _ = _classify_file_event(
@@ -1976,11 +1976,12 @@ def _state_needs_save(
     has_non_heartbeat_logs: bool,
     has_findings: bool,
     has_log_loss_change: bool,
+    has_partial_progress: bool,
     was_reset: bool,
 ) -> bool:
     if prev_state is None or was_reset:
         return True
-    if has_non_heartbeat_logs or has_findings or has_log_loss_change:
+    if has_non_heartbeat_logs or has_findings or has_log_loss_change or has_partial_progress:
         return True
     for key in ("sessions", "pendingLogins", "pendingFiles", "pendingDeploys", "verifiedDeploys"):
         if prev_state.get(key) != new_state.get(key):
@@ -2049,6 +2050,9 @@ def run_prod_detect(
     if not ok or progressed_end is None:
         return [], None, [], False
 
+    # 途中までしか読めなかった回は、判定待ちとログの欠けの復旧を確定しない（未読の範囲に続きがありうる）。
+    reached_read_end = progressed_end >= read_end
+
     # 4. API なしの判定関数でログを評価する。
     eval_res = evaluate_logs(
         entries,
@@ -2057,11 +2061,12 @@ def run_prod_detect(
         now=now,
         acked_keys=acked_keys,
         cursor_end=progressed_end,
-        finalize_pending=(progressed_end >= read_end),
+        finalize_pending=reached_read_end,
     )
 
     classifications = list(eval_res.classifications)
     new_state = eval_res.new_state
+    has_clean_heartbeat = eval_res.has_clean_heartbeat and reached_read_end
 
     # 5. 判定待ちデプロイを GitHub API で照合する（失敗してもログ判定結果は保存する）。
     if eval_res.deploys_to_verify:
@@ -2092,7 +2097,7 @@ def run_prod_detect(
     existing_log_loss = watch.state.get("logLoss")
     will_recover_log_loss = (
         not eval_res.heartbeat_losses
-        and eval_res.has_clean_heartbeat
+        and has_clean_heartbeat
         and isinstance(existing_log_loss, dict)
         and existing_log_loss.get("notifiedAt") is not None
         and now - parse_timestamp(existing_log_loss["lastLossAt"]) >= LOG_LOSS_RECOVERY_WINDOW
@@ -2106,6 +2111,9 @@ def run_prod_detect(
         has_non_heartbeat_logs=eval_res.has_non_heartbeat_logs,
         has_findings=bool(notify_items),
         has_log_loss_change=has_log_loss_change,
+        has_partial_progress=(
+            not reached_read_end and working_prev.get("cursor") != new_state.get("cursor")
+        ),
         was_reset=was_reset,
     )
     if should_save:
@@ -2114,4 +2122,4 @@ def run_prod_detect(
     else:
         state_to_save = None
 
-    return notify_items, state_to_save, eval_res.heartbeat_losses, eval_res.has_clean_heartbeat
+    return notify_items, state_to_save, eval_res.heartbeat_losses, has_clean_heartbeat
