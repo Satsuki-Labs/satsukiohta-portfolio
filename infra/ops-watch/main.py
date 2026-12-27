@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 import json
 import os
+import re
 import time
 from typing import Any
 
@@ -17,6 +18,17 @@ from google.cloud import storage
 from google.cloud.storage.retry import DEFAULT_RETRY
 import requests
 
+from account_detect import (
+    CALL_TIMEOUT_SECONDS,
+    GITHUB_MAX_PAGES,
+    LOG_MAX_PAGES as ACCOUNT_LOG_MAX_PAGES,
+    LOG_PAGE_SIZE as ACCOUNT_LOG_PAGE_SIZE,
+    AccountDetectDeadlineError,
+    AccountLogPageLimitError,
+    AccountLogPartialError,
+    TailscaleTokenExchangeError,
+    strip_cloudflare_entry,
+)
 from decide import Config, StateConflictError, handle_request, parse_notify
 from issues import format_utc, parse_timestamp
 from prod_detect import (
@@ -38,12 +50,44 @@ _CONFIG_CACHE_TTL_SECONDS = 3600
 _MAX_LOG_PAGES = 10
 _MAX_ISSUE_PAGES = 10
 _ISSUES_PER_PAGE = 100
+_TAILSCALE_TOKEN_MARGIN_SECONDS = 300.0
+_LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 # 検知処理の登録先。今後の実装でここに検知関数を追加する。
 DETECTORS: tuple = ()
 
 # モジュール変数で ops-notify.json を 1 時間キャッシュする。
-_CONFIG_CACHE: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+_CONFIG_CACHE: dict[tuple[str, str], tuple[float, dict[str, str | None]]] = {}
+
+# モジュール変数で Tailscale の短期間トークンを期限の 5 分前までキャッシュする。
+_TAILSCALE_TOKEN_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _split_timeout(total_seconds: float) -> tuple[float, float]:
+    """接続と読み取りの合計が total_seconds に収まるタプルを返す。"""
+    total = max(0.01, float(total_seconds))
+    connect = min(3.0, total / 2.0)
+    read = max(0.005, total - connect)
+    return (max(0.005, connect), read)
+
+
+def _make_timeout_auth_request(session: requests.Session, timeout: tuple[float, float]):
+    """ID トークン取得の HTTP 呼び出しに明示的なタイムアウトを適用する。"""
+    from google.auth.transport.requests import Request as GoogleAuthRequest
+
+    class _TimeoutAuthRequest(GoogleAuthRequest):
+        def __call__(self, url, method="GET", body=None, headers=None, timeout=None, **kwargs):
+            return super().__call__(
+                url,
+                method=method,
+                body=body,
+                headers=headers,
+                timeout=fixed_timeout,
+                **kwargs,
+            )
+
+    fixed_timeout = timeout
+    return _TimeoutAuthRequest(session=session)
 
 
 class Api:
@@ -71,6 +115,26 @@ class Api:
     @cached_property
     def storage(self):
         return storage.Client()
+
+    @cached_property
+    def github_session(self) -> requests.Session:
+        return requests.Session()
+
+    @cached_property
+    def cloudflare_session(self) -> requests.Session:
+        return requests.Session()
+
+    @cached_property
+    def tailscale_session(self) -> requests.Session:
+        return requests.Session()
+
+    def _account_call_timeout(self, deadline: datetime | None) -> tuple[float, float]:
+        if deadline is None:
+            return _split_timeout(CALL_TIMEOUT_SECONDS)
+        remaining = (deadline - self._now()).total_seconds()
+        if remaining <= 0:
+            raise AccountDetectDeadlineError("account_detect_deadline")
+        return _split_timeout(min(CALL_TIMEOUT_SECONDS, remaining))
 
     def _gcp_request(
         self,
@@ -381,7 +445,7 @@ class Api:
                     total += int(val_obj["doubleValue"])
         return total
 
-    def read_config(self, name: str = "ops-notify.json") -> dict[str, str]:
+    def read_config(self, name: str = "ops-notify.json") -> dict[str, str | None]:
         cache_key = (self.cfg.config_bucket, name)
         now_mono = self._clock()
         cached = _CONFIG_CACHE.get(cache_key)
@@ -662,6 +726,298 @@ class Api:
         response = requests.get(url, timeout=_TIMEOUT, allow_redirects=False)
         if not 200 <= response.status_code < 300:
             raise RuntimeError("ping")
+
+    def list_account_audit_logs(
+        self,
+        resource_name: str,
+        start: datetime,
+        end: datetime,
+        *,
+        max_pages: int = ACCOUNT_LOG_MAX_PAGES,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """プロジェクトまたは請求先アカウントの管理アクティビティ監査ログを取得する。"""
+        url = "https://logging.googleapis.com/v2/entries:list"
+        filter_expr = (
+            f'logName="{resource_name}/logs/cloudaudit.googleapis.com%2Factivity" '
+            f'AND timestamp >= "{format_utc(start)}" '
+            f'AND timestamp < "{format_utc(end)}"'
+        )
+        entries: list[dict[str, Any]] = []
+        page_token: str | None = None
+        for _ in range(max_pages):
+            try:
+                timeout = self._account_call_timeout(deadline)
+                body: dict[str, Any] = {
+                    "resourceNames": [resource_name],
+                    "filter": filter_expr,
+                    "orderBy": "timestamp asc",
+                    "pageSize": ACCOUNT_LOG_PAGE_SIZE,
+                }
+                if page_token is not None:
+                    body["pageToken"] = page_token
+                response = self.session.request(
+                    "POST",
+                    url,
+                    json=body,
+                    timeout=timeout,
+                    allow_redirects=False,
+                )
+                if not 200 <= response.status_code < 300:
+                    raise requests.HTTPError(response=response)
+                page = response.json()
+                if not isinstance(page, dict):
+                    raise ValueError("log_entries_response")
+                page_entries = page.get("entries", [])
+                if not isinstance(page_entries, list):
+                    raise ValueError("log_entries_list")
+            except Exception as exc:
+                if entries:
+                    raise AccountLogPartialError(entries, exc) from exc
+                raise
+            entries.extend(page_entries)
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                return entries
+        raise AccountLogPageLimitError("log_page_limit", entries=entries)
+
+    def github_settings_get(
+        self,
+        path: str,
+        token: str,
+        *,
+        params: dict[str, Any] | None = None,
+        paginate: bool = False,
+        list_key: str | None = None,
+        max_pages: int = GITHUB_MAX_PAGES,
+        deadline: datetime | None = None,
+    ) -> tuple[Any, str | None]:
+        """GitHub 設定 API を取得し、(JSON データ, トークン期限ヘッダー) を返す。"""
+        headers = self._github_headers(token)
+        url: str | None = f"https://api.github.com{path}"
+        query: dict[str, Any] | None = dict(params) if params is not None else {}
+        if paginate:
+            query["per_page"] = 100
+        elif not query:
+            query = None
+
+        collected: list[Any] = []
+        exp_header: str | None = None
+        pages = max_pages if paginate else 1
+
+        for page_idx in range(pages):
+            timeout = self._account_call_timeout(deadline)
+            response = self.github_session.get(
+                url,
+                headers=headers,
+                params=query if page_idx == 0 else None,
+                timeout=timeout,
+                allow_redirects=False,
+            )
+            if not 200 <= response.status_code < 300:
+                raise requests.HTTPError(response=response)
+            hdr = response.headers.get("GitHub-Authentication-Token-Expiration")
+            if isinstance(hdr, str) and hdr.strip():
+                exp_header = hdr.strip()
+            data = response.json()
+            if not paginate:
+                return data, exp_header
+            if list_key is None:
+                if not isinstance(data, list):
+                    raise ValueError("github_list_response")
+                collected.extend(data)
+            else:
+                if not isinstance(data, dict) or not isinstance(data.get(list_key), list):
+                    raise ValueError("github_dict_response")
+                collected.extend(data[list_key])
+
+            link_header = response.headers.get("Link") or ""
+            match = _LINK_NEXT_RE.search(link_header)
+            if match is None:
+                if list_key is None:
+                    return collected, exp_header
+                return {list_key: collected}, exp_header
+            next_url = match.group(1)
+            if not next_url.startswith("https://api.github.com/"):
+                raise ValueError("github_next_link")
+            url = next_url
+
+        raise AccountLogPageLimitError("github_page_limit")
+
+    def list_cloudflare_audit_logs(
+        self,
+        account_id: str,
+        token: str,
+        start: datetime,
+        end: datetime,
+        *,
+        max_pages: int = ACCOUNT_LOG_MAX_PAGES,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Cloudflare Audit Logs v2 を取得し、request / response 本文を即座に破棄して返す。"""
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/logs/audit"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "User-Agent": _USER_AGENT,
+        }
+        entries: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(max_pages):
+            try:
+                timeout = self._account_call_timeout(deadline)
+                params: dict[str, Any] = {
+                    "since": format_utc(start),
+                    "before": format_utc(end),
+                    "limit": ACCOUNT_LOG_PAGE_SIZE,
+                    "direction": "asc",
+                    "action_type.not": "view",
+                }
+                if cursor:
+                    params["cursor"] = cursor
+                response = self.cloudflare_session.get(
+                    url,
+                    headers=headers,
+                    params=params,
+                    timeout=timeout,
+                    allow_redirects=False,
+                )
+                if not 200 <= response.status_code < 300:
+                    raise requests.HTTPError(response=response)
+                page = response.json()
+                if not isinstance(page, dict) or page.get("success") is not True:
+                    raise ValueError("cloudflare_audit_response")
+                result_list = page.get("result")
+                if not isinstance(result_list, list):
+                    raise ValueError("cloudflare_audit_result")
+            except Exception as exc:
+                if entries:
+                    raise AccountLogPartialError(entries, exc) from exc
+                raise
+            for item in result_list:
+                if isinstance(item, dict):
+                    entries.append(strip_cloudflare_entry(item))
+            res_info = page.get("result_info")
+            next_cursor = res_info.get("cursor") if isinstance(res_info, dict) else None
+            if not isinstance(next_cursor, str) or not next_cursor:
+                return entries
+            cursor = next_cursor
+        raise AccountLogPageLimitError("log_page_limit", entries=entries)
+
+    def verify_cloudflare_token(
+        self,
+        token: str,
+        *,
+        deadline: datetime | None = None,
+    ) -> str | None:
+        """Cloudflare API トークンの有効期限（expires_on）を確認する。"""
+        url = "https://api.cloudflare.com/client/v4/user/tokens/verify"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "User-Agent": _USER_AGENT,
+        }
+        timeout = self._account_call_timeout(deadline)
+        response = self.cloudflare_session.get(
+            url,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        data = response.json()
+        if not isinstance(data, dict) or data.get("success") is not True:
+            raise ValueError("cloudflare_verify_response")
+        result = data.get("result")
+        if not isinstance(result, dict):
+            raise ValueError("cloudflare_verify_result")
+        exp = result.get("expires_on")
+        return exp if isinstance(exp, str) and exp.strip() else None
+
+    def _get_tailscale_access_token(
+        self,
+        client_id: str,
+        audience: str,
+        *,
+        deadline: datetime | None = None,
+    ) -> str:
+        cache_key = (client_id, audience)
+        now_mono = self._clock()
+        cached = _TAILSCALE_TOKEN_CACHE.get(cache_key)
+        if cached is not None and now_mono < cached[0]:
+            return cached[1]
+
+        from google.oauth2 import id_token as google_id_token
+
+        id_timeout = self._account_call_timeout(deadline)
+        auth_req = _make_timeout_auth_request(self.tailscale_session, id_timeout)
+        jwt_token = google_id_token.fetch_id_token(auth_req, audience)
+        if not isinstance(jwt_token, str) or not jwt_token:
+            raise ValueError("id_token")
+
+        ex_timeout = self._account_call_timeout(deadline)
+        response = self.tailscale_session.post(
+            "https://api.tailscale.com/api/v2/oauth/token-exchange",
+            data={"client_id": client_id, "jwt": jwt_token},
+            headers={"User-Agent": _USER_AGENT},
+            timeout=ex_timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            if response.status_code in (400, 401, 403):
+                raise TailscaleTokenExchangeError(response.status_code)
+            raise requests.HTTPError(response=response)
+
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("tailscale_token_response")
+        access_token = data.get("access_token")
+        if not isinstance(access_token, str) or not access_token:
+            raise ValueError("tailscale_access_token")
+        expires_in = data.get("expires_in")
+        if (
+            isinstance(expires_in, (int, float))
+            and not isinstance(expires_in, bool)
+            and float(expires_in) > _TAILSCALE_TOKEN_MARGIN_SECONDS
+        ):
+            _TAILSCALE_TOKEN_CACHE[cache_key] = (
+                self._clock() + float(expires_in) - _TAILSCALE_TOKEN_MARGIN_SECONDS,
+                access_token,
+            )
+        return access_token
+
+    def list_tailscale_config_logs(
+        self,
+        client_id: str,
+        audience: str,
+        start: datetime,
+        end: datetime,
+        *,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Tailscale の設定監査ログを取得する。"""
+        access_token = self._get_tailscale_access_token(
+            client_id, audience, deadline=deadline
+        )
+        timeout = self._account_call_timeout(deadline)
+        response = self.tailscale_session.get(
+            "https://api.tailscale.com/api/v2/tailnet/-/logging/configuration",
+            params={"start": format_utc(start), "end": format_utc(end)},
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "User-Agent": _USER_AGENT,
+            },
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if response.status_code == 401:
+            _TAILSCALE_TOKEN_CACHE.pop((client_id, audience), None)
+            raise requests.HTTPError(response=response)
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("logs"), list):
+            raise ValueError("tailscale_logs_response")
+        return data["logs"]
 
 
 @functions_framework.http

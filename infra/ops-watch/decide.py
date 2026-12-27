@@ -13,6 +13,11 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from account_detect import (
+    AccountDetectConfig,
+    parse_account_detect_env,
+    prepare_account_detect_for_mode_switch,
+)
 from alerts import (
     BUTTON_STOP_GRACE,
     STOPPING_STATUSES,
@@ -22,6 +27,7 @@ from alerts import (
     validate_alerts_state,
 )
 from issues import (
+    ACCOUNT_ISSUE_KINDS,
     ISSUE_TITLES,
     JST,
     KNOWN_VM_STATUSES,
@@ -90,6 +96,8 @@ class Config:
     known_logins: tuple[tuple[str, frozenset[str]], ...] = field(default=(), repr=False)
     release_repo: str = ""
     deploy_approver_id: int | None = None
+    account_detect: AccountDetectConfig | None = field(default=None, repr=False)
+    known_principals: frozenset[str] = field(default=frozenset(), repr=False)
 
     @property
     def simulate(self) -> bool:
@@ -165,6 +173,12 @@ def parse_env(env) -> Config:
         release_repo = env.get("RELEASE_REPO") or ""
         deploy_approver_id = None
 
+    account_detect, known_principals = parse_account_detect_env(
+        env.get("ACCOUNT_DETECT"),
+        env.get("KNOWN_PRINCIPALS"),
+        button_url=button_url,
+    )
+
     return Config(
         prod=required("PROD_PROJECT_ID", _PROJECT_RE),
         zone=required("VM_ZONE", _ZONE_RE),
@@ -184,10 +198,12 @@ def parse_env(env) -> Config:
         known_logins=known_logins,
         release_repo=release_repo,
         deploy_approver_id=deploy_approver_id,
+        account_detect=account_detect,
+        known_principals=known_principals,
     )
 
 
-def parse_notify(raw: Any) -> dict[str, str]:
+def parse_notify(raw: Any) -> dict[str, str | None]:
     if not isinstance(raw, dict):
         raise ValueError("config")
     for key in ("slack_webhook_url", "healthcheck_url"):
@@ -200,11 +216,18 @@ def parse_notify(raw: Any) -> dict[str, str]:
     token = raw.get("github_token")
     if not isinstance(token, str) or not token.strip():
         raise ValueError("github_token")
-    return {
+    result: dict[str, str | None] = {
         "slack_webhook_url": raw["slack_webhook_url"],
         "healthcheck_url": raw["healthcheck_url"],
         "github_token": token.strip(),
     }
+    for opt_key in ("github_settings_token", "cloudflare_api_token"):
+        opt_val = raw.get(opt_key)
+        if isinstance(opt_val, str) and opt_val.strip():
+            result[opt_key] = opt_val.strip()
+        else:
+            result[opt_key] = None
+    return result
 
 
 def sanitize_site_error_type(value: Any) -> str:
@@ -561,7 +584,7 @@ class Watch:
         self.state: dict[str, Any] = {}
         self.saved_state: dict[str, Any] = {}
         self.generation = 0
-        self.notify_cfg: dict[str, str] | None = None
+        self.notify_cfg: dict[str, str | None] | None = None
         self.notify_load_failed = False
 
         # ログ出力用のサマリ
@@ -608,6 +631,10 @@ class Watch:
             for keep_key in ("lastResetAt", "testAlertHandled", "buttonStop", "wouldStop", "prodDetect"):
                 if keep_key in data and data[keep_key] is not None:
                     kept[keep_key] = deepcopy(data[keep_key])
+            if "accountDetect" in data and data["accountDetect"] is not None:
+                migrated = prepare_account_detect_for_mode_switch(data["accountDetect"])
+                if migrated is not None:
+                    kept["accountDetect"] = migrated
             self.state = kept
         else:
             self.state = deepcopy(data)
@@ -633,7 +660,7 @@ class Watch:
         self.saved_state = deepcopy(to_write)
         return True
 
-    def load_notify(self) -> dict[str, str] | None:
+    def load_notify(self) -> dict[str, str | None] | None:
         if self.notify_cfg is not None:
             return self.notify_cfg
         if self.notify_load_failed:
@@ -1349,12 +1376,27 @@ class Watch:
 
         # 継続中 Issue の 1 日 1 回追記判定
         outage = self.state.get("outage")
+        acct_state = self.state.get("accountDetect")
+        acct_sources = acct_state.get("sources") if isinstance(acct_state, dict) else None
+        acct_guard_lost = acct_state.get("guardLost") if isinstance(acct_state, dict) else None
+        account_gap_active = isinstance(acct_sources, dict) and any(
+            isinstance(src, dict)
+            and isinstance(src.get("failing"), dict)
+            and src["failing"].get("notifiedAt") is not None
+            for src in acct_sources.values()
+        )
+        guard_perm_active = isinstance(acct_guard_lost, dict) and any(
+            isinstance(item, dict) and item.get("notifiedAt") is not None
+            for item in acct_guard_lost.values()
+        )
         active_map = {
             "outage": isinstance(outage, dict) and outage.get("stage") in ("reset", "notified", "waiting"),
             "guard_stop": isinstance(outage, dict) and outage.get("stage") == "guard",
             "log_gap": self.state.get("logGap") is not None,
             "button_flood": self.state.get("buttonFlood") is not None,
             "log_loss": self.state.get("logLoss") is not None,
+            "account_gap": account_gap_active,
+            "guard_permission": guard_perm_active,
         }
         daily_summary = {
             "outage": "サイトの停止が継続しています（1 日 1 回の記録）。",
@@ -1362,14 +1404,19 @@ class Watch:
             "log_gap": "VM からのハートビートログの途絶が継続しています（1 日 1 回の記録）。",
             "button_flood": "ops-button へのリクエスト数の急増が継続しています（1 日 1 回の記録）。",
             "log_loss": "検知に使うログの一部の欠落が継続しています（1 日 1 回の記録）。",
+            "account_gap": "アカウントの変更を検知できていない状態が継続しています（1 日 1 回の記録）。",
+            "guard_permission": "止める仕組みの権限が外された状態が継続しています（1 日 1 回の記録）。",
         }
         for kind, is_active in active_map.items():
             if needs_daily_update(self.state, kind, now, is_active):
                 self._queued_issue_events.append((kind, daily_summary[kind], "継続監視中", False))
 
-        # イベントがあればコンテキストを 1 回収集して pending に積む
+        # イベントがあればコンテキストを 1 回収集して pending に積む（アカウント検知系は VM 情報を使わない）
         if self._queued_issue_events:
-            context = self._collect_issue_context()
+            need_vm_context = any(
+                kind not in ACCOUNT_ISSUE_KINDS for kind, _, _, _ in self._queued_issue_events
+            )
+            context = self._collect_issue_context() if need_vm_context else {}
             for kind, summary, auto_action, recovered in self._queued_issue_events:
                 queue_issue_update(
                     self.state,
@@ -1378,7 +1425,7 @@ class Watch:
                     simulate=self.cfg.simulate,
                     event_summary=summary,
                     auto_action=auto_action,
-                    context=context,
+                    context={} if kind in ACCOUNT_ISSUE_KINDS else context,
                     recovered=recovered,
                 )
             self._queued_issue_events.clear()

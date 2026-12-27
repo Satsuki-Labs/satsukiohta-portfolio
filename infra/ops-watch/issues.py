@@ -49,7 +49,16 @@ _METHOD_PREFIX_RE = re.compile(r"^(?:v1|beta|alpha)\.")
 _SAFE_ERROR_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _INTRUSION_ISSUE_KEY_RE = re.compile(r"^intrusion-[A-Za-z0-9_-]{8,64}$")
 
-STATIC_ISSUE_KINDS = ("outage", "guard_stop", "log_gap", "button_flood", "log_loss")
+STATIC_ISSUE_KINDS = (
+    "outage",
+    "guard_stop",
+    "log_gap",
+    "button_flood",
+    "log_loss",
+    "account_gap",
+    "guard_permission",
+)
+ACCOUNT_ISSUE_KINDS = frozenset({"account_gap", "guard_permission"})
 
 ISSUE_TITLES = {
     "outage": "サイトが停止しました",
@@ -57,6 +66,8 @@ ISSUE_TITLES = {
     "log_gap": "prod の VM から調査用のログが届かなくなりました",
     "button_flood": "ops-button へのリクエスト数の急増",
     "log_loss": "検知に使うログの一部が欠けました",
+    "account_gap": "アカウントの変更を検知できていません",
+    "guard_permission": "止める仕組みの権限が外されました",
     "intrusion_vm": "prod の VM で見覚えのない変更・ログインを検知",
     "intrusion_account": "アカウントの権限・重要な設定の変更を検知",
 }
@@ -290,6 +301,28 @@ def format_issue_body(
     return "\n".join(lines)
 
 
+def format_account_issue_body(
+    *,
+    now: datetime,
+    simulate: bool,
+    event_summary: str,
+    auto_action: str,
+    marker: str | None = None,
+) -> str:
+    """アカウント検知の障害・権限削除用 Issue 本文を生成する。"""
+    lines: list[str] = []
+    if simulate:
+        lines.append("テスト設定（simulate）による記録です。")
+        lines.append("")
+    lines.append(f"- 時刻: {format_jst(now)}")
+    lines.append(f"- 出来事: {event_summary}")
+    lines.append(f"- 自動で行ったこと: {auto_action}")
+    if marker is not None:
+        lines.append("")
+        lines.append(marker_comment(marker))
+    return "\n".join(lines)
+
+
 def needs_new_issue(rec: dict[str, Any], now: datetime) -> bool:
     """復旧から 24 時間を過ぎていれば、次の再発は新しい Issue にする。"""
     recovered_raw = rec.get("recoveredAt")
@@ -347,18 +380,27 @@ def queue_issue_update(
         rec, _ = ensure_issue_record(state, kind, now, simulate)
 
     needs_marker = rec.get("number") is None and not rec.get("pending")
-    body = format_issue_body(
-        now=now,
-        simulate=simulate,
-        event_summary=event_summary,
-        auto_action=auto_action,
-        vm_status=context.get("vm_status"),
-        last_start_at=context.get("last_start_at"),
-        audit_ops=context.get("audit_ops"),
-        audit_error=context.get("audit_error"),
-        metrics=context.get("metrics") or {},
-        marker=rec["marker"] if needs_marker else None,
-    )
+    if kind in ACCOUNT_ISSUE_KINDS:
+        body = format_account_issue_body(
+            now=now,
+            simulate=simulate,
+            event_summary=event_summary,
+            auto_action=auto_action,
+            marker=rec["marker"] if needs_marker else None,
+        )
+    else:
+        body = format_issue_body(
+            now=now,
+            simulate=simulate,
+            event_summary=event_summary,
+            auto_action=auto_action,
+            vm_status=context.get("vm_status"),
+            last_start_at=context.get("last_start_at"),
+            audit_ops=context.get("audit_ops"),
+            audit_error=context.get("audit_error"),
+            metrics=context.get("metrics") or {},
+            marker=rec["marker"] if needs_marker else None,
+        )
     rec.setdefault("pending", []).append(body)
 
 
