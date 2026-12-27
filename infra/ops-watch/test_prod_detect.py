@@ -1541,7 +1541,7 @@ class ProdDetectOperationsTest(unittest.TestCase):
         self.assertEqual((len(a.slack_messages), len(a.issues)), (1, 1))
         self.assertEqual(a.issues[0]["title"], "[ops-watch] 検知に使うログの一部が欠けました")
         self.assertIn(
-            "journal から消えた: 3 件、受け付けられなかった: 1 件、dpkg.log を読めなかった: 1 回、形式に合わない（login）: 1 件",
+            "journal から消えた: 3 件、Cloud Logging に拒否された: 1 件、dpkg.log を読めなかった: 1 回、形式不一致（login）: 1 件",
             a.slack_messages[0][1],
         )
 
@@ -1581,14 +1581,14 @@ class ProdDetectOperationsTest(unittest.TestCase):
         })
         expected = """<!channel> ⚠️ *[ops-watch] 見覚えのない操作の検知に使うログの一部が欠けました*
 
-prod の VM のログの一部が Cloud Logging に届いていません（journal から消えた: 3 件、受け付けられなかった: 1 件、dpkg.log を読めなかった: 1 回、形式に合わない（login）: 1 件）。その間のログイン、ファイルの変更、デプロイを検知できていないおそれがあります。自動では何もしていません。
+prod の VM のログの一部が欠落しました（journal から消えた: 3 件、Cloud Logging に拒否された: 1 件、dpkg.log を読めなかった: 1 回、形式不一致（login）: 1 件）。その間のログイン、ファイルの変更、デプロイを検知できていないおそれがあります。自動では何もしていません。
 今日中に対応してください。
 まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
 
 ```
 日時: 2026-12-28 22:15 JST
 対象: example-prod / us-west1-b / example-web
-状態: 検知に使うログの欠け（journal から消えた: 3 件、受け付けられなかった: 1 件、dpkg.log を読めなかった: 1 回、形式に合わない（login）: 1 件）
+状態: 検知に使うログの欠落（journal から消えた: 3 件、Cloud Logging に拒否された: 1 件、dpkg.log を読めなかった: 1 回、形式不一致（login）: 1 件）
 行ったこと: 通知のみ
 Issue: 未作成（この通知の後に作る）
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d

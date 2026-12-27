@@ -926,7 +926,7 @@ def format_loss_summary(counts: dict[str, Any]) -> str:
         parts.append(f"journal から消えた: {lost} 件")
     dropped = counts.get("dropped", 0)
     if _is_non_bool_int(dropped) and dropped > 0:
-        parts.append(f"受け付けられなかった: {dropped} 件")
+        parts.append(f"Cloud Logging に拒否された: {dropped} 件")
     lost_dpkg = counts.get("lost_dpkg_files", 0)
     if _is_non_bool_int(lost_dpkg) and lost_dpkg > 0:
         parts.append(f"dpkg.log を読めなかった: {lost_dpkg} 回")
@@ -935,7 +935,7 @@ def format_loss_summary(counts: dict[str, Any]) -> str:
         for kind in UNPARSED_KINDS:
             val = ubk.get(kind, 0)
             if _is_non_bool_int(val) and val > 0:
-                parts.append(f"形式に合わない（{kind}）: {val} 件")
+                parts.append(f"形式不一致（{kind}）: {val} 件")
     return "、".join(parts)
 
 

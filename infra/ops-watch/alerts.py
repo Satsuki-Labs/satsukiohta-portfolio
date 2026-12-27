@@ -707,14 +707,14 @@ def format_log_loss_slack(
     issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
     text = f"""<!channel> ⚠️ *[ops-watch] 見覚えのない操作の検知に使うログの一部が欠けました*
 
-prod の VM のログの一部が Cloud Logging に届いていません（{loss_summary}）。その間のログイン、ファイルの変更、デプロイを検知できていないおそれがあります。自動では何もしていません。
+prod の VM のログの一部が欠落しました（{loss_summary}）。その間のログイン、ファイルの変更、デプロイを検知できていないおそれがあります。自動では何もしていません。
 今日中に対応してください。
 まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
 
 ```
 日時: {format_jst(now)}
 対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: 検知に使うログの欠け（{loss_summary}）
+状態: 検知に使うログの欠落（{loss_summary}）
 行ったこと: 通知のみ
 Issue: {issue_text}
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
@@ -1454,7 +1454,7 @@ class AlertCoordinator:
                     del w.state["logLoss"]
                     w._queued_issue_events.append((
                         "log_loss",
-                        "30 分間、欠けのあるハートビートがなく、正常なハートビートが届いています。",
+                        "30 分間、欠落のあるハートビートがなく、正常なハートビートが届いています。",
                         "復旧を確認（通知なし）",
                         True,
                     ))

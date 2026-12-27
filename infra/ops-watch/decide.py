@@ -1361,7 +1361,7 @@ class Watch:
             "guard_stop": "自動停止による VM の停止が継続しています（1 日 1 回の記録）。",
             "log_gap": "VM からのハートビートログの途絶が継続しています（1 日 1 回の記録）。",
             "button_flood": "ops-button へのリクエスト数の急増が継続しています（1 日 1 回の記録）。",
-            "log_loss": "検知に使うログの一部の欠けが継続しています（1 日 1 回の記録）。",
+            "log_loss": "検知に使うログの一部の欠落が継続しています（1 日 1 回の記録）。",
         }
         for kind, is_active in active_map.items():
             if needs_daily_update(self.state, kind, now, is_active):

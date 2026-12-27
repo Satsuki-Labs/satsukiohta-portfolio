@@ -253,13 +253,13 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 ## 本番 VM の見覚えのない操作の検知（`ops_prod_detect`）を有効にする手順
 
-`ops_prod_detect` は既定で `false` になっており、無効のあいだは Cloud Logging のイベントも GitHub Actions の記録も読みません。有効にしても IAM の権限やリソースは増えません（`ops-watch` の環境変数だけが変わります）。
+`ops_prod_detect` は既定で `false` になっており、無効の間は Cloud Logging のイベントも GitHub Actions の記録も読みません。有効にしても IAM の権限やリソースは増えません（`ops-watch` の環境変数だけが変わります）。
 
 ### 有効にする手順
 
-1. `ops-watch` と `ops-button` のデプロイ、および本番 VM からのログ送信（`portfolio-file-watch`・`portfolio-log-ship`）が完了しており、`ops_log_heartbeat_filter` が設定済みであることを確認します。
-2. 手元の公開鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）、PC の Tailscale アドレス（`tailscale ip` の IPv4・IPv6）、承認者の GitHub ユーザー ID（数字）を確認します。
-3. 手元の `terraform.tfvars` に `ops_known_logins`、`ops_deploy_approver_id`、`ops_prod_detect = true` を設定します（`ops_auto_stop` は誤検知がないことを確認するまで `false` のままにします）。`ops_known_logins` は `sensitive` 変数なので `plan` の出力には表示されません。
+1. `ops-watch` と `ops-button` のデプロイ、および本番 VM からのログ送信（`portfolio-file-watch`・`portfolio-log-ship`）が完了しており、`ops_log_heartbeat_filter` が設定済みであることを確認します。これから新しくデプロイするリリース（VM の再構築を含む）は、GitHub Actions に `release-sha256-` で始まる成果物が残っているものにします。成果物がないリリース（保存期間の 90 日を過ぎたものなど）は承認の記録と照合できず、未承認のデプロイとして通知されるため、先に新しいリリースを公開します。
+2. 手元の公開鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）、PC の Tailscale アドレス（`tailscale ip` の IPv4・IPv6）、承認者の GitHub ユーザー ID（`gh api users/<ユーザー名> --jq .id`）を確認します。
+3. `terraform.tfvars.example` の書式を参考に、手元の `terraform.tfvars` に `ops_known_logins`、`ops_deploy_approver_id`、`ops_prod_detect = true` を設定します（`ops_auto_stop` は誤検知がないことを確認するまで `false` のままにします）。`ops_known_logins` は `sensitive` 変数なので `plan` の出力には表示されません。
 4. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
 5. 2 回の定期実行の後、`ops-watch` のハートビートが続いており、エラーや意図しない通知が出ていないことを確認します。初回の実行では過去 24 時間から継続中のセッションだけを読み取り、通知は送りません。
 
@@ -270,7 +270,7 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 1. 新しい鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）と PC のアドレス（`tailscale ip`）を `terraform.tfvars` の `ops_known_logins` に追加して `plan` / `apply` します。
 2. 新しい公開鍵を本番 VM の `authorized_keys` に追加します（権限のファイルの変更なので通知が 1 通届きます。自分の操作であることを確認して「自分の操作」を押します）。
 3. 新しい鍵と PC で SSH ログインし、10 分ほど待って通知が届かないことを確認します。
-4. 古い公開鍵を本番 VM の `authorized_keys` から削除し、`ops_known_logins` からも削除して `plan` / `apply` します。
+4. 古い公開鍵を本番 VM の `authorized_keys` から削除し（このときも通知が 1 通届くので「自分の操作」を押します）、`ops_known_logins` からも削除して `plan` / `apply` します。
 
 一覧を更新する前に新しい鍵や PC でログインしてしまった場合は、届いた Slack 通知の「自分の操作」を押せば自動停止されません。
 
