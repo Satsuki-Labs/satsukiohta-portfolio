@@ -337,9 +337,9 @@ class LogShipTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("continued_secret", "\n".join(self.mock.raw_bodies))
         events = [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")]
-        self.assertEqual([(e.get("command"), e.get("undetermined")) for e in events], [("/bin/true", None), (None, True)])
-        heartbeats = self.mock.entries_for("portfolio-heartbeat")
-        self.assertEqual(heartbeats[0]["jsonPayload"]["unparsed"], 1)
+        self.assertEqual([(e.get("command"), e.get("undetermined")) for e in events], [("/bin/true", None), (None, True), (None, True)])
+        self.assertEqual(events[2], {"kind": "sudo", "user": "alice", "tty": "pts/0", "allowed": True, "undetermined": True})
+        self.assertNotIn("ppp", "\n".join(self.mock.raw_bodies))
 
     def test_command_hidden_by_long_pwd_is_undetermined(self):
         """長い PWD で本物の COMMAND が次の行に回ったときは、偽のコマンド名を送らず判定できないとする。"""
@@ -349,11 +349,12 @@ class LogShipTest(unittest.TestCase):
             self.make_entry(_TRANSPORT="kernel", MESSAGE="portfolio-drop4 IN=ens4 SRC=10.0.0.1 DST=10.0.0.2 PROTO=TCP")
             for _ in range(499)
         ]
-        # 1 回に送る上限の 500 件目に 1 行目が来ても、続きの行を見てから判定する。
+        # 1 回に送る上限の 500 件目に 1 行目が来て、続きの行との間にほかのログが挟まっても、見てから判定する。
         self.append_journal(
             *filler,
             self.make_entry(**sudo, MESSAGE="  alice : PWD=/tmp/x ; USER=root ; COMMAND=/usr/bin/fake"),
             self.make_entry(**sudo, MESSAGE="  alice : (command continued) /" + "p" * 900),
+            filler[0] | {"__CURSOR": "c-between"},
             self.make_entry(**sudo, MESSAGE="  alice : (command continued) p ; USER=root ; COMMAND=/bin/real_secret"),
         )
         res = self.run_ship()
@@ -362,6 +363,7 @@ class LogShipTest(unittest.TestCase):
         self.assertNotIn("/usr/bin/fake", raw)
         self.assertNotIn("real_secret", raw)
         events = [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")]
+        self.assertEqual(len(events), 500)
         self.assertEqual(events[-1], {"kind": "sudo", "user": "alice", "allowed": True, "undetermined": True})
 
     def test_drop_with_ip_options_and_icmp_errors_is_sent(self):

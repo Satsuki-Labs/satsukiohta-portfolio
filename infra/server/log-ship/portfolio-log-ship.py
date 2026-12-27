@@ -115,6 +115,11 @@ CONSOLE_PAM_SESSION_RE = re.compile(
 )
 
 SUDO_LINE_RE = re.compile(r"\s*(\S+) : (.*)", re.DOTALL)
+# PWD や ENV が長く、COMMAND が次の行に回ったときの 1 行目。
+SUDO_CUT_RE = re.compile(
+    r"(?:(?P<reason>(?!TTY=|PWD=).+?) ; )?(?:TTY=(?P<tty>[^;\r\n]+?) ; )?PWD=.*",
+    re.DOTALL,
+)
 SUDO_CONTINUED_RE = re.compile(r"\s*\S+ : \(command continued\)")
 SUDO_REST_RE = re.compile(
     r"(?:(?P<reason>(?!TTY=|PWD=).+?) ; )?"
@@ -787,8 +792,18 @@ def parse_sudo(msg):
         return None, False
     m = SUDO_REST_RE.fullmatch(rest)
     if not m:
-        # PWD が長く、COMMAND が次の行に回った 1 行目も、形式の不一致として数える。
-        return None, ("COMMAND=" in rest or "PWD=" in rest)
+        cut = SUDO_CUT_RE.fullmatch(rest)
+        if not cut:
+            return None, ("COMMAND=" in rest)
+        payload = {
+            "kind": "sudo",
+            "user": sanitize_ascii(user),
+            "allowed": cut.group("reason") is None,
+            "undetermined": True,
+        }
+        if cut.group("tty") is not None:
+            payload["tty"] = sanitize_ascii(cut.group("tty"))
+        return payload, False
 
     reason = m.group("reason")
     tty = m.group("tty")
@@ -1032,31 +1047,29 @@ def parse_journal_entry(entry, daily_state, today_jst, entry_epoch):
     return None, False
 
 
-def update_split_sudo(entry, payload, is_unparsed, sudo_payloads):
-    """複数行に分かれた sudo のログを調べ、(続きの行があり得るか, 形式の不一致か) を返す。
+def update_split_sudo(entry, payload, sudo_payloads):
+    """複数行に分かれた sudo のログを調べる。1 行目がわからない続きの行なら True を返す。
 
     作業ディレクトリの名前に偽の USER= と COMMAND= を入れて長くすると、1 行目には偽物だけが残る。
     続きの行に USER= か COMMAND= があれば、1 行目のコマンド名と対象ユーザーを送らない。
     """
     if entry.get("_COMM") != "sudo" or entry.get("_EXE") != "/usr/bin/sudo":
-        return False, False
+        return False
     pid = entry.get("_PID")
     msg = entry.get("MESSAGE")
     if not isinstance(msg, str) or not SUDO_CONTINUED_RE.match(msg):
-        if payload is None and not is_unparsed:
-            return False, False
-        sudo_payloads[pid] = payload
-        return True, False
+        if payload is not None:
+            sudo_payloads[pid] = payload
+        return False
     if "USER=" not in msg and "COMMAND=" not in msg:
-        return True, False
-    if pid not in sudo_payloads:
-        return True, True
-    first = sudo_payloads[pid]
-    if first is not None:
-        first.pop("command", None)
-        first.pop("target_user", None)
-        first["undetermined"] = True
-    return True, False
+        return False
+    first = sudo_payloads.get(pid)
+    if first is None:
+        return True
+    first.pop("command", None)
+    first.pop("target_user", None)
+    first["undetermined"] = True
+    return False
 
 
 # --- journal と dpkg.log の読み取り ---
@@ -1215,12 +1228,25 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
     stopped_early = False
     last_read_ts = None
     sudo_payloads = {}
+    lookahead = None
     deadline = time.monotonic() + JOURNAL_READ_DEADLINE_SECONDS
 
     try:
         for line_bytes, too_long, prefix in iter_pipe_lines(proc.stdout.fileno(), deadline, MAX_LINE_BYTES):
+            if lookahead is not None:
+                # 上限の後ろにある sudo の続きの行だけを見る。位置は進めず、次の実行で読み直す。
+                if lookahead == 0:
+                    break
+                lookahead -= 1
+                try:
+                    entry = json.loads(line_bytes.decode("utf-8")) if line_bytes else None
+                except (UnicodeDecodeError, ValueError):
+                    entry = None
+                if isinstance(entry, dict):
+                    update_split_sudo(entry, None, sudo_payloads)
+                continue
+
             lines_read += 1
-            may_continue = False
             if too_long:
                 unparsed += 1
                 cm = CURSOR_PREFIX_RE.search(prefix)
@@ -1270,8 +1296,8 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
 
                     if entry is not None:
                         payload, is_unparsed = parse_journal_entry(entry, daily_state, today_jst, entry_epoch)
-                        may_continue, split_unparsed = update_split_sudo(entry, payload, is_unparsed, sudo_payloads)
-                        is_unparsed = is_unparsed or split_unparsed
+                        if update_split_sudo(entry, payload, sudo_payloads):
+                            is_unparsed = True
                         if is_unparsed:
                             unparsed += 1
                         elif payload is not None:
@@ -1280,11 +1306,11 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
                             else:
                                 events.append((ts_rfc3339, make_insert_id(cursor), payload, entry_epoch))
 
-            # sudo のログの続きが次の行にあり得るときは、少しだけ余分に読んでから区切る。
-            extra = SUDO_LOOKAHEAD_LINES if may_continue else 0
-            if len(events) >= MAX_EVENTS_PER_RUN + extra or lines_read >= MAX_JOURNAL_LINES + extra:
+            if len(events) >= MAX_EVENTS_PER_RUN or lines_read >= MAX_JOURNAL_LINES:
                 stopped_early = True
-                break
+                if not sudo_payloads:
+                    break
+                lookahead = SUDO_LOOKAHEAD_LINES
     except _ReadTimeout:
         stopped_early = True
 
@@ -1549,7 +1575,7 @@ def ship(args, endpoint_info, now):
     # 2. 書き込めることを確かめる。
     save_state(args.state_dir, state)
 
-    # 3. /proc/meminfo を読み、その日（JST）の最小値・最大値を更新する。
+    # 3. /proc/meminfo を読み、前回の要約の後からの最小値・最大値を更新する。
     jst_dt = datetime.fromtimestamp(now, JST)
     today_jst = jst_dt.strftime("%Y-%m-%d")
     mem_available_kb, swap_used_kb = read_meminfo(args.meminfo)
@@ -1560,7 +1586,7 @@ def ship(args, endpoint_info, now):
     j_events, j_unparsed, j_lost, j_hit_limit, j_last_ts = read_journal_batch(
         args, candidate["journal"], candidate["daily"], today_jst, now
     )
-    remaining_budget = max(0, MAX_EVENTS_PER_RUN - len(j_events))
+    remaining_budget = MAX_EVENTS_PER_RUN - len(j_events)
     d_events, d_unparsed, d_lost_files, d_hit_limit, d_last_ts = read_dpkg_batch(
         args.dpkg_log, candidate["dpkg"], remaining_budget
     )
