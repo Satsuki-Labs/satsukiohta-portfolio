@@ -1,9 +1,19 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -385,4 +395,107 @@ func Test残っているバージョンが使う静的ファイルだけを共�
 	if want := []string{"2.css", "3.css", "4.css", "common.css"}; !slices.Equal(got, want) {
 		t.Fatalf("_astro=%v、期待=%v", got, want)
 	}
+}
+
+func Testアーカイブの照合に成功したときだけSHA256を出力する(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	var archiveBuf bytes.Buffer
+	gz := gzip.NewWriter(&archiveBuf)
+	tw := tar.NewWriter(gz)
+	content := commit + "\n"
+	must(t, tw.WriteHeader(&tar.Header{Name: "VERSION", Typeflag: tar.TypeReg, Size: int64(len(content)), Mode: 0644}))
+	_, err := io.WriteString(tw, content)
+	must(t, err)
+	must(t, tw.Close())
+	must(t, gz.Close())
+	archiveBytes := archiveBuf.Bytes()
+	sum := sha256.Sum256(archiveBytes)
+	wantDigest := hex.EncodeToString(sum[:])
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/site/portfolio-"+commit+".tar.gz" {
+			w.Write(archiveBytes)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	j := &job{
+		config: config{
+			baseURL:        server.URL + "/site/",
+			requestTimeout: 5 * time.Second,
+			transport:      transport,
+		},
+	}
+
+	origWriter := log.Writer()
+	origFlags := log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(origWriter)
+		log.SetFlags(origFlags)
+	})
+	log.SetFlags(0)
+
+	t.Run("照合に成功したとき", func(t *testing.T) {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		migration := int64(0)
+		m := manifest{
+			Release:   42,
+			Commit:    commit,
+			Size:      int64(len(archiveBytes)),
+			SHA256:    wantDigest,
+			Migration: &migration,
+		}
+		if err := j.download(t.Context(), m, t.TempDir()); err != nil {
+			t.Fatalf("download に失敗しました: %v", err)
+		}
+		wantLine := fmt.Sprintf("42-%s: sha256 %s\n", commit, wantDigest)
+		if out.String() != wantLine {
+			t.Fatalf("出力=%q、期待=%q", out.String(), wantLine)
+		}
+	})
+
+	t.Run("SHA-256が一致しないとき", func(t *testing.T) {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		bad := sum
+		bad[0] ^= 1
+		migration := int64(0)
+		m := manifest{
+			Release:   42,
+			Commit:    commit,
+			Size:      int64(len(archiveBytes)),
+			SHA256:    hex.EncodeToString(bad[:]),
+			Migration: &migration,
+		}
+		if err := j.download(t.Context(), m, t.TempDir()); err == nil {
+			t.Fatal("照合失敗のはずの download が成功しました")
+		}
+		if out.Len() != 0 {
+			t.Fatalf("失敗時に出力がありました: %q", out.String())
+		}
+	})
+
+	t.Run("サイズが一致しないとき", func(t *testing.T) {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		migration := int64(0)
+		m := manifest{
+			Release:   42,
+			Commit:    commit,
+			Size:      int64(len(archiveBytes)) + 1,
+			SHA256:    wantDigest,
+			Migration: &migration,
+		}
+		if err := j.download(t.Context(), m, t.TempDir()); err == nil {
+			t.Fatal("サイズ不一致のはずの download が成功しました")
+		}
+		if out.Len() != 0 {
+			t.Fatalf("失敗時に出力がありました: %q", out.String())
+		}
+	})
 }

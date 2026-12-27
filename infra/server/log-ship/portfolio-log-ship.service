@@ -1,0 +1,50 @@
+# 本番 VM（portfolio-web）の調査用ログ、ハートビート、毎日の要約を Cloud Logging に送る。
+[Unit]
+Description=Ship investigation logs, heartbeat, and daily summary to Cloud Logging
+
+[Service]
+Type=oneshot
+User=portfolio_logship
+SupplementaryGroups=systemd-journal
+# トークンの取得だけを root として行い、portfolio_logship だけが読める /run の下に置く。
+ExecStartPre=+/usr/bin/python3 -I /usr/local/sbin/portfolio-log-token.py --output /run/portfolio-log-ship/token.json
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/portfolio-log-ship.py
+# 次の分の実行を妨げないよう、1 分以内に終わらせる。
+TimeoutStartSec=55
+# 読み取り位置と日次の集計を保存する。
+StateDirectory=portfolio-log-ship
+StateDirectoryMode=0700
+# 取得したトークンを tmpfs に置く。残り時間が 10 分以上あれば再利用する。
+RuntimeDirectory=portfolio-log-ship
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# 毎分の開始と終了を journal に残さない。プログラムの出力は warning として残す。
+LogLevelMax=notice
+SyslogLevel=warning
+MemoryMax=64M
+# StateDirectory だけに書き込みを許し、権限とアクセス範囲を絞る。
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# 送信先（IPv6）とメタデータサーバー（ExecStartPre）への接続に使う。
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallArchitectures=native
+UMask=0077

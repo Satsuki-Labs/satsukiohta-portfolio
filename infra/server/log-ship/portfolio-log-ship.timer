@@ -1,0 +1,11 @@
+[Unit]
+Description=Ship investigation logs to Cloud Logging every minute
+
+[Timer]
+# 毎分 0 秒の portfolio-metrics.timer と 30 秒の portfolio-file-watch.timer に重ねない。
+OnCalendar=*-*-* *:*:45
+# 既定の 1 分のままだと、実行の間隔が最大で 1 分ずれる。
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
