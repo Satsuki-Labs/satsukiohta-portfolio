@@ -119,18 +119,18 @@ PY
 
 if [[ "${rc}" -eq 2 ]]; then
   echo "[OK] ${CONFIG_FILE} はすでに cloud_logging_enabled = false です。変更しません。"
-  exit 0
 elif [[ "${rc}" -ne 0 ]]; then
   exit 1
+else
+  echo "[OK] ${CONFIG_FILE} に cloud_logging_enabled = false を書き込みました。"
 fi
 
-echo "[OK] ${CONFIG_FILE} に cloud_logging_enabled = false を書き込みました。"
-
+# 前の実行が書き込みの後で失敗していても設定が反映されるよう、毎回再起動する。
 systemctl restart google-guest-agent.service
 systemctl is-active --quiet google-guest-agent.service
 echo "[OK] google-guest-agent.service を再起動し、稼働を確認しました。"
 
-if systemctl cat google-guest-agent-manager.service >/dev/null 2>&1; then
+if systemctl is-enabled --quiet google-guest-agent-manager.service 2>/dev/null || systemctl is-active --quiet google-guest-agent-manager.service; then
   systemctl restart google-guest-agent-manager.service
   systemctl is-active --quiet google-guest-agent-manager.service
   echo "[OK] google-guest-agent-manager.service を再起動し、稼働を確認しました。"

@@ -326,18 +326,106 @@ class LogShipTest(unittest.TestCase):
         self.init_state()
         sudo = {"_COMM": "sudo", "_EXE": "/usr/bin/sudo"}
         self.append_journal(
-            self.make_entry(**sudo, MESSAGE="  alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/true " + "A" * 900),
-            self.make_entry(**sudo, MESSAGE="  alice : (command continued) A ; PWD=/ ; USER=root ; COMMAND=/continued_secret x"),
-            self.make_entry(**sudo, MESSAGE="  alice : TTY=pts/0 ; PWD=/" + "p" * 900),
-            self.make_entry(**sudo, MESSAGE="  alice : (command continued) p ; USER=root ; COMMAND=/bin/ls continued_secret"),
+            self.make_entry(**sudo, _PID="1", MESSAGE="  alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/true " + "A" * 900),
+            self.make_entry(**sudo, _PID="1", MESSAGE="  alice : (command continued) A continued_secret"),
+            self.make_entry(**sudo, _PID="2", MESSAGE="  alice : PWD=/ ; USER=root ; COMMAND=/bin/true " + "A" * 900),
+            self.make_entry(**sudo, _PID="2", MESSAGE="  alice : (command continued) A ; PWD=/ ; USER=root ; COMMAND=/continued_secret x"),
+            self.make_entry(**sudo, _PID="3", MESSAGE="  alice : TTY=pts/0 ; PWD=/" + "p" * 900),
+            self.make_entry(**sudo, _PID="3", MESSAGE="  alice : (command continued) p ; USER=root ; COMMAND=/bin/ls continued_secret"),
         )
         res = self.run_ship()
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("continued_secret", "\n".join(self.mock.raw_bodies))
         events = [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")]
-        self.assertEqual([e["command"] for e in events], ["/bin/true"])
+        self.assertEqual([(e.get("command"), e.get("undetermined")) for e in events], [("/bin/true", None), (None, True)])
         heartbeats = self.mock.entries_for("portfolio-heartbeat")
         self.assertEqual(heartbeats[0]["jsonPayload"]["unparsed"], 1)
+
+    def test_command_hidden_by_long_pwd_is_undetermined(self):
+        """長い PWD で本物の COMMAND が次の行に回ったときは、偽のコマンド名を送らず判定できないとする。"""
+        self.init_state()
+        sudo = {"_COMM": "sudo", "_EXE": "/usr/bin/sudo", "_PID": "50"}
+        filler = [
+            self.make_entry(_TRANSPORT="kernel", MESSAGE="portfolio-drop4 IN=ens4 SRC=10.0.0.1 DST=10.0.0.2 PROTO=TCP")
+            for _ in range(499)
+        ]
+        # 1 回に送る上限の 500 件目に 1 行目が来ても、続きの行を見てから判定する。
+        self.append_journal(
+            *filler,
+            self.make_entry(**sudo, MESSAGE="  alice : PWD=/tmp/x ; USER=root ; COMMAND=/usr/bin/fake"),
+            self.make_entry(**sudo, MESSAGE="  alice : (command continued) /" + "p" * 900),
+            self.make_entry(**sudo, MESSAGE="  alice : (command continued) p ; USER=root ; COMMAND=/bin/real_secret"),
+        )
+        res = self.run_ship()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        raw = "\n".join(self.mock.raw_bodies)
+        self.assertNotIn("/usr/bin/fake", raw)
+        self.assertNotIn("real_secret", raw)
+        events = [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")]
+        self.assertEqual(events[-1], {"kind": "sudo", "user": "alice", "allowed": True, "undetermined": True})
+
+    def test_drop_with_ip_options_and_icmp_errors_is_sent(self):
+        """IP オプションや、中に別のパケットを含む ICMP エラーの拒否も、外側のパケットの項目で送る。"""
+        self.init_state()
+        self.append_journal(
+            self.make_entry(
+                _TRANSPORT="kernel",
+                MESSAGE="portfolio-drop4 IN=ens4 OUT= SRC=10.0.0.1 DST=10.0.0.2 LEN=64 PROTO=TCP SPT=1 DPT=22 SYN URGP=0 OPT (94040000) ",
+            ),
+            self.make_entry(
+                _TRANSPORT="kernel",
+                MESSAGE="portfolio-drop4 IN=ens4 OUT= SRC=10.0.0.1 DST=10.0.0.2 LEN=56 PROTO=ICMP TYPE=3 CODE=4 [SRC=10.0.0.2 DST=10.0.0.1 PROTO=UDP SPT=53 DPT=99 ] MTU=1400 ",
+            ),
+        )
+        res = self.run_ship()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        common = {"kind": "drop", "rule": "input", "family": 4, "in": "ens4", "src": "10.0.0.1", "dst": "10.0.0.2"}
+        self.assertEqual(
+            [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")],
+            [{**common, "proto": "TCP", "spt": 1, "dpt": 22}, {**common, "proto": "ICMP"}],
+        )
+
+    def test_rejected_token_is_discarded(self):
+        """HTTP 401 が返ったらトークンのファイルを消し、ほかの失敗では消さない。"""
+        self.init_state()
+        self.mock.responder = lambda log_names, body: (503, {})
+        self.assertEqual(self.run_ship().returncode, 0)
+        self.assertTrue(self.token_file.exists())
+        self.mock.responder = lambda log_names, body: (401, {})
+        self.assertEqual(self.run_ship().returncode, 0)
+        self.assertFalse(self.token_file.exists())
+
+    def test_daily_memory_covers_since_the_previous_summary(self):
+        """要約のメモリの最小値は、前回の要約の後から集計し、日付が変わっても消えない。"""
+        # 要約を送る時刻（起動から時間がたった 9 時以降）の代わりに、必要な 2 つの結果をそろえて送らせる。
+        def reports(ts):
+            for name in ("health", "cert-check"):
+                self.append_journal(
+                    self.make_entry(
+                        ts=ts,
+                        _UID="0",
+                        _SYSTEMD_UNIT=f"portfolio-{name}.service",
+                        MESSAGE=f"portfolio-{name}: OK: 1 / 要確認: 0 / NG: 0",
+                    )
+                )
+
+        def set_available(kb):
+            self.meminfo.write_text(f"MemAvailable: {kb} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n", encoding="utf-8")
+
+        day = 86400
+        self.init_state()
+        set_available(300 * 1024)
+        reports(BASE_NOW)
+        self.run_ship(now=BASE_NOW)
+        set_available(100 * 1024)
+        self.run_ship(now=BASE_NOW + 12 * 3600)
+        set_available(200 * 1024)
+        self.run_ship(now=BASE_NOW + 20 * 3600)
+        reports(BASE_NOW + day)
+        self.write_token(expires_at=BASE_NOW + 3 * day)
+        self.run_ship(now=BASE_NOW + day)
+        values = [e["jsonPayload"]["mem_available_min_mib"] for e in self.mock.entries_for("portfolio-daily")]
+        self.assertEqual(values, [300, 100])
 
     def test_spoofed_logger_entries_are_ignored(self):
         """logger で書いた偽の sshd・sudo の行は送らず、形式不一致にも数えない。"""

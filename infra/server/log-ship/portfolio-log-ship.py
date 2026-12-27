@@ -46,6 +46,7 @@ STATE_VERSION = 1
 
 MAX_JOURNAL_LINES = 5000
 MAX_EVENTS_PER_RUN = 500
+SUDO_LOOKAHEAD_LINES = 50
 JOURNAL_READ_DEADLINE_SECONDS = 20.0
 MAX_LINE_BYTES = 256 * 1024
 HTTP_TIMEOUT_SECONDS = 10.0
@@ -114,6 +115,7 @@ CONSOLE_PAM_SESSION_RE = re.compile(
 )
 
 SUDO_LINE_RE = re.compile(r"\s*(\S+) : (.*)", re.DOTALL)
+SUDO_CONTINUED_RE = re.compile(r"\s*\S+ : \(command continued\)")
 SUDO_REST_RE = re.compile(
     r"(?:(?P<reason>(?!TTY=|PWD=).+?) ; )?"
     r"(?:TTY=(?P<tty>[^;\r\n]+?) ; )?"
@@ -152,7 +154,6 @@ DROP_PREFIXES = {
     "portfolio-meta6 ": ("metadata", 6),
 }
 DROP_KV_RE = re.compile(r"([A-Z][A-Z0-9_]*)=([^ \t\r\n]*)")
-DROP_FLAG_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 
 DPKG_ACTION_PREFIX_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (?:install|upgrade|remove|purge) ")
 DPKG_LINE_RE = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (install|upgrade|remove|purge) (\S+) (\S+) (\S+)")
@@ -177,9 +178,11 @@ class FatalError(Exception):
 class SendFailure(Exception):
     """送信の失敗。終了コード 0 のまま次の実行で再送する。"""
 
-    def __init__(self, reason):
+    def __init__(self, reason, unreachable=False):
         super().__init__(reason)
         self.reason = reason
+        # 接続できないか応答がない。同じ実行の中では、続けて送らない。
+        self.unreachable = unreachable
 
 
 class _ReadTimeout(Exception):
@@ -265,6 +268,9 @@ def is_number(value):
 
 
 # --- 状態ファイル ---
+
+
+DAILY_MEMORY_KEYS = ("mem_available_min_kb", "mem_available_min_at", "swap_used_max_kb")
 
 
 def default_daily_bucket():
@@ -427,8 +433,12 @@ def read_meminfo(path):
 
 
 def update_daily_memory(state, mem_available_kb, swap_used_kb, now, today_jst):
+    # メモリの極値は、前回の要約から次の要約までを集計する。日付が変わっても消さない。
     if state["daily"]["date"] != today_jst:
+        previous = state["daily"]
         state["daily"] = default_daily_state(today_jst)
+        for key in DAILY_MEMORY_KEYS:
+            state["daily"][key] = previous[key]
     daily = state["daily"]
     if daily["mem_available_min_kb"] is None or mem_available_kb < daily["mem_available_min_kb"]:
         daily["mem_available_min_kb"] = mem_available_kb
@@ -495,6 +505,15 @@ def load_token(token_file, now):
     return data
 
 
+def discard_rejected_token(token_file, reason):
+    """HTTP 401 のときはトークンを消し、次の実行で取得し直させる。"""
+    if reason == "http_401":
+        try:
+            os.unlink(token_file)
+        except OSError:
+            pass
+
+
 def parse_endpoint(raw_url):
     parsed = urllib.parse.urlsplit(raw_url)
     if parsed.username is not None or parsed.password is not None or parsed.fragment:
@@ -517,13 +536,19 @@ def create_ipv6_socket(host, port, timeout):
     infos = socket.getaddrinfo(host, port, socket.AF_INET6, socket.SOCK_STREAM)
     if not infos:
         raise OSError("no_ipv6_address")
+    # アドレスが複数あっても、接続にかける時間の合計を timeout 以内にする。
+    deadline = time.monotonic() + timeout
     last_err = None
     for family, socktype, proto, _, sockaddr in infos:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         sock = None
         try:
             sock = socket.socket(family, socktype, proto)
-            sock.settimeout(timeout)
+            sock.settimeout(remaining)
             sock.connect(sockaddr)
+            sock.settimeout(timeout)
             return sock
         except OSError as e:
             last_err = e
@@ -606,9 +631,9 @@ def post_entries(endpoint_info, token, entries, allow_partial_drop=False):
         resp_body = resp.read(MAX_RESPONSE_BYTES + 1)
         status = resp.status
     except TimeoutError as e:
-        raise SendFailure("timeout") from e
+        raise SendFailure("timeout", unreachable=True) from e
     except (http.client.HTTPException, OSError, ssl.SSLError) as e:
-        raise SendFailure(type(e).__name__) from e
+        raise SendFailure(type(e).__name__, unreachable=True) from e
     finally:
         conn.close()
 
@@ -757,7 +782,7 @@ def parse_sudo(msg):
         return None, ("COMMAND=" in msg)
     user = line_match.group(1)
     rest = line_match.group(2)
-    # 長いログは sudo が複数行に分ける。2 行目以降は引数の続きなので、解析せずに捨てる。
+    # 長いログは sudo が複数行に分ける。2 行目以降の中身は送らない（update_split_sudo で 1 行目の判定だけに使う）。
     if rest.startswith("(command continued)"):
         return None, False
     m = SUDO_REST_RE.fullmatch(rest)
@@ -828,24 +853,15 @@ def parse_kernel(msg):
             if "\n" in rest or "\r" in rest:
                 return None, True
             fields = {}
-            tokens = rest.split(" ")
-            valid_tokens = False
-            for tok in tokens:
-                if not tok:
-                    continue
-                if "=" in tok:
-                    km = DROP_KV_RE.fullmatch(tok)
-                    if not km:
-                        return None, True
-                    k, v = km.group(1), km.group(2)
-                    if k not in fields:
-                        fields[k] = v
-                    valid_tokens = True
-                else:
-                    if not DROP_FLAG_RE.fullmatch(tok):
-                        return None, True
-                    valid_tokens = True
-            if not valid_tokens or "SRC" not in fields or "DST" not in fields or "PROTO" not in fields:
+            for tok in rest.split(" "):
+                # [ から後ろは、ICMP エラーに入っている元のパケットなどで、このパケットの項目ではない。
+                if tok.startswith("["):
+                    break
+                # OPT (…) や SYN のような、KEY=VALUE でない語は使わない。
+                km = DROP_KV_RE.fullmatch(tok)
+                if km:
+                    fields.setdefault(km.group(1), km.group(2))
+            if "SRC" not in fields or "DST" not in fields or "PROTO" not in fields:
                 return None, True
             payload = {"kind": "drop", "rule": rule, "family": family}
             if fields.get("IN"):
@@ -1016,6 +1032,33 @@ def parse_journal_entry(entry, daily_state, today_jst, entry_epoch):
     return None, False
 
 
+def update_split_sudo(entry, payload, is_unparsed, sudo_payloads):
+    """複数行に分かれた sudo のログを調べ、(続きの行があり得るか, 形式の不一致か) を返す。
+
+    作業ディレクトリの名前に偽の USER= と COMMAND= を入れて長くすると、1 行目には偽物だけが残る。
+    続きの行に USER= か COMMAND= があれば、1 行目のコマンド名と対象ユーザーを送らない。
+    """
+    if entry.get("_COMM") != "sudo" or entry.get("_EXE") != "/usr/bin/sudo":
+        return False, False
+    pid = entry.get("_PID")
+    msg = entry.get("MESSAGE")
+    if not isinstance(msg, str) or not SUDO_CONTINUED_RE.match(msg):
+        if payload is None and not is_unparsed:
+            return False, False
+        sudo_payloads[pid] = payload
+        return True, False
+    if "USER=" not in msg and "COMMAND=" not in msg:
+        return True, False
+    if pid not in sudo_payloads:
+        return True, True
+    first = sudo_payloads[pid]
+    if first is not None:
+        first.pop("command", None)
+        first.pop("target_user", None)
+        first["undetermined"] = True
+    return True, False
+
+
 # --- journal と dpkg.log の読み取り ---
 
 
@@ -1171,11 +1214,13 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
     lines_read = 0
     stopped_early = False
     last_read_ts = None
+    sudo_payloads = {}
     deadline = time.monotonic() + JOURNAL_READ_DEADLINE_SECONDS
 
     try:
         for line_bytes, too_long, prefix in iter_pipe_lines(proc.stdout.fileno(), deadline, MAX_LINE_BYTES):
             lines_read += 1
+            may_continue = False
             if too_long:
                 unparsed += 1
                 cm = CURSOR_PREFIX_RE.search(prefix)
@@ -1225,6 +1270,8 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
 
                     if entry is not None:
                         payload, is_unparsed = parse_journal_entry(entry, daily_state, today_jst, entry_epoch)
+                        may_continue, split_unparsed = update_split_sudo(entry, payload, is_unparsed, sudo_payloads)
+                        is_unparsed = is_unparsed or split_unparsed
                         if is_unparsed:
                             unparsed += 1
                         elif payload is not None:
@@ -1233,7 +1280,9 @@ def read_journal_batch(args, journal_state, daily_state, today_jst, now):
                             else:
                                 events.append((ts_rfc3339, make_insert_id(cursor), payload, entry_epoch))
 
-            if len(events) >= MAX_EVENTS_PER_RUN or lines_read >= MAX_JOURNAL_LINES:
+            # sudo のログの続きが次の行にあり得るときは、少しだけ余分に読んでから区切る。
+            extra = SUDO_LOOKAHEAD_LINES if may_continue else 0
+            if len(events) >= MAX_EVENTS_PER_RUN + extra or lines_read >= MAX_JOURNAL_LINES + extra:
                 stopped_early = True
                 break
     except _ReadTimeout:
@@ -1359,6 +1408,7 @@ def read_dpkg_batch(dpkg_path, dpkg_state, remaining_budget):
     if cur_stat.st_ino == saved_inode:
         if cur_stat.st_size < saved_offset:
             saved_offset = 0
+            dpkg_state["offset"] = 0
         if remaining_budget <= 0:
             if cur_stat.st_size > saved_offset:
                 hit_limit = True
@@ -1510,7 +1560,7 @@ def ship(args, endpoint_info, now):
     j_events, j_unparsed, j_lost, j_hit_limit, j_last_ts = read_journal_batch(
         args, candidate["journal"], candidate["daily"], today_jst, now
     )
-    remaining_budget = MAX_EVENTS_PER_RUN - len(j_events)
+    remaining_budget = max(0, MAX_EVENTS_PER_RUN - len(j_events))
     d_events, d_unparsed, d_lost_files, d_hit_limit, d_last_ts = read_dpkg_batch(
         args.dpkg_log, candidate["dpkg"], remaining_budget
     )
@@ -1524,6 +1574,7 @@ def ship(args, endpoint_info, now):
     any_send_failed = False
     failure_reason = None
     events_failed = False
+    unreachable = False
 
     # 5. イベントを送る。
     if all_events:
@@ -1543,6 +1594,8 @@ def ship(args, endpoint_info, now):
                 events_failed = True
                 any_send_failed = True
                 failure_reason = e.reason
+                unreachable = e.unreachable
+                discard_rejected_token(args.token_file, e.reason)
             else:
                 candidate["counts"]["dropped"] += dropped_now
                 candidate["counts"]["shipped"] += len(all_events) - dropped_now
@@ -1585,7 +1638,7 @@ def ship(args, endpoint_info, now):
             and uptime_seconds >= DAILY_MISSING_MIN_UPTIME_SECONDS
             and journal_complete
         )
-        if should_send_daily:
+        if should_send_daily and not unreachable:
             attempted_send = True
             if token is None:
                 any_send_failed = True
@@ -1605,14 +1658,18 @@ def ship(args, endpoint_info, now):
                 except SendFailure as e:
                     any_send_failed = True
                     failure_reason = failure_reason or e.reason
+                    unreachable = e.unreachable
+                    discard_rejected_token(args.token_file, e.reason)
                 else:
                     state["daily_sent_date"] = today_jst
+                    for key in DAILY_MEMORY_KEYS:
+                        state["daily"][key] = None
                     state["counts"]["shipped"] = 0
                     save_state(args.state_dir, state)
 
     # 7. ハートビートを送る。
     bucket = int(now) // HEARTBEAT_INTERVAL_SECONDS
-    if state["last_heartbeat_bucket"] != bucket and lag_seconds <= HEARTBEAT_MAX_LAG_SECONDS:
+    if state["last_heartbeat_bucket"] != bucket and lag_seconds <= HEARTBEAT_MAX_LAG_SECONDS and not unreachable:
         attempted_send = True
         if token is None:
             any_send_failed = True
@@ -1632,6 +1689,7 @@ def ship(args, endpoint_info, now):
             except SendFailure as e:
                 any_send_failed = True
                 failure_reason = failure_reason or e.reason
+                discard_rejected_token(args.token_file, e.reason)
             else:
                 state["last_heartbeat_bucket"] = bucket
                 state["counts"]["dropped"] = 0

@@ -79,7 +79,7 @@ has_metadata_reject_rule() {
       has_reject = 0
       for (i = 1; i <= NF; i++) {
         if ($i == "-d" && $(i + 1) == dest) has_dest = 1
-        if ($i == "--uid-owner" && $(i + 1) == "0") has_uid = 1
+        if ($(i - 1) == "!" && $i == "--uid-owner" && $(i + 1) == "0") has_uid = 1
         if ($i == "-j" && $(i + 1) == "REJECT") has_reject = 1
       }
       if (has_dest && has_uid && has_reject) {
