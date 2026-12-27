@@ -806,7 +806,8 @@ def get_recent_ops_stop_status(
     戻り値: (active_auto_stop, latest_stop_at)
       - active_auto_stop: 現在も自動停止の要求を継続中か（30 分を過ぎてもリセットしない）
       - latest_stop_at: 最終起動より後の最新のボタン停止（simulated 除く）または自動停止要求の時刻
-    失敗したボタン停止と、途中でやめた自動停止は、要求から 30 分までだけ数える。
+    失敗したボタン停止、止まらないまま追跡を終えたボタン停止、途中でやめた自動停止は、
+    要求から 30 分までだけ数える。
     後で VM が別の理由で止まったときに、要求した停止とみなして通知を省かないため。
     """
     active_auto_stop = False
@@ -831,10 +832,18 @@ def get_recent_ops_stop_status(
                 latest_stop_at = stop_req_at
 
     if button_state_ok:
+        tracked = state.get("buttonStop")
+        ended_at = (
+            parse_timestamp(tracked["at"])
+            if isinstance(tracked, dict) and tracked.get("endedWithoutStop")
+            else None
+        )
         for item in button_state.get("stops", []):
             if item.get("result") == "simulated":
                 continue
             at = parse_timestamp(item["at"])
+            if ended_at is not None and at <= ended_at:
+                continue
             if last_start is not None and at <= last_start:
                 continue
             if item.get("result") == "failed" and now - at > BUTTON_STOP_GRACE:
@@ -1207,8 +1216,15 @@ class AlertCoordinator:
             return
 
         # status == "tracking"
-        vm, _ = w.get_vm()
         stop_at = parse_timestamp(bs["at"])
+        # 止まらないまま 30 分たったら終える。後の別の停止を、ボタンによる停止とみなさないため。
+        if now - stop_at > BUTTON_STOP_GRACE and bs.get("notStoppedNotified"):
+            bs["status"] = "stopped"
+            bs["stoppedNotified"] = True
+            bs["endedWithoutStop"] = True
+            return
+
+        vm, _ = w.get_vm()
         if vm is not None:
             vm_status = vm.get("status")
             last_start = w._vm_last_start(vm)
@@ -1221,12 +1237,6 @@ class AlertCoordinator:
                 bs["status"] = "stopped"
                 bs["stoppedNotified"] = True
                 return
-
-        # 止まらないまま 30 分たったら終える。後の別の停止を、ボタンによる停止と知らせないため。
-        if now - stop_at > BUTTON_STOP_GRACE and bs.get("notStoppedNotified"):
-            bs["status"] = "stopped"
-            bs["stoppedNotified"] = True
-            return
 
         if now - stop_at >= STOP_VERIFY_LIMIT and not bs.get("notStoppedNotified"):
             vm_status_str = sanitize_vm_status(vm.get("status") if vm else None)

@@ -350,21 +350,27 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertTrue(a.issues[0]["closed"])
         self.assertEqual((a.stop_calls, len(a.slack_messages)), (1, 4))
 
-    def test_失敗したボタン停止から日がたって理由なく止まったら通知する(self):
-        a = FakeApi()
-        a.button_state["stops"] = [{"at": format_utc(a.now), "alertId": "pinned", "result": "failed"}]
-        a.advance(minutes=5)
-        a.run()
-        self.assertEqual(len(a.slack_messages), 1)
-        # 30 分を過ぎたら、ボタンによる停止とは知らせない
-        a.advance(minutes=30)
-        a.run()
-        a.vm_status, a.site_ok = "TERMINATED", False
-        for _ in range(2):
-            a.advance(minutes=5)
-            a.run()
-        self.assertEqual((a.reset_calls, len(a.slack_messages)), (0, 2))
-        self.assertIn("停止操作の記録がない", a.slack_messages[1][1])
+    def test_止まらなかったボタン停止から30分を過ぎて別の理由で止まったら通知する(self):
+        for result in ("failed", "accepted"):
+            for runs_before_stop in (0, 1):
+                with self.subTest(result=result, runs_before_stop=runs_before_stop):
+                    a = FakeApi()
+                    a.button_state["stops"] = [
+                        {"at": format_utc(a.now), "alertId": "pinned", "result": result}
+                    ]
+                    a.advance(minutes=5)
+                    a.run()
+                    self.assertEqual(len(a.slack_messages), 1)
+                    a.advance(minutes=25)
+                    for _ in range(runs_before_stop):
+                        a.advance(minutes=5)
+                        a.run()
+                    a.vm_status, a.site_ok = "TERMINATED", False
+                    for _ in range(2):
+                        a.advance(minutes=5)
+                        a.run()
+                    self.assertEqual((a.reset_calls, len(a.slack_messages)), (0, 2))
+                    self.assertIn("停止操作の記録がない", a.slack_messages[1][1])
 
     def test_やり直した停止が受け付けられても要求の通知を重ねず期限切れなら要求の記録を残さない(self):
         a = FakeApi()
