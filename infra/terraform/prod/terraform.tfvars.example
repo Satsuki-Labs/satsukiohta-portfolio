@@ -14,3 +14,9 @@ tailscale_auth_key = "<tailscale_auth_key>"
 
 cloudflare_zone_id = "<cloudflare_zone_id>"
 oracle_vm_ipv4     = "<oracle_vm_ipv4>"
+
+# ログ送信用のサービスアカウントと保持期間（30 日）を有効にするときだけ指定する（既定は false）。
+# log_shipping_enabled = true
+
+# Cloud Logging の 1 分あたりの書き込みバイト数上限を引き下げるときだけ指定する（既定は null、1,000,000 以上の整数）。
+# log_write_bytes_per_minute = 1000000

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,9 +93,11 @@ func (j *job) download(ctx context.Context, m manifest, dir string) error {
 	if err != nil {
 		return err
 	}
-	if n != m.Size || hex.EncodeToString(hash.Sum(nil)) != m.SHA256 {
+	digest := hex.EncodeToString(hash.Sum(nil))
+	if n != m.Size || digest != m.SHA256 {
 		return errors.New("アーカイブのサイズまたは SHA-256 が一致しません")
 	}
+	log.Printf("%d-%s: sha256 %s", m.Release, m.Commit, digest)
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}

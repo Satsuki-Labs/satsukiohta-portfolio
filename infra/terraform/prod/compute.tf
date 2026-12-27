@@ -5,12 +5,13 @@ data "google_compute_image" "ubuntu_2404" {
 }
 
 # 本番の VM。外部 IPv4 は付けず、固定の外部 IPv6 と Tailscale で運用する。
-# 既定のサービスアカウントを付けないため、service_account のブロックは書かない。
+# 既定ではサービスアカウントを付けず、log_shipping_enabled が true のときだけログ送信用の専用サービスアカウントを割り当てる。
 resource "google_compute_instance" "web" {
-  name         = "portfolio-web"
-  machine_type = "e2-micro"
-  zone         = "us-west1-b"
-  tags         = ["portfolio-web"]
+  name                      = "portfolio-web"
+  machine_type              = "e2-micro"
+  zone                      = "us-west1-b"
+  tags                      = ["portfolio-web"]
+  allow_stopping_for_update = var.log_shipping_enabled ? true : null
 
   # 誤って削除しないよう削除保護を有効にする。再作成するときは先に false にして apply する。
   deletion_protection = true
@@ -38,6 +39,14 @@ resource "google_compute_instance" "web" {
     enable_secure_boot          = true
     enable_vtpm                 = true
     enable_integrity_monitoring = true
+  }
+
+  dynamic "service_account" {
+    for_each = var.log_shipping_enabled ? [1] : []
+    content {
+      email  = google_service_account.log_ship[0].email
+      scopes = ["https://www.googleapis.com/auth/logging.write"]
+    }
   }
 
   # OS Login とプロジェクトの SSH 鍵は無効にする。

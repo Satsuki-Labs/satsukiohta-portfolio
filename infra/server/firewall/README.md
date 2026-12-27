@@ -2,7 +2,8 @@
 
 本番の VM（`portfolio-web`）の中で、Google Cloud のファイアウォールに加えて `iptables`・`ip6tables`・`ipset` によりインバウンド通信を制限するためのファイルと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はこのファイルに書きません。
 
-- インバウンドは既定で破棄し（`INPUT`・`FORWARD` は `DROP`）、アウトバウンドはここでは制限しません（`OUTPUT` は `ACCEPT`）。本番のアウトバウンドは、VPC のファイアウォールルールで制限しています（[infra/terraform/prod](../../terraform/prod/README.md)）。
+- インバウンドは既定で破棄し（`INPUT`・`FORWARD` は `DROP`）、アウトバウンドは既定で許可します（`OUTPUT` は `ACCEPT`）。本番のアウトバウンドは、VPC のファイアウォールルールで制限しています（[infra/terraform/prod](../../terraform/prod/README.md)）。
+- 例外として、`OUTPUT` ではメタデータサーバー（`169.254.169.254`・`fd20:ce::254`）の TCP 80・443 への新規接続を root 以外に拒否します。サービスアカウントのトークンを、root 以外のプロセスに取得させないためです。拒否した接続は `portfolio-meta4 `・`portfolio-meta6 ` としてカーネルログに記録します。
 - TCP 443 は、IPv6 で ipset `cloudflare-v6` に含まれる送信元からだけ受け付けます。
 - TCP 22 は、`tailscale0` からだけ受け付けます。
 - 人が実行するスクリプト（`apply-firewall.sh`・`update-cloudflare-ipset.sh`）は、最初に `hostname -s` が `portfolio-web` であることを確認し、異なる場合は何もせずに終了します。起動時にネットワーク設定より前で動く `portfolio-firewall.sh` は、その時点のホスト名が `localhost` のためホスト名を確認しません（配置時に `apply-firewall.sh` が確認します）。

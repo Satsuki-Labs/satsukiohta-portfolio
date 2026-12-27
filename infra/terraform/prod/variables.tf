@@ -59,3 +59,24 @@ variable "oracle_vm_ipv4" {
   type        = string
   sensitive   = true
 }
+
+variable "log_shipping_enabled" {
+  description = "本番 VM のログ送信用のサービスアカウントと Cloud Logging の保持期間の設定を有効にするか"
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "log_write_bytes_per_minute" {
+  description = "Cloud Logging の 1 分あたりの書き込みバイト数の上限（null なら変更しない。指定する場合は 1,000,000 以上の整数）"
+  type        = number
+  default     = null
+
+  validation {
+    condition = (
+      var.log_write_bytes_per_minute == null ||
+      try(var.log_write_bytes_per_minute >= 1000000 && floor(var.log_write_bytes_per_minute) == var.log_write_bytes_per_minute, false)
+    )
+    error_message = "log_write_bytes_per_minute は null または 1,000,000 以上の整数で指定してください。"
+  }
+}
