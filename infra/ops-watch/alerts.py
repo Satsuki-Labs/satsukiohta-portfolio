@@ -14,7 +14,16 @@ from typing import Any
 import unicodedata
 from urllib.parse import urlsplit
 
+from account_detect import (
+    GUARD_EFFECT_LINES,
+    GUARD_NAMES,
+    SERVICE_CONSOLE_LINK_LABELS,
+    SOURCE_DISPLAY_NAMES,
+    AccountDetectRunResult,
+    run_account_detect,
+)
 from issues import (
+    JST,
     STOPPED_STATUSES,
     format_jst,
     format_utc,
@@ -446,13 +455,14 @@ Issue: {issue_text}
         for cat, url in service_links or []:
             if cat in SERVICE_NAMES and is_valid_https_url(url) and (cat, url) not in seen_links:
                 seen_links.add((cat, url))
-                links_parts.append(f"<{url}|{SERVICE_NAMES[cat]}>")
+                label = SERVICE_CONSOLE_LINK_LABELS.get(cat, SERVICE_NAMES[cat])
+                links_parts.append(f"<{url}|{label}>")
         links_text = "、".join(links_parts) if links_parts else "各サービスの管理画面"
 
         main_text = f"""<!channel> 🚨 *[ops-watch] アカウントの権限・重要な設定が変更されました*
 
 各サービスのアカウントで、権限や重要な設定の変更を検知しました（下の検知内容を確認してください）。自動停止は行っていません（prod の VM を止めても防げないため）。
-急ぎで確認してください。自分の操作なら「自分の操作」を押し、違えば、次の管理画面を開いてほかの端末のログインを取り消してください：{links_text}
+急ぎで確認してください。自分の操作なら「自分の操作」を押し、違えば、次の画面で、見覚えのないセッションをログアウトするか、端末を削除してください：{links_text}
 
 ```
 日時: {format_jst(now)}
@@ -727,6 +737,145 @@ Issue: {issue_text}
     )
 
 
+def _merge_gap_service_reasons(service_reasons: list[tuple[str, str]]) -> tuple[str, str]:
+    """サービス表示名ごとに理由をまとめ、(services_text, gap_reason_text) を返す。"""
+    grouped: dict[str, list[str]] = {}
+    for svc_name, reason in service_reasons:
+        reasons = grouped.setdefault(svc_name, [])
+        if reason not in reasons:
+            reasons.append(reason)
+    services_text = "、".join(grouped.keys())
+    if len(grouped) == 1:
+        only_reasons = next(iter(grouped.values()))
+        gap_reason_text = "・".join(only_reasons)
+    else:
+        gap_reason_text = "、".join(
+            f"{svc}: {'・'.join(reasons)}" for svc, reasons in grouped.items()
+        )
+    return services_text, gap_reason_text
+
+
+def format_account_gap_slack(
+    cfg: Any,
+    *,
+    now: datetime,
+    service_reasons: list[tuple[str, str]],
+    issue_url: str | None = None,
+) -> str:
+    services_text, gap_reason_text = _merge_gap_service_reasons(service_reasons)
+    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
+    text = f"""<!channel> ⚠️ *[ops-watch] {services_text} での権限・設定の変更を検知できていません*
+
+{services_text} の権限や設定の変更を確かめられません（{gap_reason_text}）。その間に変更があっても、通知は届きません。自動では何もしていません。
+トークンや権限を変えた覚えがなければ、アカウントを乗っ取られたおそれがあるので、急いで対応してください。覚えがあれば、今日中に対応してください。
+まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+
+```
+日時: {format_jst(now)}
+対象: {services_text}
+状態: 検知できていない（{gap_reason_text}）
+行ったこと: 通知のみ
+Issue: {issue_text}
+ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
+```"""
+    return apply_alert_test_wrapper(
+        text,
+        simulate=cfg.simulate,
+        is_test_alert=False,
+        will_auto_stop=False,
+    )
+
+
+def _order_guard_names(guard_names: list[str]) -> list[str]:
+    present = set(guard_names)
+    return [name for name in GUARD_NAMES if name in present]
+
+
+def format_guard_permission_slack(
+    cfg: Any,
+    *,
+    now: datetime,
+    guard_names: list[str],
+    removed_roles: list[str],
+    detected_at: datetime,
+    issue_url: str | None = None,
+) -> str:
+    ordered_guards = _order_guard_names(guard_names)
+    guards_text = "、".join(ordered_guards)
+    effects_text = "\n".join(GUARD_EFFECT_LINES[name] for name in ordered_guards)
+    unique_roles = sorted(set(removed_roles), key=lambda r: (r == "カスタムロール", r))
+    roles_text = "、".join(unique_roles)
+    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
+    text = f"""<!channel> ⚠️ *[ops-watch] {guards_text} の権限が外されました*
+
+費用や侵入に備えて止める仕組みから、権限が外されています。
+{effects_text}
+自動では何もしていません。急ぎで確認してください。自分の作業なら、権限を元に戻してください。身に覚えがなければアカウントを乗っ取られたおそれがあるので、<https://myaccount.google.com/device-activity|Google アカウント（お使いのデバイス）> で、見覚えのないデバイスからログアウトした後、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+
+```
+日時: {format_jst(now)}
+対象: {guards_text}
+状態: 権限の削除（{roles_text}。検知: {format_jst(detected_at)}）
+行ったこと: 通知のみ
+Issue: {issue_text}
+ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
+```"""
+    return apply_alert_test_wrapper(
+        text,
+        simulate=cfg.simulate,
+        is_test_alert=False,
+        will_auto_stop=False,
+    )
+
+
+def format_account_token_expiry_slack(
+    cfg: Any,
+    *,
+    now: datetime,
+    token_kind: str,
+    expires_at: datetime,
+) -> str:
+    if token_kind == "github":
+        title_name = "GitHub の設定を読むトークン"
+        purpose = "GitHub の設定の変更を検知するための fine-grained PAT "
+        target = "ops-watch / GitHub の設定を読むトークン（設定ファイル: ops-notify.json）"
+    elif token_kind == "cloudflare":
+        title_name = "Cloudflare の API トークン"
+        purpose = "Cloudflare の監査ログを読む API トークン"
+        target = "ops-watch / Cloudflare の API トークン（設定ファイル: ops-notify.json）"
+    else:
+        raise ValueError(f"unknown token_kind: {token_kind}")
+
+    expires_date = expires_at.astimezone(JST).strftime("%Y-%m-%d")
+    expires_at_jst = format_jst(expires_at)
+    text = f"""<!channel> ⚠️ *[ops-watch] {title_name}の期限まで 7 日を切りました（期限: {expires_date}）*
+
+{purpose}の有効期限まで 7 日を切りました（期限: {expires_at_jst}）。自動更新は行っていません。
+{expires_date} までに対応してください（期限切れ後は作り直しが必要です）。
+まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+
+```
+日時: {format_jst(now)}
+対象: {target}
+状態: 有効期限まで 7 日未満（期限: {expires_at_jst}）
+行ったこと: 自動更新なし（通知のみ）
+ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
+```"""
+    if not cfg.simulate:
+        return text
+    lines = text.split("\n")
+    lines[0] = lines[0].replace("⚠️ *[ops-watch]", "🧪 *[ops-watch / テスト]", 1)
+    lines.insert(
+        2,
+        "テスト設定（simulate）による通知です。prod の VM のリセットは行っていません。",
+    )
+    return "\n".join(lines)
+
+
+def _strip_mode_for_compare(data: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in data.items() if k != "mode"}
+
+
 def format_intrusion_issue_body(
     *,
     now: datetime,
@@ -928,6 +1077,8 @@ class AlertCoordinator:
         self._new_alerts_queue: list[tuple[str, dict[str, Any], str, list[tuple[int, str]], str | None]] = []
         self._pending_prod_detect_state: dict[str, Any] | None = None
         self._pending_log_loss_update: tuple[list[dict[str, Any]], bool] | None = None
+        self._pending_account_result: AccountDetectRunResult | None = None
+        self._clear_account_detect_state = False
 
     def check_button_health_and_state(self) -> None:
         w = self.watch
@@ -1518,6 +1669,34 @@ class AlertCoordinator:
             except Exception as exc:
                 w.error("prod_detect", exc)
 
+        if w.cfg.account_detect is not None and w.cfg.account_detect.services:
+            try:
+                acct_res = run_account_detect(w)
+                for cand in acct_res.findings:
+                    try:
+                        finding = validate_finding(
+                            Finding(
+                                key=cand.key,
+                                category=cand.category,
+                                occurred_at=cand.occurred_at,
+                                description=cand.description,
+                                stop_eligible=cand.stop_eligible,
+                                service_url=cand.service_url,
+                            )
+                        )
+                    except Exception as exc:
+                        w.error("account_detect_finding", exc)
+                        continue
+                    if finding.key in dedup_keys:
+                        continue
+                    dedup_keys.add(finding.key)
+                    accepted.append(finding)
+                self._pending_account_result = acct_res
+            except Exception as exc:
+                w.error("account_detect", exc)
+        elif "accountDetect" in w.state:
+            self._clear_account_detect_state = True
+
         if accepted:
             self._queue_new_alert_from_findings(accepted, now=now)
 
@@ -1590,11 +1769,32 @@ class AlertCoordinator:
 
         now = w.now()
 
-        # 1. 新しい通知と prodDetect / logLoss の状態は、1 回の書き込みでまとめて保存してから 1 通目を送る。
+        # 1. 新しい通知と prodDetect / logLoss / accountDetect の状態は、1 回の書き込みでまとめて保存してから送る。
         has_new_alerts = bool(self._new_alerts_queue)
         has_prod_state = self._pending_prod_detect_state is not None
         has_log_loss_update = self._pending_log_loss_update is not None
-        if has_new_alerts or has_prod_state or has_log_loss_update:
+        acct_res = self._pending_account_result
+        other_state_changed = (
+            _strip_mode_for_compare(w.state) != _strip_mode_for_compare(w.saved_state)
+            or has_new_alerts
+            or has_prod_state
+            or has_log_loss_update
+            or self._clear_account_detect_state
+        )
+        should_write_account_state = (
+            acct_res is not None
+            and acct_res.new_state is not None
+            and (acct_res.force_save or other_state_changed)
+        )
+
+        account_state_saved = False
+        if (
+            has_new_alerts
+            or has_prod_state
+            or has_log_loss_update
+            or should_write_account_state
+            or self._clear_account_detect_state
+        ):
             snapshot = deepcopy(w.state)
             snapshot_issue_events = list(w._queued_issue_events)
             if has_new_alerts:
@@ -1607,6 +1807,40 @@ class AlertCoordinator:
                 w.state["prodDetect"] = self._pending_prod_detect_state
             if has_log_loss_update:
                 self._apply_log_loss_update(now)
+            if should_write_account_state and acct_res is not None and acct_res.new_state is not None:
+                acct_res.new_state["savedAt"] = format_utc(now)
+                w.state["accountDetect"] = acct_res.new_state
+                if acct_res.gap_suppressed_sources:
+                    sup_pairs = [
+                        (
+                            SOURCE_DISPLAY_NAMES[s],
+                            acct_res.new_state["sources"][s]["failing"]["reason"],
+                        )
+                        for s in acct_res.gap_suppressed_sources
+                    ]
+                    sup_svcs, sup_reason = _merge_gap_service_reasons(sup_pairs)
+                    w._queued_issue_events.append((
+                        "account_gap",
+                        f"{sup_svcs} での変更を再び検知できていません（{sup_reason}）。",
+                        "再発を記録（通知抑制）",
+                        False,
+                    ))
+                if acct_res.gap_recovered:
+                    w._queued_issue_events.append((
+                        "account_gap",
+                        "すべての対象サービスでアカウント変更の検知が復旧しました。",
+                        "復旧を確認（通知なし）",
+                        True,
+                    ))
+                if acct_res.guard_recovered:
+                    w._queued_issue_events.append((
+                        "guard_permission",
+                        "外されていた止める仕組みの権限がすべて元に戻り、復旧しました。",
+                        "復旧を確認（通知なし）",
+                        True,
+                    ))
+            elif self._clear_account_detect_state:
+                w.state.pop("accountDetect", None)
 
             if not w.save_state():
                 w.state = snapshot
@@ -1614,12 +1848,17 @@ class AlertCoordinator:
                 self._new_alerts_queue.clear()
                 self._pending_prod_detect_state = None
                 self._pending_log_loss_update = None
+                self._pending_account_result = None
+                self._clear_account_detect_state = False
             else:
+                account_state_saved = should_write_account_state
                 self._pending_prod_detect_state = None
                 self._pending_log_loss_update = None
+                self._clear_account_detect_state = False
                 for alert_id, _, _, _, _ in self._new_alerts_queue:
                     self._send_first_notification(alert_id, now)
                 self._new_alerts_queue.clear()
+        self._pending_account_result = None
 
         # 2. 継続中アラート・ボタン停止の通知を送る。
         for item in self._pending_alert_sends:
@@ -1666,6 +1905,101 @@ class AlertCoordinator:
                 )
                 if w.send_slack(text):
                     loss["notifiedAt"] = format_utc(now)
+
+        # 4. アカウント変更検知の E 通知（検知できていない・権限が外された・トークン期限）
+        if account_state_saved and acct_res is not None:
+            ad_state = w.state.get("accountDetect")
+            if isinstance(ad_state, dict):
+                self._send_account_e_notifications(ad_state, acct_res, now)
+
+    def _send_account_e_notifications(
+        self,
+        ad_state: dict[str, Any],
+        acct_res: AccountDetectRunResult,
+        now: datetime,
+    ) -> None:
+        w = self.watch
+        sources = ad_state.get("sources")
+        if acct_res.gap_notify_sources and isinstance(sources, dict):
+            service_reasons: list[tuple[str, str]] = []
+            valid_sources: list[str] = []
+            for src in acct_res.gap_notify_sources:
+                src_st = sources.get(src)
+                if not isinstance(src_st, dict):
+                    continue
+                failing = src_st.get("failing")
+                if not isinstance(failing, dict) or failing.get("notifiedAt") is not None:
+                    continue
+                service_reasons.append((SOURCE_DISPLAY_NAMES[src], failing["reason"]))
+                valid_sources.append(src)
+            if service_reasons:
+                text = format_account_gap_slack(
+                    w.cfg,
+                    now=now,
+                    service_reasons=service_reasons,
+                    issue_url=w._issue_url_for("account_gap"),
+                )
+                if w.send_slack(text):
+                    now_str = format_utc(now)
+                    for src in valid_sources:
+                        sources[src]["failing"]["notifiedAt"] = now_str
+                    svcs_text, reason_text = _merge_gap_service_reasons(service_reasons)
+                    w._queued_issue_events.append((
+                        "account_gap",
+                        f"{svcs_text} での変更を検知できていません（{reason_text}）。",
+                        "通知のみ",
+                        False,
+                    ))
+
+        guard_lost = ad_state.get("guardLost")
+        if acct_res.guard_notify_keys and isinstance(guard_lost, dict):
+            g_names: list[str] = []
+            g_roles: list[str] = []
+            valid_keys: list[str] = []
+            for u_key in acct_res.guard_notify_keys:
+                item = guard_lost.get(u_key)
+                if not isinstance(item, dict) or item.get("notifiedAt") is not None:
+                    continue
+                g_names.append(item["guardName"])
+                g_roles.append(item["role"])
+                valid_keys.append(u_key)
+            if valid_keys:
+                text = format_guard_permission_slack(
+                    w.cfg,
+                    now=now,
+                    guard_names=g_names,
+                    removed_roles=g_roles,
+                    detected_at=now,
+                    issue_url=w._issue_url_for("guard_permission"),
+                )
+                if w.send_slack(text):
+                    now_str = format_utc(now)
+                    for u_key in valid_keys:
+                        guard_lost[u_key]["notifiedAt"] = now_str
+                    ordered_guards = "、".join(_order_guard_names(g_names))
+                    unique_roles = "、".join(
+                        sorted(set(g_roles), key=lambda r: (r == "カスタムロール", r))
+                    )
+                    w._queued_issue_events.append((
+                        "guard_permission",
+                        f"{ordered_guards} の権限が外されました（{unique_roles}）。",
+                        "通知のみ",
+                        False,
+                    ))
+
+        if acct_res.token_expiry_alerts:
+            tokens = ad_state.setdefault("tokens", {})
+            for tok_kind, exp_dt in acct_res.token_expiry_alerts:
+                text = format_account_token_expiry_slack(
+                    w.cfg,
+                    now=now,
+                    token_kind=tok_kind,
+                    expires_at=exp_dt,
+                )
+                if w.send_slack(text):
+                    rec = tokens.setdefault(tok_kind, {"checkedAt": None, "expiryNotified": None})
+                    rec["expiryNotified"] = format_utc(exp_dt)
+                    rec["checkedAt"] = format_utc(now)
 
     def _send_first_notification(self, alert_id: str, now: datetime) -> None:
         w = self.watch

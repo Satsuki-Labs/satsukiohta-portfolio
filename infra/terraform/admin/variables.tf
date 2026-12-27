@@ -225,6 +225,110 @@ variable "ops_release_repo" {
   }
 }
 
+variable "ops_account_detect" {
+  description = "各サービスのアカウントでの権限・重要な設定の変更を ops-watch で検知するかどうか（サービスごとに指定）"
+  type = object({
+    gcp         = optional(bool, false)
+    gcp_billing = optional(bool, false)
+    github      = optional(bool, false)
+    cloudflare  = optional(bool, false)
+    tailscale   = optional(bool, false)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !(var.ops_account_detect.gcp || var.ops_account_detect.gcp_billing || var.ops_account_detect.github || var.ops_account_detect.cloudflare || var.ops_account_detect.tailscale) || var.ops_button != "off"
+    error_message = "ops_account_detect のいずれかを true にできるのは、ops_button が off 以外のときだけです。"
+  }
+
+  validation {
+    condition     = !var.ops_account_detect.gcp_billing || var.ops_account_detect.gcp
+    error_message = "ops_account_detect.gcp_billing を true にできるのは、gcp も true のときだけです。"
+  }
+
+  validation {
+    condition     = !var.ops_account_detect.gcp || length(var.ops_known_principals) > 0
+    error_message = "ops_account_detect.gcp を true にするには、ops_known_principals に 1 件以上指定してください。"
+  }
+
+  validation {
+    condition     = !var.ops_account_detect.github || length(var.ops_private_repos) > 0
+    error_message = "ops_account_detect.github を true にするには、ops_private_repos に 1 件以上指定してください。"
+  }
+
+  validation {
+    condition     = !var.ops_account_detect.cloudflare || var.ops_cloudflare_account_id != ""
+    error_message = "ops_account_detect.cloudflare を true にするには、ops_cloudflare_account_id を指定してください。"
+  }
+
+  validation {
+    condition     = !var.ops_account_detect.tailscale || (var.ops_tailscale_client_id != "" && var.ops_tailscale_audience != "")
+    error_message = "ops_account_detect.tailscale を true にするには、ops_tailscale_client_id と ops_tailscale_audience を指定してください。"
+  }
+}
+
+variable "ops_known_principals" {
+  description = "Google Cloud の管理アクティビティ監査ログで通常の実行者として登録するユーザーのメールアドレス一覧（サービスアカウントは自動で追加）"
+  type        = list(string)
+  default     = []
+  nullable    = false
+  sensitive   = true
+
+  validation {
+    condition     = alltrue([for p in var.ops_known_principals : p != null && trimspace(p) == p && can(regex("^[^@\\s]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$", p)) && !endswith(lower(p), "gserviceaccount.com")])
+    error_message = "ops_known_principals には前後の空白がない有効なメールアドレスを指定してください（gserviceaccount.com で終わるアドレスは指定できません）。"
+  }
+}
+
+variable "ops_private_repos" {
+  description = "GitHub の設定変更を検知する非公開リポジトリの一覧（<owner>/<repo>）"
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for repo in var.ops_private_repos : repo != null && trimspace(repo) == repo && can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$", repo)) && !endswith(repo, "/.") && !endswith(repo, "/..")])
+    error_message = "ops_private_repos の各項目は前後の空白がない <owner>/<repo> の形式にしてください。"
+  }
+}
+
+variable "ops_cloudflare_account_id" {
+  description = "Cloudflare の監査ログを読み取るアカウント ID（32 桁の 16 進数）"
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.ops_cloudflare_account_id == "" || can(regex("^[0-9a-fA-F]{32}$", var.ops_cloudflare_account_id))
+    error_message = "ops_cloudflare_account_id は空、または 32 桁の 16 進数にしてください。"
+  }
+}
+
+variable "ops_tailscale_client_id" {
+  description = "Tailscale の workload identity federation で使用するクライアント ID"
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.ops_tailscale_client_id == "" || (can(regex("^[^\\s\\p{Z}]{1,200}$", var.ops_tailscale_client_id)) && trimspace(var.ops_tailscale_client_id) == var.ops_tailscale_client_id)
+    error_message = "ops_tailscale_client_id は空、または空白を含まない 200 文字以下にしてください。"
+  }
+}
+
+variable "ops_tailscale_audience" {
+  description = "Tailscale の workload identity federation で使用する Audience"
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.ops_tailscale_audience == "" || (can(regex("^[^\\s\\p{Z}]{1,200}$", var.ops_tailscale_audience)) && trimspace(var.ops_tailscale_audience) == var.ops_tailscale_audience)
+    error_message = "ops_tailscale_audience は空、または空白を含まない 200 文字以下にしてください。"
+  }
+}
+
 variable "test_project_id" {
   description = "請求先アカウントのリンク解除を実際に試すための、テスト用の一時プロジェクトの ID。空でないときは停止対象をこのプロジェクトだけにする"
   type        = string

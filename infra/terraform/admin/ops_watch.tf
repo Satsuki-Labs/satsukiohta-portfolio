@@ -1,6 +1,14 @@
 locals {
   ops_watch_vm_zone = "us-west1-b"
   ops_watch_vm_name = "portfolio-web"
+
+  ops_account_detect_services = compact([
+    var.ops_account_detect.gcp ? "gcp" : "",
+    var.ops_account_detect.gcp_billing ? "gcp_billing" : "",
+    var.ops_account_detect.github ? "github" : "",
+    var.ops_account_detect.cloudflare ? "cloudflare" : "",
+    var.ops_account_detect.tailscale ? "tailscale" : "",
+  ])
 }
 
 resource "google_service_account" "ops_watch" {
@@ -183,6 +191,36 @@ resource "google_project_iam_member" "ops_watch_stop_vm" {
   }
 }
 
+# 検知を無効に戻してもロール自体は残す（削除から 7 日を過ぎると、同じ ID で最大約 44 日間作り直せないため）。
+resource "google_project_iam_custom_role" "ops_watch_read_admin_logs" {
+  count = var.ops_button == "off" ? 0 : 1
+
+  project     = var.admin_project_id
+  role_id     = "opsWatchReadAdminLogs"
+  title       = "Ops Watch Read Admin Logs"
+  permissions = ["logging.logEntries.list"]
+
+  depends_on = [google_project_service.admin_apis["iam.googleapis.com"]]
+}
+
+resource "google_project_iam_member" "ops_watch_read_admin_logs" {
+  count = var.ops_account_detect.gcp ? 1 : 0
+
+  project = var.admin_project_id
+  role    = google_project_iam_custom_role.ops_watch_read_admin_logs[0].id
+  member  = "serviceAccount:${google_service_account.ops_watch[0].email}"
+}
+
+resource "google_billing_account_iam_member" "ops_watch_read_billing_logs" {
+  count = var.ops_account_detect.gcp_billing ? 1 : 0
+
+  billing_account_id = var.billing_account_id
+  role               = "roles/logging.viewer"
+  member             = "serviceAccount:${google_service_account.ops_watch[0].email}"
+
+  depends_on = [google_project_service.admin_apis["cloudbilling.googleapis.com"]]
+}
+
 data "archive_file" "ops_watch_source" {
   count = var.ops_watch == "off" ? 0 : 1
 
@@ -258,6 +296,45 @@ resource "google_cloudfunctions2_function" "ops_watch" {
       KNOWN_LOGINS         = var.ops_prod_detect ? jsonencode(var.ops_known_logins) : "[]"
       RELEASE_REPO         = var.ops_release_repo
       DEPLOY_APPROVER_ID   = var.ops_prod_detect ? var.ops_deploy_approver_id : ""
+      ACCOUNT_DETECT = length(local.ops_account_detect_services) == 0 ? "" : jsonencode({
+        services         = local.ops_account_detect_services
+        billingAccountId = var.ops_account_detect.gcp_billing ? var.billing_account_id : ""
+        projectNumbers   = var.ops_account_detect.gcp ? tolist([tostring(data.google_project.admin.number), tostring(data.google_project.prod.number)]) : tolist([])
+        guardAccounts = var.ops_account_detect.gcp ? tomap({
+          "billing-guard" = google_service_account.billing_guard.email
+          "egress-guard"  = google_service_account.egress_guard.email
+          "ops-watch"     = google_service_account.ops_watch[0].email
+          "ops-button"    = google_service_account.ops_button[0].email
+        }) : tomap({})
+        guardRoles = var.ops_account_detect.gcp ? tomap({
+          ("projects/${google_project_iam_custom_role.egress_stop_vm.project}/roles/${google_project_iam_custom_role.egress_stop_vm.role_id}")                                   = "egress-guard"
+          ("projects/${google_project_iam_custom_role.egress_read_metrics.project}/roles/${google_project_iam_custom_role.egress_read_metrics.role_id}")                         = "egress-guard"
+          ("projects/${google_project_iam_custom_role.ops_watch_reset_vm[0].project}/roles/${google_project_iam_custom_role.ops_watch_reset_vm[0].role_id}")                     = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_read_logs[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_logs[0].role_id}")                   = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_read_metrics[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_metrics[0].role_id}")             = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_read_admin_metrics[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_admin_metrics[0].role_id}") = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_read_admin_logs[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_admin_logs[0].role_id}")       = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_stop_vm[0].project}/roles/${google_project_iam_custom_role.ops_watch_stop_vm[0].role_id}")                       = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_button_stop_vm[0].project}/roles/${google_project_iam_custom_role.ops_button_stop_vm[0].role_id}")                     = "ops-button"
+        }) : tomap({})
+        publicRepo          = var.ops_account_detect.github ? var.ops_release_repo : ""
+        privateRepos        = var.ops_account_detect.github ? var.ops_private_repos : []
+        cloudflareAccountId = var.ops_account_detect.cloudflare ? var.ops_cloudflare_account_id : ""
+        tailscaleClientId   = var.ops_account_detect.tailscale ? var.ops_tailscale_client_id : ""
+        tailscaleAudience   = var.ops_account_detect.tailscale ? var.ops_tailscale_audience : ""
+      })
+      KNOWN_PRINCIPALS = var.ops_account_detect.gcp ? jsonencode(concat(
+        var.ops_known_principals,
+        [
+          google_service_account.billing_guard.email,
+          google_service_account.billing_guard_build.email,
+          google_service_account.egress_guard.email,
+          google_service_account.ops_watch[0].email,
+          google_service_account.ops_button[0].email,
+          # 本番プロジェクト側のリソースはこの構成にないため、文字列で組み立てる。
+          "portfolio-log-ship@${var.prod_project_id}.iam.gserviceaccount.com",
+        ]
+      )) : "[]"
     }
   }
 
@@ -281,6 +358,8 @@ resource "google_cloudfunctions2_function" "ops_watch" {
     google_storage_bucket_iam_member.ops_watch_button_state,
     google_project_iam_member.ops_watch_read_admin_metrics,
     google_project_iam_member.ops_watch_stop_vm,
+    google_project_iam_member.ops_watch_read_admin_logs,
+    google_billing_account_iam_member.ops_watch_read_billing_logs,
   ]
 }
 

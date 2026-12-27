@@ -65,3 +65,27 @@ egress_simulate = true
 
 # デプロイの承認記録を照合する公開リポジトリ（<owner>/<repo>）。
 # ops_release_repo = "Satsuki-Labs/satsukiohta-portfolio"
+
+# 各サービスのアカウントでの権限・重要な設定の変更の検知。
+# いずれかを true にできるのは ops_button != "off" のときだけ。gcp_billing は gcp も true のときだけ。
+# ops_account_detect = {
+#   gcp         = false
+#   gcp_billing = false
+#   github      = false
+#   cloudflare  = false
+#   tailscale   = false
+# }
+
+# Google Cloud の管理アクティビティ監査ログで通常の実行者として登録するユーザーのメールアドレス一覧。手元の terraform.tfvars にだけ書く。
+# サービスアカウントは自動で追加されるため、gserviceaccount.com で終わるアドレスは指定できない。
+# ops_known_principals = ["<ユーザーのメールアドレス>"]
+
+# GitHub の設定変更を検知する非公開リポジトリの一覧（<owner>/<repo>）。手元の terraform.tfvars にだけ書く。
+# ops_private_repos = ["<owner>/<private-repo-1>", "<owner>/<private-repo-2>"]
+
+# Cloudflare の監査ログを読み取るアカウント ID（32 桁の 16 進数）。手元の terraform.tfvars にだけ書く。
+# ops_cloudflare_account_id = "<cloudflare_account_id>"
+
+# Tailscale の workload identity federation で使用するクライアント ID と Audience。手元の terraform.tfvars にだけ書く。
+# ops_tailscale_client_id = "<tailscale_client_id>"
+# ops_tailscale_audience  = "<tailscale_audience>"

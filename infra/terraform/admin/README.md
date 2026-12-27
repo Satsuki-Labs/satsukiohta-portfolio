@@ -5,7 +5,7 @@ Google Cloud の管理用プロジェクトに、予算と 4 つの Cloud Run fu
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 - `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
-- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠けを検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
+- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠落を検知します。`ops_account_detect` で有効にしたサービスについては、アカウントの権限や重要な設定の変更、検知の欠落、停止用サービスアカウント・カスタムロールの権限の削除も検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
 - `ops-button` は Slack のボタン操作（Interactivity）を受け取る HTTPS 関数です。Slack の署名・タイムスタンプ・許可されたユーザー ID を検証し、本番 VM の停止要求または「自分の操作」の記録を行います。動作は `ops_button` で `off`（リソースを作らない。既定）、`simulate`（検証・記録・テスト返信のみ）、`on`（本番 VM を停止）から選びます。設定用バケットの `ops-button.json` と、状態用バケットの `ops-button-state.json` を使います。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL・Signing Secret・ユーザー ID、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
@@ -121,6 +121,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 2. Healthchecks.io にチェック `ops-watch`（Period 5 分、Grace 30 分）、GitHub に fine-grained personal access token（対象は監視用リポジトリのみ、権限は Issues の読み書きのみ、期限 366 日）、Slack に `ops-watch` 用の Webhook URL を作成します。
 3. `terraform.tfvars` に `ops_watch = "simulate"` を足し、`terraform plan` で意図しない変更がないこと（`billing-guard` や既存の `egress-guard` に不要な差分がないこと）を確認してから `terraform apply` を実行します。
 4. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、設定用バケットに `ops-notify.json` を配置します。同じコマンドの中で、状態用バケットに `ops-state.json` がなければ `{}` を置きます。値は履歴やローカルファイルに残しません。
+   - このコマンドは `ops-notify.json` を `slack_webhook_url`・`healthcheck_url`・`github_token` の 3 項目だけで上書きします。すでに `github_settings_token` や `cloudflare_api_token` を追加している状態で再実行すると、それらの項目が消えます。既存の `ops-notify.json` のトークンだけを追加・更新するときは、「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」を使ってください。
 
 ```powershell
 & {
@@ -257,10 +258,10 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 ### 有効にする手順
 
-1. `ops-watch` と `ops-button` のデプロイ、および本番 VM からのログ送信（`portfolio-file-watch`・`portfolio-log-ship`）が完了しており、`ops_log_heartbeat_filter` が設定済みであることを確認します。これから新しくデプロイするリリース（VM の再構築を含む）は、GitHub Actions に `release-sha256-` で始まる成果物が残っているものにします。成果物がないリリース（保存期間の 90 日を過ぎたものなど）は承認の記録と照合できず、未承認のデプロイとして通知されるため、先に新しいリリースを公開します。
+1. `ops-watch` と `ops-button` のデプロイ、および本番 VM からのログ送信（`portfolio-file-watch`・`portfolio-log-ship`）が完了しており、`ops_log_heartbeat_filter` が設定済みであることを確認します。`ops-watch` の最新のコードは、`ops_prod_detect = false` のまま先に `apply` して反映しておきます（未反映の変更があると、次の `plan` に環境変数以外の差分としてソースコードの zip オブジェクトも表示されます）。これから新しくデプロイするリリース（VM の再構築を含む）は、GitHub Actions に `release-sha256-` で始まる成果物が残っているものにします。成果物がないリリース（保存期間の 90 日を過ぎたものなど）は承認の記録と照合できず、未承認のデプロイとして通知されるため、先に新しいリリースを公開します。
 2. 手元の公開鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）、PC の Tailscale アドレス（`tailscale ip` の IPv4・IPv6）、承認者の GitHub ユーザー ID（`gh api users/<ユーザー名> --jq .id`）を確認します。
 3. `terraform.tfvars.example` の書式を参考に、手元の `terraform.tfvars` に `ops_known_logins`、`ops_deploy_approver_id`、`ops_prod_detect = true` を設定します（`ops_auto_stop` は誤検知がないことを確認するまで `false` のままにします）。`ops_known_logins` は `sensitive` 変数なので `plan` の出力には表示されません。
-4. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
+4. `terraform plan` で変更されるのが `ops-watch` の関数（環境変数）だけであることを確認してから `terraform apply` を実行します（`ops-watch` のコードを先に反映していない場合は、ソースコードの zip オブジェクトの差分も表示されます）。
 5. 2 回の定期実行の後、`ops-watch` のハートビートが続いており、エラーや意図しない通知が出ていないことを確認します。初回の実行では過去 24 時間から継続中のセッションだけを読み取り、通知は送りません。
 
 ### SSH 鍵や PC を変更するときの順番
@@ -277,6 +278,237 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 ### 戻し方
 
 - `terraform.tfvars` で `ops_prod_detect = false` に戻して `plan` / `apply` します。`ops-watch` の外からの監視、ログの途絶の検知、`ops-button` などのほかの機能はそのまま動作を続けます。
+
+## 各サービスのアカウントでの変更の検知（`ops_account_detect`）を有効にする手順
+
+`ops_account_detect` は既定ですべて `false` になっており、無効の間は各サービスの API を呼ばず、IAM 権限も追加されません。有効にできるのは `ops_button` が `"off"` 以外のときだけです。また、サービスごとに個別に有効・無効を切り替えられます（Oracle の設定は非公開リポジトリの Terraform で管理します）。
+
+最初に `ops-watch` と `ops-button` のデプロイが完了していることを確認し、`ops_account_detect` は空（既定）のまま最新の `ops-watch` のコードを先に `plan` / `apply` で反映しておきます（管理用プロジェクトのカスタムロール `opsWatchReadAdminLogs` もこの時点で作成されます。コードを先に反映しておかないと、各サービスを有効にする `plan` にソースコードの zip オブジェクトの差分も表示されます）。
+
+### `ops-notify.json` のトークンを追加・更新するコマンド
+
+既存の `ops-notify.json` から指定した 1 項目だけを追加・更新・削除する PowerShell コマンドです。設定用バケットの現在の内容を変数に読み込み、指定した項目だけを書き換えてアップロードするため、ほかの項目（`slack_webhook_url` や `healthcheck_url`、別のトークン）はそのまま残ります。値は画面、コマンド履歴、ローカルファイルに出力しません。
+
+受け付ける項目名は `github_token`、`github_settings_token`、`cloudflare_api_token` の 3 つだけです。値の入力を空にして Enter を押すと、その項目を削除します（`github_token` は `ops-watch` の動作に必須のため、通常は削除しません）。`infra/terraform/admin/` で実行します。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "設定用バケット名を取得できません" }
+  $allowedKeys = @("github_token", "github_settings_token", "cloudflare_api_token")
+  $key = (Read-Host "更新する項目名（github_token / github_settings_token / cloudflare_api_token）").Trim()
+  if ($allowedKeys -cnotcontains $key) {
+    throw "項目名は github_token、github_settings_token、cloudflare_api_token のいずれかを指定してください"
+  }
+  $secretInput = Read-Host "$key の値（空で Enter を押すと項目を削除）" -AsSecureString
+  $value = [Net.NetworkCredential]::new("", $secretInput).Password.Trim()
+  $notifyFile = "gs://$configBucket/ops-notify.json"
+  $rawConfig = gcloud storage cat $notifyFile | Out-String
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawConfig)) { throw "ops-notify.json を取得できません" }
+  $config = $rawConfig | ConvertFrom-Json
+  if ($null -eq $config -or -not ($config -is [psobject])) { throw "ops-notify.json の形式が不正です" }
+  if ([string]::IsNullOrEmpty($value)) {
+    $config.PSObject.Properties.Remove($key)
+    $action = "削除しました"
+  } else {
+    $config | Add-Member -NotePropertyName $key -NotePropertyValue $value -Force
+    $action = "更新しました"
+  }
+  $config | ConvertTo-Json -Compress -Depth 10 | gcloud storage cp - $notifyFile
+  if ($LASTEXITCODE -ne 0) { throw "ops-notify.json を更新できません" }
+  "ops-notify.json の $key を$action"
+}
+```
+
+### Google Cloud（`gcp`）
+
+- **作るもの**：なし（既存の `ops-watch` のサービスアカウントを使います。管理用プロジェクトのカスタムロール `opsWatchReadAdminLogs` は `ops_button != "off"` の適用時に作成済みで、`gcp = true` でその割り当てだけが追加されます。本番プロジェクト側のログ読み取り権限は付与済みです）。
+- **渡す変数**：手元の `terraform.tfvars` に `ops_known_principals`（通常の実行者として登録する自身のメールアドレス一覧。サービスアカウントは Terraform が自動で追加するため、`gserviceaccount.com` で終わるアドレスは指定しません）と `ops_account_detect = { gcp = true }` を設定します。`ops_known_principals` は `sensitive` 変数なので `plan` の出力には表示されません。
+- **確かめ方**：
+  1. `terraform plan` で追加されるのが管理用プロジェクトの IAM 割り当て（`google_project_iam_member.ops_watch_read_admin_logs`）1 件、変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
+  2. 定期実行の後、`ops-watch` のログにエラーがなく、ハートビートが続いていることを確認します（初回は基準時刻を記録するだけで通知しません）。
+  3. 管理用プロジェクトに使い捨てのサービスアカウントを 1 つ作成し、`roles/browser` を付与して外してから、そのサービスアカウントを削除します。権限の付与の通知が 1 通だけ届くことを確認します。
+- **無効に戻す方法**：`terraform.tfvars` で `ops_account_detect` の `gcp` を `false`（`gcp_billing` が `true` の場合はそちらも `false`）にして `plan` / `apply` します。管理用プロジェクトへの IAM 割り当てだけ外れ、カスタムロール `opsWatchReadAdminLogs` は再作成の制約を避けるため残ります。ほかの監視は継続します。
+
+### Google Cloud の請求先アカウント（`gcp_billing`）
+
+- **作るもの**：なし（`gcp = true` が前提です。`gcp_billing = true` にすると、請求先アカウントに `roles/logging.viewer` の割り当てが追加されます）。
+- **渡す変数**：`terraform.tfvars` の `ops_account_detect` に `gcp_billing = true` を追加します（`billing_account_id` は既存の変数を使います）。
+- **確かめ方**：
+  1. `terraform plan` で追加されるのが請求先アカウントの IAM 割り当て（`google_billing_account_iam_member.ops_watch_read_billing_logs`）1 件、変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。請求先アカウントに `roles/logging.viewer` を付与できない場合は `gcp_billing = false` に戻します。
+  2. 定期実行の後、`ops-watch` のログにエラーがなく、ハートビートが続いていることを確認します（請求先アカウントの権限自体は試験のために変更しません）。
+- **無効に戻す方法**：`terraform.tfvars` で `ops_account_detect` の `gcp_billing` を `false` にして `plan` / `apply` します。ほかの監視は継続します。
+
+### GitHub（`github`）
+
+- **作るもの**：設定読み取り用の fine-grained personal access token（期限 366 日）。既存の Issue 用トークンとは別に作成し、対象リポジトリは公開リポジトリと監視対象の非公開リポジトリ、権限は **Administration** の読み取り（Read-only。**Metadata** の読み取りは自動で付きます）だけにします。トークンはパスワードマネージャーに保存し、上の「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」で `github_settings_token` に登録します。
+- **渡す変数**：手元の `terraform.tfvars` に `ops_private_repos`（監視する非公開リポジトリの `<owner>/<repo>` 一覧）と `ops_account_detect` の `github = true` を設定します（公開リポジトリには既存の `ops_release_repo` を使います）。
+- **確かめ方**：
+  1. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
+  2. 初回の実行では設定の基準を記録するだけで通知しません。定期実行の後、ログにエラーがなくハートビートが続いていることを確認します。
+  3. 監視対象の非公開リポジトリの 1 つに使い捨てのデプロイキーを追加し、定期実行の後に 1 通目の通知が届いたことを確認してから削除して、2 通目の通知が届くことを確認します（5 分ごとの確認の間に追加と削除をすると、設定が元に戻った状態しか見ないため検知できません。デプロイ承認者や `main` の保護設定は試験のために変更しません）。
+- **無効に戻す方法**：`terraform.tfvars` で `ops_account_detect` の `github` を `false` にして `plan` / `apply` します。続けて上のコマンドで `github_settings_token` を空入力で削除し、GitHub 側で作成したトークンを削除します。
+
+### Cloudflare（`cloudflare`）
+
+- **作るもの**：監査ログ読み取り用の API トークン（期限 366 日）。権限は **Audit Logs** の読み取り（トークン作成画面にない場合は **Account Settings** の読み取り）だけにします。パスワードマネージャーに保存します。
+- **有効にする前の秘密情報の確認**：Cloudflare の監査ログに秘密情報が残っていないことを、有効にする前に確認します。
+  1. 使い捨ての API トークンを 1 つ作成して削除し、使い捨ての Worker に意味のない文字列のシークレットを登録して削除し、`TXT` レコードを 1 つ追加して削除します（試験に使った API トークンの値と Worker のシークレットの値を一時的に控えます）。
+  2. 次の PowerShell コマンドを実行し、過去 1 時間の監査ログを読み取って、4 種類ごとの件数と試験に使った値が含まれるか（はい・いいえ）を確認します。記録の中身と入力した値は画面にも履歴にも出力しません。いずれかが「はい」になった場合は、`cloudflare = true` にせず中止します。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $readSecret = {
+    param([string]$prompt)
+    $s = Read-Host $prompt -AsSecureString
+    return [Net.NetworkCredential]::new("", $s).Password.Trim()
+  }
+  $apiToken = & $readSecret "Cloudflare の監査ログ読み取り用 API トークン"
+  $accountId = & $readSecret "Cloudflare のアカウント ID（32 桁の 16 進数）"
+  $testTokenValue = & $readSecret "試験に使った API トークンの値"
+  $testWorkerSecret = & $readSecret "試験に使った Worker のシークレットの値"
+  if ([string]::IsNullOrWhiteSpace($apiToken)) { throw "監査ログ読み取り用 API トークンが空です" }
+  if ($accountId -notmatch '^[0-9a-fA-F]{32}$') { throw "アカウント ID は 32 桁の 16 進数で指定してください" }
+  if ([string]::IsNullOrWhiteSpace($testTokenValue) -or [string]::IsNullOrWhiteSpace($testWorkerSecret)) {
+    throw "試験に使った値を入力してください"
+  }
+
+  $hasNeedle = {
+    param($obj, [string]$needle)
+    if ($null -eq $obj) { return $false }
+    if ($obj -is [string]) { return $obj.IndexOf($needle, [StringComparison]::Ordinal) -ge 0 }
+    if ($obj -is [System.Collections.IEnumerable]) {
+      foreach ($item in $obj) { if (& $hasNeedle $item $needle) { return $true } }
+      return $false
+    }
+    if ($obj -is [psobject]) {
+      foreach ($prop in $obj.PSObject.Properties) { if (& $hasNeedle $prop.Value $needle) { return $true } }
+    }
+    return $false
+  }
+
+  $nowUtc = [DateTime]::UtcNow
+  $before = [Uri]::EscapeDataString($nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ"))
+  $since = [Uri]::EscapeDataString($nowUtc.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ"))
+  $headers = @{ Authorization = "Bearer $apiToken" }
+  $counts = [ordered]@{
+    "API トークン" = 0
+    "メンバー"     = 0
+    "DNS"          = 0
+    "Worker"       = 0
+  }
+  $foundToken = $false
+  $foundSecret = $false
+  $cursor = ""
+  $maxPages = 20
+
+  for ($page = 0; $page -lt $maxPages; $page++) {
+    $url = "https://api.cloudflare.com/client/v4/accounts/$accountId/logs/audit?since=$since&before=$before&limit=1000&direction=asc&action_type.not=view"
+    if (-not [string]::IsNullOrEmpty($cursor)) {
+      $url += "&cursor=$([Uri]::EscapeDataString($cursor))"
+    }
+    try {
+      $resp = Invoke-WebRequest -Method Get -Uri $url -Headers $headers -MaximumRedirection 0 -TimeoutSec 15 -UseBasicParsing
+    } catch {
+      $status = ""
+      if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+        $status = "（HTTP $([int]$_.Exception.Response.StatusCode)）"
+      }
+      throw "Cloudflare の監査ログを取得できませんでした$status"
+    }
+    $content = if ($resp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+    $data = $content | ConvertFrom-Json
+    if (-not $data.success) { throw "Cloudflare API がエラーを返しました" }
+
+    if ($content.IndexOf($testTokenValue, [StringComparison]::Ordinal) -ge 0 -or (& $hasNeedle $data.result $testTokenValue)) {
+      $foundToken = $true
+    }
+    if ($content.IndexOf($testWorkerSecret, [StringComparison]::Ordinal) -ge 0 -or (& $hasNeedle $data.result $testWorkerSecret)) {
+      $foundSecret = $true
+    }
+
+    if ($null -ne $data.result) {
+      foreach ($entry in $data.result) {
+        $actionType = if ($entry.action -and $entry.action.type) { ([string]$entry.action.type).ToLowerInvariant() } else { "" }
+        $actionResult = if ($entry.action -and $entry.action.result) { ([string]$entry.action.result).ToLowerInvariant() } else { "" }
+        $method = if ($entry.raw -and $entry.raw.method) { ([string]$entry.raw.method).ToUpperInvariant() } else { "" }
+        $statusCode = if ($entry.raw -and $null -ne $entry.raw.status_code) { [int]$entry.raw.status_code } else { 0 }
+        if ($actionType -eq "view" -or $method -eq "GET" -or $actionResult -ne "success" -or $statusCode -ge 400) {
+          continue
+        }
+        $uri = ""
+        if ($entry.raw -and $entry.raw.uri) {
+          $uri = ([string]$entry.raw.uri).Split("?")[0]
+          if ($uri.StartsWith("/client/v4/")) { $uri = $uri.Substring(10) }
+          elseif ($uri -eq "/client/v4") { $uri = "" }
+        }
+        $product = if ($entry.resource -and $entry.resource.product) { ([string]$entry.resource.product).ToLowerInvariant() } else { "" }
+        if ($uri -match '^(/user/tokens|/accounts/[^/]+/tokens)(/|$)') { $counts["API トークン"]++ }
+        elseif ($uri -match '^/accounts/[^/]+/members(/|$)') { $counts["メンバー"]++ }
+        elseif ($uri -match '^/zones/[^/]+/dns_records(/|$)') { $counts["DNS"]++ }
+        elseif ($uri -match '^/(accounts|zones)/[^/]+/workers(/|$)') { $counts["Worker"]++ }
+        elseif ($product.Contains("tokens")) { $counts["API トークン"]++ }
+        elseif ($product.Contains("members")) { $counts["メンバー"]++ }
+        elseif ($product.Contains("dns_records")) { $counts["DNS"]++ }
+        elseif ($product.Contains("workers")) { $counts["Worker"]++ }
+      }
+    }
+
+    if ($data.result_info -and -not [string]::IsNullOrWhiteSpace([string]$data.result_info.cursor)) {
+      $cursor = [string]$data.result_info.cursor
+    } else {
+      $cursor = ""
+      break
+    }
+  }
+  if (-not [string]::IsNullOrEmpty($cursor)) {
+    throw "監査ログが $maxPages ページを超えたため、読み残しがあります"
+  }
+
+  foreach ($k in $counts.Keys) {
+    "${k}: $($counts[$k]) 件"
+  }
+  "試験に使った API トークンの値が含まれるか: $(if ($foundToken) { 'はい' } else { 'いいえ' })"
+  "試験に使った Worker のシークレットの値が含まれるか: $(if ($foundSecret) { 'はい' } else { 'いいえ' })"
+}
+```
+
+- **渡す変数**：上の確認でどちらも「いいえ」であることを確認したら、上の「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」で `cloudflare_api_token` を登録します。手元の `terraform.tfvars` に `ops_cloudflare_account_id`（32 桁の 16 進数）と `ops_account_detect` の `cloudflare = true` を設定します。
+- **確かめ方**：
+  1. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
+  2. 定期実行の後、`ops-watch` のログにエラーがなく、ハートビートが続いていることを確認します。必要に応じて使い捨ての `TXT` レコードを追加・削除し、通知が届くことを確認します。
+- **無効に戻す方法**：`terraform.tfvars` で `ops_account_detect` の `cloudflare` を `false` にして `plan` / `apply` します。続けて上のコマンドで `cloudflare_api_token` を空入力で削除し、Cloudflare 側で作成した API トークンを削除します。
+
+### Tailscale（`tailscale`）
+
+- **作るもの**：Tailscale 管理画面の Trust credentials で OpenID Connect の資格情報（workload identity federation）を作成します。発行元（Issuer）は `https://accounts.google.com`、`sub` は `ops-watch` サービスアカウントの一意の ID（`uniqueId`）、スコープは `logs:configuration:read` のみにします。保存するシークレットや期限の更新は不要です。`ops-watch` サービスアカウントの一意の ID は、次のコマンドで調べます。
+
+  ```powershell
+  gcloud iam service-accounts describe "ops-watch@<管理用プロジェクトの ID>.iam.gserviceaccount.com" --project="<管理用プロジェクトの ID>" --format="value(uniqueId)"
+  ```
+
+- **渡す変数**：作成後に画面に表示されるクライアント ID と Audience を、手元の `terraform.tfvars` の `ops_tailscale_client_id` と `ops_tailscale_audience` に設定し、`ops_account_detect` に `tailscale = true` を追加します。
+- **確かめ方**：
+  1. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
+  2. 定期実行の後、`ops-watch` のログにエラーがなく、ハートビートが続いていることを確認します。
+  3. Tailscale の ACL のコメントを 1 行変更し、1 通目の通知が届いたことを確認してから元に戻し、2 通目の通知が届くことを確認します。
+- **無効に戻す方法**：`terraform.tfvars` で `ops_account_detect` の `tailscale` を `false` にして `plan` / `apply` し、Tailscale 管理画面で作成した資格情報を削除します。
+
+### `ops_known_principals` を変更する手順
+
+通常の実行者として登録するメールアドレスを追加・変更・削除するときは、手元の `terraform.tfvars` の `ops_known_principals` を書き換えて `plan` / `apply` します。`ops_known_principals` の変更自体は `ops-watch` 関数の更新として管理アクティビティ監査ログに記録されます。
+
+使用するアカウントを入れ替える場合は、未登録の実行者として通知されるのを防ぐため、次の順番で行います。
+
+1. 新しいメールアドレスを `terraform.tfvars` の `ops_known_principals` に追加して `plan` / `apply` します。
+2. 新しいアカウントで通常の操作を行い、意図しない通知が届かないことを確認します。
+3. 古いメールアドレスを `ops_known_principals` から削除して `plan` / `apply` します。
+
+### まとめて無効に戻す方法
+
+- `terraform.tfvars` で `ops_account_detect = {}`（または該当サービスを `false`）にして `plan` / `apply` します。`ops-watch` の外からの監視、ログの途絶や本番 VM の操作の検知、`ops-button` などのほかの機能はそのまま動作を続けます。
 
 ## 本番の VM で作業する前と後（ops-watch の一時停止と再開）
 
@@ -320,11 +552,11 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 ## `ops-watch` の GitHub トークンを更新する手順
 
-有効期限が切れる前（GitHub の応答ヘッダーから期限を取得できれば、期限まで 7 日を切ったときに Slack に通知が届きます）に、次の順番で更新します。期限が切れたトークンは元に戻せないため、新しく作り直してください。
+有効期限が切れる前（期限まで 7 日を切ったときに Slack に通知が届きます）に、次の順番で更新します。期限が切れたトークンは元に戻せないため、新しく作り直してください。`github_settings_token` や `cloudflare_api_token` の有効期限が近づいたときも、同じ手順で対象の項目名を切り替えて更新します。
 
-1. GitHub で新しい fine-grained personal access token を作成します（対象は監視用リポジトリのみ、権限は Issues の読み書きのみ、期限 366 日）。
-2. 上の「`ops-watch` をデプロイする手順」の手順 4 の PowerShell コマンドを再実行し、`ops-notify.json` を置き換えます。`slack_webhook_url` と `healthcheck_url` には今と同じ値を、`github_token` には新しいトークンを入力します（既存の `ops-state.json` は変更されません）。
-3. 関数は設定ファイルをメモリに 1 時間キャッシュするため、**置き換えてから 1 時間以上たってから**、古いトークンを GitHub で削除します。
+1. 対象のサービスで新しいトークンを作成します（`github_token` の場合は、対象は監視用リポジトリのみ、権限は Issues の読み書きのみ、期限 366 日）。
+2. 上の「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」を実行し、更新する項目名（`github_token`・`github_settings_token`・`cloudflare_api_token` のいずれか）と新しいトークンを入力します（ほかの項目と既存の `ops-state.json` は変更されません）。
+3. 関数は設定ファイルをメモリに 1 時間キャッシュするため、**更新してから 1 時間以上たってから**、古いトークンを削除します。
 
 ## 新しく構築するときの動作確認
 
