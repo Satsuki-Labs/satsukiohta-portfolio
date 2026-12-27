@@ -47,3 +47,21 @@ egress_simulate = true
 
 # ops-watch のボタン付き通知・自動停止を試験するための任意の値（英数字とハイフンの 32 文字以内）。試験後は "" に戻す。
 # ops_test_alert = ""
+
+# 本番 VM への見覚えのないログイン・ファイル変更・承認されていないデプロイの検知。
+# true にできるのは ops_button != "off"、ops_log_heartbeat_filter、ops_known_logins、ops_deploy_approver_id がすべて設定済みのときだけ。
+# ops_prod_detect = false
+
+# 通常の SSH ログインとして登録する鍵のフィンガープリントと PC の Tailscale アドレス（IPv4・IPv6）。手元の terraform.tfvars にだけ書く。
+# ops_known_logins = [
+#   {
+#     fingerprint = "SHA256:<SSH 鍵のフィンガープリント（43 文字）>"
+#     addresses   = ["<PC の Tailscale のアドレス（IPv4）>", "<PC の Tailscale のアドレス（IPv6）>"]
+#   }
+# ]
+
+# デプロイ承認者として照合する GitHub ユーザー ID（数字のみ）。手元の terraform.tfvars にだけ書く。
+# ops_deploy_approver_id = "<承認者の GitHub ユーザー ID>"
+
+# デプロイの承認記録を照合する公開リポジトリ（<owner>/<repo>）。
+# ops_release_repo = "Satsuki-Labs/satsukiohta-portfolio"

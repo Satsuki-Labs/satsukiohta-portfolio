@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import calendar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import re
 from typing import Any
@@ -41,6 +41,7 @@ from issues import (
     summarize_audit_operations,
     sync_issues,
 )
+from prod_detect import parse_known_logins
 
 DEADLINE_SECONDS = 130
 MIN_FAIL_GAP = timedelta(minutes=4)
@@ -85,6 +86,10 @@ class Config:
     button_url: str = ""
     auto_stop: bool = False
     test_alert: str = ""
+    prod_detect: bool = False
+    known_logins: tuple[tuple[str, frozenset[str]], ...] = field(default=(), repr=False)
+    release_repo: str = ""
+    deploy_approver_id: int | None = None
 
     @property
     def simulate(self) -> bool:
@@ -137,6 +142,27 @@ def parse_env(env) -> Config:
     if test_alert and not re.fullmatch(_TEST_ALERT_RE, test_alert):
         raise ValueError("TEST_ALERT")
 
+    prod_detect_raw = env.get("PROD_DETECT")
+    if prod_detect_raw not in ("true", "false"):
+        raise ValueError("PROD_DETECT")
+    prod_detect = prod_detect_raw == "true"
+
+    if prod_detect:
+        known_logins = parse_known_logins(env.get("KNOWN_LOGINS"))
+        release_repo = required("RELEASE_REPO", _REPO_RE)
+        release_repo_part = release_repo.split("/", 1)[1]
+        if release_repo_part in (".", ".."):
+            raise ValueError("RELEASE_REPO")
+        deploy_approver_id = int(required("DEPLOY_APPROVER_ID", r"[0-9]+"))
+    else:
+        for opt_key in ("KNOWN_LOGINS", "RELEASE_REPO", "DEPLOY_APPROVER_ID"):
+            opt_val = env.get(opt_key)
+            if opt_val is not None and not isinstance(opt_val, str):
+                raise ValueError(opt_key)
+        known_logins = ()
+        release_repo = env.get("RELEASE_REPO") or ""
+        deploy_approver_id = None
+
     return Config(
         prod=required("PROD_PROJECT_ID", _PROJECT_RE),
         zone=required("VM_ZONE", _ZONE_RE),
@@ -152,6 +178,10 @@ def parse_env(env) -> Config:
         button_url=button_url,
         auto_stop=auto_stop,
         test_alert=test_alert,
+        prod_detect=prod_detect,
+        known_logins=known_logins,
+        release_repo=release_repo,
+        deploy_approver_id=deploy_approver_id,
     )
 
 
@@ -571,9 +601,9 @@ class Watch:
         self.saved_state = deepcopy(data)
 
         if data.get("mode") is not None and data["mode"] != self.cfg.mode:
-            # mode が変わったら引き継ぐべき項目だけ残し、alerts や buttonFlood 等は捨てる。
+            # mode が変わったら引き継ぐべき項目だけ残し、alerts や buttonFlood・logLoss 等は捨てる。
             kept: dict[str, Any] = {}
-            for keep_key in ("lastResetAt", "testAlertHandled", "buttonStop", "wouldStop"):
+            for keep_key in ("lastResetAt", "testAlertHandled", "buttonStop", "wouldStop", "prodDetect"):
                 if keep_key in data and data[keep_key] is not None:
                     kept[keep_key] = deepcopy(data[keep_key])
             self.state = kept
@@ -1322,12 +1352,14 @@ class Watch:
             "guard_stop": isinstance(outage, dict) and outage.get("stage") == "guard",
             "log_gap": self.state.get("logGap") is not None,
             "button_flood": self.state.get("buttonFlood") is not None,
+            "log_loss": self.state.get("logLoss") is not None,
         }
         daily_summary = {
             "outage": "サイトの停止が継続しています（1 日 1 回の記録）。",
             "guard_stop": "自動停止による VM の停止が継続しています（1 日 1 回の記録）。",
             "log_gap": "VM からのハートビートログの途絶が継続しています（1 日 1 回の記録）。",
             "button_flood": "ops-button へのリクエスト数の急増が継続しています（1 日 1 回の記録）。",
+            "log_loss": "検知に使うログの一部の欠けが継続しています（1 日 1 回の記録）。",
         }
         for kind, is_active in active_map.items():
             if needs_daily_update(self.state, kind, now, is_active):

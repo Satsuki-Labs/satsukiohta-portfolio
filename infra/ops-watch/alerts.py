@@ -23,6 +23,13 @@ from issues import (
     parse_timestamp,
     sanitize_vm_status,
 )
+from prod_detect import (
+    LOG_LOSS_RECOVERY_WINDOW,
+    UNPARSED_KINDS,
+    format_loss_summary,
+    merge_loss_counts,
+    run_prod_detect,
+)
 
 SECOND_NOTIFY_DELAY = timedelta(minutes=4)
 AUTO_STOP_FROM_FIRST = timedelta(minutes=9)
@@ -287,6 +294,28 @@ def validate_alerts_state(data: dict[str, Any]) -> None:
             parse_timestamp(fl["notifiedAt"])
         if type(fl.get("count")) is not int or fl["count"] < 0:
             raise ValueError("buttonFlood.count")
+
+    if "logLoss" in data and data["logLoss"] is not None:
+        ll = data["logLoss"]
+        if not isinstance(ll, dict):
+            raise ValueError("logLoss")
+        parse_timestamp(ll["detectedAt"])
+        parse_timestamp(ll["lastLossAt"])
+        if ll.get("notifiedAt") is not None:
+            parse_timestamp(ll["notifiedAt"])
+        counts = ll.get("counts")
+        if not isinstance(counts, dict):
+            raise ValueError("logLoss.counts")
+        for key in ("lost", "dropped", "lost_dpkg_files"):
+            val = counts.get(key)
+            if type(val) is not int or val < 0:
+                raise ValueError(f"logLoss.counts.{key}")
+        ubk = counts.get("unparsed_by_kind")
+        if not isinstance(ubk, dict):
+            raise ValueError("logLoss.counts.unparsed_by_kind")
+        for k, v in ubk.items():
+            if k not in UNPARSED_KINDS or type(v) is not int or v < 0:
+                raise ValueError("logLoss.counts.unparsed_by_kind.item")
 
     if "testAlertHandled" in data and data["testAlertHandled"] is not None:
         if not isinstance(data["testAlertHandled"], str):
@@ -668,6 +697,36 @@ Issue: {issue_text}
     )
 
 
+def format_log_loss_slack(
+    cfg: Any,
+    *,
+    now: datetime,
+    loss_summary: str,
+    issue_url: str | None = None,
+) -> str:
+    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
+    text = f"""<!channel> ⚠️ *[ops-watch] 見覚えのない操作の検知に使うログの一部が欠けました*
+
+prod の VM のログの一部が Cloud Logging に届いていません（{loss_summary}）。その間のログイン、ファイルの変更、デプロイを検知できていないおそれがあります。自動では何もしていません。
+今日中に対応してください。
+まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+
+```
+日時: {format_jst(now)}
+対象: {cfg.prod} / {cfg.zone} / {cfg.name}
+状態: 検知に使うログの欠け（{loss_summary}）
+行ったこと: 通知のみ
+Issue: {issue_text}
+ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
+```"""
+    return apply_alert_test_wrapper(
+        text,
+        simulate=cfg.simulate,
+        is_test_alert=False,
+        will_auto_stop=False,
+    )
+
+
 def format_intrusion_issue_body(
     *,
     now: datetime,
@@ -867,6 +926,8 @@ class AlertCoordinator:
 
         self._pending_alert_sends: list[dict[str, Any]] = []
         self._new_alerts_queue: list[tuple[str, dict[str, Any], str, list[tuple[int, str]], str | None]] = []
+        self._pending_prod_detect_state: dict[str, Any] | None = None
+        self._pending_log_loss_update: tuple[list[dict[str, Any]], bool] | None = None
 
     def check_button_health_and_state(self) -> None:
         w = self.watch
@@ -1333,6 +1394,71 @@ class AlertCoordinator:
 
         self._new_alerts_queue.append((alert_id, record, details_text, service_links, test_alert_value))
 
+    def _acked_finding_keys(self) -> set[str]:
+        keys: set[str] = set()
+        alerts = self.watch.state.get("alerts")
+        if not isinstance(alerts, dict):
+            return keys
+        for alert in alerts.values():
+            if isinstance(alert, dict) and alert.get("ackedAt") is not None:
+                keys.update(alert.get("keys", []))
+        return keys
+
+    def _apply_log_loss_update(self, now: datetime) -> None:
+        if self._pending_log_loss_update is None:
+            return
+        w = self.watch
+        hb_losses, has_clean_hb = self._pending_log_loss_update
+        if hb_losses:
+            batch_counts: dict[str, Any] = {
+                "lost": 0,
+                "dropped": 0,
+                "lost_dpkg_files": 0,
+                "unparsed_by_kind": {},
+            }
+            for item in hb_losses:
+                batch_counts = merge_loss_counts(batch_counts, item)
+
+            loss = w.state.get("logLoss")
+            if loss is None:
+                issues = w.state.get("issues")
+                existing_rec = issues.get("log_loss") if isinstance(issues, dict) else None
+                within_reopen = isinstance(existing_rec, dict) and not needs_new_issue(existing_rec, now)
+                w.state["logLoss"] = {
+                    "detectedAt": format_utc(now),
+                    "lastLossAt": format_utc(now),
+                    "notifiedAt": format_utc(now) if within_reopen else None,
+                    "counts": batch_counts,
+                }
+                summary_text = format_loss_summary(batch_counts)
+                summary = (
+                    f"検知に使うログの一部が再び欠けました（{summary_text}）。"
+                    if within_reopen
+                    else f"検知に使うログの一部が欠けました（{summary_text}）。"
+                )
+                w._queued_issue_events.append((
+                    "log_loss",
+                    summary,
+                    "再発を記録（通知抑制）" if within_reopen else "通知のみ",
+                    False,
+                ))
+            else:
+                loss["lastLossAt"] = format_utc(now)
+                if loss.get("notifiedAt") is None:
+                    loss["counts"] = merge_loss_counts(loss["counts"], batch_counts)
+        elif has_clean_hb:
+            loss = w.state.get("logLoss")
+            if isinstance(loss, dict):
+                last_loss_at = parse_timestamp(loss["lastLossAt"])
+                if now - last_loss_at >= LOG_LOSS_RECOVERY_WINDOW:
+                    del w.state["logLoss"]
+                    w._queued_issue_events.append((
+                        "log_loss",
+                        "30 分間、欠けのあるハートビートがなく、正常なハートビートが届いています。",
+                        "復旧を確認（通知なし）",
+                        True,
+                    ))
+
     def run_detectors(self, detectors: tuple[Any, ...]) -> None:
         w = self.watch
         if not w.cfg.button_url:
@@ -1358,6 +1484,38 @@ class AlertCoordinator:
                     accepted.append(finding)
             except Exception as exc:
                 w.error("detector", exc)
+
+        if w.cfg.prod_detect:
+            try:
+                notify_items, new_pd_state, hb_losses, has_clean_hb = run_prod_detect(
+                    w, self._acked_finding_keys()
+                )
+                for cls in notify_items:
+                    finding = validate_finding(
+                        Finding(
+                            key=cls.key,
+                            category=cls.category,
+                            occurred_at=cls.occurred_at,
+                            description=cls.description,
+                            stop_eligible=cls.stop_eligible,
+                        )
+                    )
+                    if finding.key in dedup_keys:
+                        continue
+                    dedup_keys.add(finding.key)
+                    accepted.append(finding)
+                self._pending_prod_detect_state = new_pd_state
+                existing_loss = w.state.get("logLoss")
+                will_recover = (
+                    not hb_losses
+                    and has_clean_hb
+                    and isinstance(existing_loss, dict)
+                    and now - parse_timestamp(existing_loss["lastLossAt"]) >= LOG_LOSS_RECOVERY_WINDOW
+                )
+                if hb_losses or will_recover:
+                    self._pending_log_loss_update = (hb_losses, has_clean_hb)
+            except Exception as exc:
+                w.error("prod_detect", exc)
 
         if accepted:
             self._queue_new_alert_from_findings(accepted, now=now)
@@ -1431,19 +1589,33 @@ class AlertCoordinator:
 
         now = w.now()
 
-        # 1. 新しい通知は、通知 ID を状態に保存してから 1 通目を送る。
-        if self._new_alerts_queue:
+        # 1. 新しい通知と prodDetect / logLoss の状態は、1 回の書き込みでまとめて保存してから 1 通目を送る。
+        has_new_alerts = bool(self._new_alerts_queue)
+        has_prod_state = self._pending_prod_detect_state is not None
+        has_log_loss_update = self._pending_log_loss_update is not None
+        if has_new_alerts or has_prod_state or has_log_loss_update:
             snapshot = deepcopy(w.state)
-            alerts = w.state.setdefault("alerts", {})
-            for alert_id, record, _, _, test_alert_value in self._new_alerts_queue:
-                alerts[alert_id] = record
-                if test_alert_value is not None:
-                    w.state["testAlertHandled"] = test_alert_value
+            snapshot_issue_events = list(w._queued_issue_events)
+            if has_new_alerts:
+                alerts = w.state.setdefault("alerts", {})
+                for alert_id, record, _, _, test_alert_value in self._new_alerts_queue:
+                    alerts[alert_id] = record
+                    if test_alert_value is not None:
+                        w.state["testAlertHandled"] = test_alert_value
+            if has_prod_state:
+                w.state["prodDetect"] = self._pending_prod_detect_state
+            if has_log_loss_update:
+                self._apply_log_loss_update(now)
 
             if not w.save_state():
                 w.state = snapshot
+                w._queued_issue_events = snapshot_issue_events
                 self._new_alerts_queue.clear()
+                self._pending_prod_detect_state = None
+                self._pending_log_loss_update = None
             else:
+                self._pending_prod_detect_state = None
+                self._pending_log_loss_update = None
                 for alert_id, _, _, _, _ in self._new_alerts_queue:
                     self._send_first_notification(alert_id, now)
                 self._new_alerts_queue.clear()
@@ -1469,7 +1641,7 @@ class AlertCoordinator:
                 self._send_button_stopped(now)
         self._pending_alert_sends.clear()
 
-        # 3. リクエスト数急増（buttonFlood）の通知
+        # 3. リクエスト数急増（buttonFlood）とログの欠け（logLoss）の通知
         flood = w.state.get("buttonFlood")
         if isinstance(flood, dict) and flood.get("notifiedAt") is None:
             text = format_button_flood_slack(
@@ -1480,6 +1652,19 @@ class AlertCoordinator:
             )
             if w.send_slack(text):
                 flood["notifiedAt"] = format_utc(now)
+
+        loss = w.state.get("logLoss")
+        if isinstance(loss, dict) and loss.get("notifiedAt") is None:
+            summary_text = format_loss_summary(loss["counts"])
+            if summary_text:
+                text = format_log_loss_slack(
+                    w.cfg,
+                    now=now,
+                    loss_summary=summary_text,
+                    issue_url=w._issue_url_for("log_loss"),
+                )
+                if w.send_slack(text):
+                    loss["notifiedAt"] = format_utc(now)
 
     def _send_first_notification(self, alert_id: str, now: datetime) -> None:
         w = self.watch
