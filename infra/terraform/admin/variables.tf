@@ -75,14 +75,14 @@ variable "honeypot_guard" {
 }
 
 variable "ops_watch" {
-  description = "外からの監視と自動復旧（ops-watch）の動作モード。off（リソースを作らない）、simulate（リセットせずテスト通知と Issue を作る）、on（自動リセットも行う）から選ぶ"
+  description = "外からの監視と自動復旧（ops-watch）の動作モード。off（リソースを作らない）、simulate（リセットせずテスト通知と Issue を作る）、record（Slack に通知せず記録し、リセット・自動停止はしない）、on（自動リセットも行う）から選ぶ"
   type        = string
   default     = "off"
   nullable    = false
 
   validation {
-    condition     = contains(["off", "simulate", "on"], var.ops_watch)
-    error_message = "ops_watch は off、simulate、on のいずれかにしてください。"
+    condition     = contains(["off", "simulate", "record", "on"], var.ops_watch)
+    error_message = "ops_watch は off、simulate、record、on のいずれかにしてください。"
   }
 }
 
@@ -326,6 +326,42 @@ variable "ops_tailscale_audience" {
   validation {
     condition     = var.ops_tailscale_audience == "" || (can(regex("^[^\\s\\p{Z}]{1,200}$", var.ops_tailscale_audience)) && trimspace(var.ops_tailscale_audience) == var.ops_tailscale_audience)
     error_message = "ops_tailscale_audience は空、または空白を含まない 200 文字以下にしてください。"
+  }
+}
+
+variable "ops_weekly_report" {
+  description = "ops-watch の週 1 回のレポートを有効にするかどうか"
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.ops_weekly_report || var.ops_button != "off"
+    error_message = "ops_weekly_report を true にできるのは、ops_button が off 以外のときだけです。"
+  }
+}
+
+variable "ops_manual_expiries" {
+  description = "自動では読み取れない期限（トークン、URL など）の名前と日付（YYYY-MM-DD、日本時間のその日 0:00 に期限切れ）の一覧。秘密の値は書かない"
+  type        = list(object({ name = string, date = string }))
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for item in var.ops_manual_expiries :
+      item != null &&
+      item.name != null &&
+      length(item.name) >= 1 &&
+      length(item.name) <= 60 &&
+      trimspace(item.name) == item.name &&
+      !strcontains(item.name, "\n") &&
+      !strcontains(item.name, "\r") &&
+      item.date != null &&
+      can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", item.date)) &&
+      try(formatdate("YYYY-MM-DD", "${item.date}T00:00:00Z") == item.date, false)
+    ])
+    error_message = "ops_manual_expiries の各項目は、前後の空白と改行を含まない 1〜60 文字の name と、YYYY-MM-DD 形式の実在する日付の date にしてください。"
   }
 }
 

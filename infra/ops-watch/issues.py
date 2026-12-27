@@ -12,6 +12,42 @@ from typing import Any
 JST = timezone(timedelta(hours=9))
 REOPEN_WINDOW = timedelta(hours=24)
 DAILY_UPDATE_INTERVAL = timedelta(hours=24)
+HISTORY_RETENTION = timedelta(days=60)
+HISTORY_MAX_ITEMS = 1000
+RETIRED_ISSUE_RETENTION = timedelta(days=60)
+RETIRED_ISSUES_MAX = 50
+
+HISTORY_KINDS = frozenset({
+    "outage",
+    "notice",
+    "ack",
+    "would_stop",
+    "vm_stop",
+    "gap_start",
+    "gap_end",
+    "mode",
+})
+HISTORY_NOTICE_KINDS = frozenset({
+    "outage",
+    "log_gap",
+    "log_loss",
+    "button_flood",
+    "account_gap",
+    "guard_permission",
+    "intrusion",
+    "token_expiry",
+})
+HISTORY_OUTAGE_CAUSES = frozenset({"outage", "guard", "manual"})
+HISTORY_VM_STOP_BY = frozenset({"auto", "button"})
+HISTORY_GAP_SOURCES = frozenset({
+    "gcp_admin",
+    "gcp_prod",
+    "gcp_billing",
+    "github",
+    "cloudflare",
+    "tailscale",
+})
+HISTORY_MODES = frozenset({"simulate", "record", "on"})
 
 RUNNING_STATUSES = frozenset({"RUNNING"})
 TRANSITION_STATUSES = frozenset({
@@ -240,16 +276,188 @@ def format_sent_bytes_line(metrics: dict[str, Any]) -> str:
     return format_bytes_human(sent)
 
 
+def _is_int_list(value: Any, *, min_val: int = 1, max_val: int = 9) -> bool:
+    return (
+        isinstance(value, list)
+        and all(type(x) is int and min_val <= x <= max_val for x in value)
+    )
+
+
+def validate_history_entry(item: Any) -> dict[str, Any]:
+    """出来事履歴の 1 件を検証する。不正なら ValueError を送出する。"""
+    if not isinstance(item, dict):
+        raise ValueError("history.item")
+    kind = item.get("k")
+    if kind not in HISTORY_KINDS:
+        raise ValueError("history.k")
+    at = item.get("at")
+    if not isinstance(at, str):
+        raise ValueError("history.at")
+    parse_timestamp(at)
+
+    if kind == "outage":
+        expected = {"k", "at", "end", "reset", "cause"}
+        if set(item.keys()) != expected:
+            raise ValueError("history.outage.keys")
+        if not isinstance(item["end"], str):
+            raise ValueError("history.outage.end")
+        parse_timestamp(item["end"])
+        if not isinstance(item["reset"], bool):
+            raise ValueError("history.outage.reset")
+        if item["cause"] not in HISTORY_OUTAGE_CAUSES:
+            raise ValueError("history.outage.cause")
+    elif kind == "notice":
+        notice_kind = item.get("n")
+        if notice_kind not in HISTORY_NOTICE_KINDS:
+            raise ValueError("history.notice.n")
+        if notice_kind == "intrusion":
+            if set(item.keys()) != {"k", "at", "n", "cat"}:
+                raise ValueError("history.notice.keys")
+            if not _is_int_list(item["cat"]):
+                raise ValueError("history.notice.cat")
+        else:
+            if set(item.keys()) != {"k", "at", "n"}:
+                raise ValueError("history.notice.keys")
+    elif kind in ("ack", "would_stop"):
+        if set(item.keys()) != {"k", "at", "cat"}:
+            raise ValueError(f"history.{kind}.keys")
+        if not _is_int_list(item["cat"]):
+            raise ValueError(f"history.{kind}.cat")
+    elif kind == "vm_stop":
+        if set(item.keys()) != {"k", "at", "by"}:
+            raise ValueError("history.vm_stop.keys")
+        if item["by"] not in HISTORY_VM_STOP_BY:
+            raise ValueError("history.vm_stop.by")
+    elif kind in ("gap_start", "gap_end"):
+        if set(item.keys()) != {"k", "at", "src"}:
+            raise ValueError(f"history.{kind}.keys")
+        if item["src"] not in HISTORY_GAP_SOURCES:
+            raise ValueError(f"history.{kind}.src")
+    elif kind == "mode":
+        if set(item.keys()) != {"k", "at", "mode"}:
+            raise ValueError("history.mode.keys")
+        if item["mode"] not in HISTORY_MODES:
+            raise ValueError("history.mode.mode")
+    return item
+
+
+def validate_history(data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, list):
+        raise ValueError("history")
+    for item in data:
+        validate_history_entry(item)
+    return data
+
+
+def prune_history(history: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    """60 日より古い履歴と、1,000 件を超えた古い履歴を除く。"""
+    cutoff = now - HISTORY_RETENTION
+    kept = [item for item in history if parse_timestamp(item["at"]) >= cutoff]
+    if len(kept) > HISTORY_MAX_ITEMS:
+        indexed = list(enumerate(kept))
+        indexed.sort(key=lambda pair: (parse_timestamp(pair[1]["at"]), pair[0]))
+        drop_indices = {idx for idx, _ in indexed[: len(kept) - HISTORY_MAX_ITEMS]}
+        kept = [item for idx, item in enumerate(kept) if idx not in drop_indices]
+    return kept
+
+
+def append_history(state: dict[str, Any], kind: str, at: datetime, *, now: datetime | None = None, **fields: Any) -> None:
+    """ops-state.json の history に 1 件追加し、保持期間と件数上限を適用する。"""
+    entry: dict[str, Any] = {"k": kind, "at": format_utc(at)}
+    entry.update(fields)
+    validate_history_entry(entry)
+    history = state.get("history")
+    if not isinstance(history, list):
+        history = []
+    history.append(entry)
+    state["history"] = prune_history(history, now if now is not None else at)
+
+
+def validate_retired_issues(data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, list):
+        raise ValueError("retiredIssues")
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("retiredIssues.item")
+        if set(item.keys()) != {"kind", "number", "startedAt", "recoveredAt", "mode"}:
+            raise ValueError("retiredIssues.keys")
+        if item["kind"] not in STATIC_ISSUE_KINDS:
+            raise ValueError("retiredIssues.kind")
+        if type(item["number"]) is not int or item["number"] < 1:
+            raise ValueError("retiredIssues.number")
+        if not isinstance(item["startedAt"], str):
+            raise ValueError("retiredIssues.startedAt")
+        parse_timestamp(item["startedAt"])
+        if not isinstance(item["recoveredAt"], str):
+            raise ValueError("retiredIssues.recoveredAt")
+        parse_timestamp(item["recoveredAt"])
+        if item["mode"] not in ("record", "on"):
+            raise ValueError("retiredIssues.mode")
+    return data
+
+
+def prune_retired_issues(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    cutoff = now - RETIRED_ISSUE_RETENTION
+    kept = [item for item in items if parse_timestamp(item["recoveredAt"]) >= cutoff]
+    if len(kept) > RETIRED_ISSUES_MAX:
+        indexed = list(enumerate(kept))
+        indexed.sort(key=lambda pair: (parse_timestamp(pair[1]["recoveredAt"]), pair[0]))
+        drop_indices = {idx for idx, _ in indexed[: len(kept) - RETIRED_ISSUES_MAX]}
+        kept = [item for idx, item in enumerate(kept) if idx not in drop_indices]
+    return kept
+
+
+def retire_issue_record(
+    state: dict[str, Any],
+    kind: str,
+    rec: dict[str, Any],
+    now: datetime,
+) -> None:
+    """復旧済みで番号のある Issue 記録を retiredIssues へ移す（B と simulate は除外）。"""
+    if kind not in STATIC_ISSUE_KINDS:
+        return
+    num = rec.get("number")
+    recovered_at = rec.get("recoveredAt")
+    started_at = rec.get("startedAt")
+    marker = rec.get("marker") or ""
+    if type(num) is not int or num < 1:
+        return
+    if not isinstance(recovered_at, str) or not isinstance(started_at, str):
+        return
+    if isinstance(marker, str) and marker.startswith("ops-watch:simulate:"):
+        return
+    mode = "record" if isinstance(marker, str) and marker.startswith("ops-watch:record:") else "on"
+    retired = state.get("retiredIssues")
+    if not isinstance(retired, list):
+        retired = []
+    if any(r.get("number") == num and r.get("kind") == kind for r in retired):
+        return
+    retired.append({
+        "kind": kind,
+        "number": num,
+        "startedAt": started_at,
+        "recoveredAt": recovered_at,
+        "mode": mode,
+    })
+    state["retiredIssues"] = prune_retired_issues(retired, now)
+
+
 def issue_title(
     kind: str,
     simulate: bool,
     *,
     title_kind: str | None = None,
     is_test: bool = False,
+    record: bool = False,
 ) -> str:
     base_key = title_kind if title_kind is not None else kind
     base = ISSUE_TITLES[base_key]
-    prefix = "[ops-watch / テスト]" if (simulate or is_test) else "[ops-watch]"
+    if simulate or is_test:
+        prefix = "[ops-watch / テスト]"
+    elif record:
+        prefix = "[ops-watch / 記録だけ]"
+    else:
+        prefix = "[ops-watch]"
     return f"{prefix} {base}"
 
 
@@ -269,10 +477,14 @@ def format_issue_body(
     audit_error: str | None,
     metrics: dict[str, Any],
     marker: str | None = None,
+    record: bool = False,
 ) -> str:
     lines: list[str] = []
     if simulate:
         lines.append("テスト設定（simulate）による記録です。prod の VM のリセットは行っていません。")
+        lines.append("")
+    elif record:
+        lines.append("記録だけの設定による記録です。Slack への通知、prod の VM のリセットと自動停止は行っていません。")
         lines.append("")
 
     lines.append(f"- 時刻: {format_jst(now)}")
@@ -308,11 +520,15 @@ def format_account_issue_body(
     event_summary: str,
     auto_action: str,
     marker: str | None = None,
+    record: bool = False,
 ) -> str:
     """アカウント検知の障害・権限削除用 Issue 本文を生成する。"""
     lines: list[str] = []
     if simulate:
         lines.append("テスト設定（simulate）による記録です。")
+        lines.append("")
+    elif record:
+        lines.append("記録だけの設定による記録です。Slack への通知、prod の VM のリセットと自動停止は行っていません。")
         lines.append("")
     lines.append(f"- 時刻: {format_jst(now)}")
     lines.append(f"- 出来事: {event_summary}")
@@ -334,6 +550,8 @@ def ensure_issue_record(
     kind: str,
     now: datetime,
     simulate: bool,
+    *,
+    record: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """問題の種類ごとの Issue 記録を取得・作成する。新規作成なら True を返す。"""
     issues = state.setdefault("issues", {})
@@ -342,7 +560,15 @@ def ensure_issue_record(
         rec["recoveredAt"] = None
         return rec, False
 
-    mode_part = "simulate:" if simulate else ""
+    if rec is not None and needs_new_issue(rec, now):
+        retire_issue_record(state, kind, rec, now)
+
+    if simulate:
+        mode_part = "simulate:"
+    elif record:
+        mode_part = "record:"
+    else:
+        mode_part = ""
     marker = f"ops-watch:{mode_part}{kind}:{format_utc(now)}"
     new_rec: dict[str, Any] = {
         "marker": marker,
@@ -366,6 +592,7 @@ def queue_issue_update(
     auto_action: str,
     context: dict[str, Any],
     recovered: bool = False,
+    record: bool = False,
 ) -> None:
     """Issue への書き込み内容を pending に積む。"""
     if recovered:
@@ -377,7 +604,7 @@ def queue_issue_update(
             return
         rec["recoveredAt"] = format_utc(now)
     else:
-        rec, _ = ensure_issue_record(state, kind, now, simulate)
+        rec, _ = ensure_issue_record(state, kind, now, simulate, record=record)
 
     needs_marker = rec.get("number") is None and not rec.get("pending")
     if kind in ACCOUNT_ISSUE_KINDS:
@@ -387,6 +614,7 @@ def queue_issue_update(
             event_summary=event_summary,
             auto_action=auto_action,
             marker=rec["marker"] if needs_marker else None,
+            record=record,
         )
     else:
         body = format_issue_body(
@@ -400,6 +628,7 @@ def queue_issue_update(
             audit_error=context.get("audit_error"),
             metrics=context.get("metrics") or {},
             marker=rec["marker"] if needs_marker else None,
+            record=record,
         )
     rec.setdefault("pending", []).append(body)
 
@@ -436,6 +665,7 @@ def sync_issues(
     save_state: Any,
     past_deadline: Any,
     on_error: Any,
+    record: bool = False,
 ) -> None:
     """pending にある Issue の作成・追記・クローズを GitHub へ反映する。"""
     issues = state.get("issues")
@@ -507,6 +737,7 @@ def sync_issues(
                             simulate,
                             title_kind=rec.get("titleKind"),
                             is_test=bool(rec.get("isTest")),
+                            record=record,
                         ),
                         first_body,
                     )

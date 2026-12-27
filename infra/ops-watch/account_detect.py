@@ -2059,7 +2059,12 @@ def validate_tokens_state(raw: Any) -> dict[str, dict[str, str | None]]:
         exp = item.get("expiryNotified")
         if exp is not None and not isinstance(exp, str):
             raise ValueError("tokens.expiryNotified")
-        cleaned[svc] = {"checkedAt": checked, "expiryNotified": exp}
+        exp_at = item.get("expiresAt")
+        if exp_at is not None:
+            if not isinstance(exp_at, str):
+                raise ValueError("tokens.expiresAt")
+            parse_timestamp(exp_at)
+        cleaned[svc] = {"checkedAt": checked, "expiryNotified": exp, "expiresAt": exp_at}
     return cleaned
 
 
@@ -2077,8 +2082,12 @@ def empty_source_state(source: str, *, enabled_at: datetime, covered_until: date
     return rec
 
 
-def prepare_account_detect_for_mode_switch(raw: Any) -> dict[str, Any] | None:
-    """simulate と on の切り替え時に accountDetect を引き継ぎ、再通知用の項目だけ初期化する。"""
+def prepare_account_detect_for_mode_switch(
+    raw: Any,
+    *,
+    from_mode: str | None = None,
+) -> dict[str, Any] | None:
+    """モード切り替え時に accountDetect を引き継ぎ、再通知用の項目だけ初期化する。"""
     if not isinstance(raw, dict):
         return None
     copied = deepcopy(raw)
@@ -2093,6 +2102,12 @@ def prepare_account_detect_for_mode_switch(raw: Any) -> dict[str, Any] | None:
         for item in guard_lost.values():
             if isinstance(item, dict):
                 item["notifiedAt"] = None
+    if from_mode == "record":
+        tokens = copied.get("tokens")
+        if isinstance(tokens, dict):
+            for tok in tokens.values():
+                if isinstance(tok, dict):
+                    tok["expiryNotified"] = None
     return copied
 
 
@@ -2840,11 +2855,21 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
             # GitHub 設定トークンの有効期限ヘッダー確認（追加の API 呼び出しはしない）。
             if exp_hdr:
                 exp_dt = _parse_expiration_value(exp_hdr)
+                tok_rec = tokens_state.setdefault(
+                    "github",
+                    {"checkedAt": None, "expiryNotified": None, "expiresAt": None},
+                )
+                tok_rec["expiresAt"] = format_utc(exp_dt) if exp_dt is not None else None
                 if exp_dt is not None and exp_dt - cur_now < TOKEN_EXPIRY_WARN:
                     exp_key = format_utc(exp_dt)
-                    tok_rec = tokens_state.setdefault("github", {"checkedAt": None, "expiryNotified": None})
                     if tok_rec.get("expiryNotified") != exp_key:
                         token_expiry_alerts.append(("github", exp_dt))
+            elif not gh_errors:
+                tok_rec = tokens_state.setdefault(
+                    "github",
+                    {"checkedAt": None, "expiryNotified": None, "expiresAt": None},
+                )
+                tok_rec["expiresAt"] = None
 
             if gh_errors:
                 for exc in gh_errors:
@@ -3119,9 +3144,11 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
                     watch.log(f"WARN: account_detect token_check=cloudflare error={_safe_error_label(exc)}")
                 else:
                     cf_tok_state = tokens_state.setdefault(
-                        "cloudflare", {"checkedAt": None, "expiryNotified": None}
+                        "cloudflare",
+                        {"checkedAt": None, "expiryNotified": None, "expiresAt": None},
                     )
                     exp_dt = _parse_expiration_value(exp_raw)
+                    cf_tok_state["expiresAt"] = format_utc(exp_dt) if exp_dt is not None else None
                     if exp_dt is not None and exp_dt - cur_now < TOKEN_EXPIRY_WARN:
                         exp_key = format_utc(exp_dt)
                         if cf_tok_state.get("expiryNotified") != exp_key:

@@ -109,6 +109,19 @@ resource "google_storage_bucket_iam_member" "ops_watch_state" {
   }
 }
 
+resource "google_storage_bucket_iam_member" "ops_watch_weekly_state" {
+  count = var.ops_weekly_report ? 1 : 0
+
+  bucket = google_storage_bucket.state.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.ops_watch[0].email}"
+
+  condition {
+    title      = "ops-weekly-only"
+    expression = "resource.name == \"projects/_/buckets/${google_storage_bucket.state.name}/objects/ops-weekly.json\""
+  }
+}
+
 resource "google_storage_bucket_iam_member" "ops_watch_egress_state" {
   count = var.ops_watch == "off" ? 0 : 1
 
@@ -204,7 +217,7 @@ resource "google_project_iam_custom_role" "ops_watch_read_admin_logs" {
 }
 
 resource "google_project_iam_member" "ops_watch_read_admin_logs" {
-  count = var.ops_account_detect.gcp ? 1 : 0
+  count = var.ops_account_detect.gcp || var.ops_weekly_report ? 1 : 0
 
   project = var.admin_project_id
   role    = google_project_iam_custom_role.ops_watch_read_admin_logs[0].id
@@ -296,6 +309,8 @@ resource "google_cloudfunctions2_function" "ops_watch" {
       KNOWN_LOGINS         = var.ops_prod_detect ? jsonencode(var.ops_known_logins) : "[]"
       RELEASE_REPO         = var.ops_release_repo
       DEPLOY_APPROVER_ID   = var.ops_prod_detect ? var.ops_deploy_approver_id : ""
+      WEEKLY_REPORT        = var.ops_weekly_report ? "true" : "false"
+      MANUAL_EXPIRIES      = var.ops_weekly_report ? jsonencode(var.ops_manual_expiries) : "[]"
       ACCOUNT_DETECT = length(local.ops_account_detect_services) == 0 ? "" : jsonencode({
         services         = local.ops_account_detect_services
         billingAccountId = var.ops_account_detect.gcp_billing ? var.billing_account_id : ""
@@ -353,6 +368,7 @@ resource "google_cloudfunctions2_function" "ops_watch" {
     google_project_iam_member.ops_watch_read_metrics,
     google_storage_bucket_iam_member.ops_watch_config,
     google_storage_bucket_iam_member.ops_watch_state,
+    google_storage_bucket_iam_member.ops_watch_weekly_state,
     google_storage_bucket_iam_member.ops_watch_egress_state,
     google_storage_bucket_iam_member.ops_watch_month_state,
     google_storage_bucket_iam_member.ops_watch_button_state,

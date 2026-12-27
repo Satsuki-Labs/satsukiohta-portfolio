@@ -24,7 +24,7 @@ egress_simulate = true
 # ハニーポットの自動遮断の動作モード。off（無効）、simulate（遮断せず通知だけ）、on（自動遮断）から選ぶ。
 # honeypot_guard = "off"
 
-# 外からの監視と自動復旧（ops-watch）の動作モード。off（リソースを作らない）、simulate（リセットせずテスト通知と Issue）、on（自動リセットも行う）から選ぶ。
+# 外からの監視と自動復旧（ops-watch）の動作モード。off（リソースを作らない）、simulate（リセットせずテスト通知と Issue）、record（Slack に通知せず記録し、リセット・自動停止はしない）、on（自動リセットも行う）から選ぶ。
 # ops_watch = "off"
 
 # ops-watch が外から確認するヘルスチェック URL（https:// のみ）。公開時に本番ドメインへ切り替える。
@@ -89,3 +89,14 @@ egress_simulate = true
 # Tailscale の workload identity federation で使用するクライアント ID と Audience。手元の terraform.tfvars にだけ書く。
 # ops_tailscale_client_id = "<tailscale_client_id>"
 # ops_tailscale_audience  = "<tailscale_audience>"
+
+# 週 1 回のレポート（ops-watch）を有効にするかどうか。true にできるのは ops_button != "off" のときだけ。
+# ops_weekly_report = false
+
+# 自動では読み取れない期限（トークン、URL など）の名前と日付（YYYY-MM-DD、日本時間のその日 0:00 に期限切れ）。秘密の値は書かない。
+# ops_manual_expiries = [
+#   {
+#     name = "<対象の名前（1〜60 文字）>"
+#     date = "<YYYY-MM-DD>"
+#   }
+# ]
