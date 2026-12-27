@@ -707,6 +707,37 @@ class LogShipTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.mock.entries_for("portfolio-daily"), [])
 
+    def test_boot_and_shutdown_are_sent(self):
+        """起動の完了は systemd、シャットダウンの開始は systemd-logind の記録から送る。"""
+        self.init_state()
+        self.append_journal(
+            self.make_entry(
+                _UID="0",
+                _COMM="systemd-logind",
+                _SYSTEMD_UNIT="systemd-logind.service",
+                _BOOT_ID="a" * 32,
+                MESSAGE_ID="98268866d1d54a499c4e98921d93bc40",
+                MESSAGE="System is rebooting.",
+            ),
+            self.make_entry(
+                _UID="0",
+                _PID="1",
+                _COMM="systemd",
+                _BOOT_ID="b" * 32,
+                MESSAGE_ID="b07a249cd024414a82dd00cd181378ff",
+                MESSAGE="Startup finished.",
+            ),
+        )
+        res = self.run_ship()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(
+            [e["jsonPayload"] for e in self.mock.entries_for("portfolio-events")],
+            [
+                {"kind": "boot", "event": "shutdown", "boot_id": "a" * 32},
+                {"kind": "boot", "event": "started", "boot_id": "b" * 32},
+            ],
+        )
+
     def test_self_logs_are_excluded(self):
         """portfolio-log-ship 自身の記録を送らない。"""
         self.init_state()

@@ -75,10 +75,9 @@ SYSTEMD_RESIDENT_EVENTS = {
     "39f53479d3a045ac8e11786248231fbf": "started",
     "9d1aaa27d60140bd96365438aad20286": "stopped",
 }
-SYSTEMD_BOOT_EVENTS = {
-    "b07a249cd024414a82dd00cd181378ff": "started",
-    "98268866d1d54a499c4e98921d93bc40": "shutdown",
-}
+SYSTEMD_STARTUP_FINISHED_ID = "b07a249cd024414a82dd00cd181378ff"
+# シャットダウンの開始は、systemd 本体ではなく systemd-logind が記録する。
+LOGIND_SHUTDOWN_ID = "98268866d1d54a499c4e98921d93bc40"
 
 RESIDENT_SERVICES = (
     "portfolio-api.service",
@@ -945,12 +944,15 @@ def parse_journal_entry(entry, daily_state, today_jst, entry_epoch):
             payload["session"] = sanitize_ascii(entry["SESSION_ID"])
         return payload, False
 
+    is_startup = pid == "1" and comm == "systemd" and msg_id == SYSTEMD_STARTUP_FINISHED_ID
+    is_shutdown = uid == "0" and unit == "systemd-logind.service" and msg_id == LOGIND_SHUTDOWN_ID
+    if is_startup or is_shutdown:
+        payload = {"kind": "boot", "event": "started" if is_startup else "shutdown"}
+        if isinstance(entry.get("_BOOT_ID"), str) and entry["_BOOT_ID"]:
+            payload["boot_id"] = sanitize_ascii(entry["_BOOT_ID"], 64)
+        return payload, False
+
     if pid == "1" and comm == "systemd" and isinstance(msg_id, str):
-        if msg_id in SYSTEMD_BOOT_EVENTS:
-            payload = {"kind": "boot", "event": SYSTEMD_BOOT_EVENTS[msg_id]}
-            if isinstance(entry.get("_BOOT_ID"), str) and entry["_BOOT_ID"]:
-                payload["boot_id"] = sanitize_ascii(entry["_BOOT_ID"], 64)
-            return payload, False
         event_name = SYSTEMD_ALL_UNITS_EVENTS.get(msg_id)
         if event_name is None and msg_id in SYSTEMD_RESIDENT_EVENTS and is_resident_service(target_unit):
             event_name = SYSTEMD_RESIDENT_EVENTS[msg_id]
