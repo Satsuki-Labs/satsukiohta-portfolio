@@ -30,6 +30,7 @@ from alerts import (
     format_account_gap_slack,
     format_account_token_expiry_slack,
     format_guard_permission_slack,
+    format_intrusion_first_slack,
 )
 from decide import StateConflictError, handle_request, parse_env, parse_notify
 from issues import format_utc
@@ -1483,7 +1484,7 @@ class AccountDetectWorkflowTest(unittest.TestCase):
         expected_gap = """<!channel> ⚠️ *[ops-watch] Google Cloud、Cloudflare での権限・設定の変更を検知できていません*
 
 Google Cloud、Cloudflare の権限や設定の変更を確かめられません（Google Cloud: 認証に失敗した（HTTP 403）、Cloudflare: 30 分以上読み取れない）。その間に変更があっても、通知は届きません。自動では何もしていません。
-今日中に対応してください。トークンや権限を変えた覚えがなければ、アカウントを乗っ取られたおそれがあるので、急いでください。
+トークンや権限を変えた覚えがなければ、アカウントを乗っ取られたおそれがあるので、急いで対応してください。覚えがあれば、今日中に対応してください。
 まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
 
 ```
@@ -1508,9 +1509,8 @@ Issue: 未作成（この通知の後に作る）
 
 費用や侵入に備えて止める仕組みから、権限が外されています。
 `billing-guard`: 費用が上限に達しても、prod の課金を止められないおそれがあります。
-`ops-watch`: サイトの復旧、検知、返事がないときの VM の自動停止ができないおそれがあります。
-自動では何もしていません。急ぎで確認してください。自分の作業なら、権限を元に戻してください。身に覚えがなければアカウントを乗っ取られたおそれがあるので、<https://myaccount.google.com/device-activity|Google アカウント（お使いのデバイス）> で、見覚えのないデバイスからログアウトしてください。
-次に、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+`ops-watch`: サイトの障害からの復旧、侵入やアカウントの変更の検知、返事がないときの VM の自動停止ができないおそれがあります。
+自動では何もしていません。急ぎで確認してください。自分の作業なら、権限を元に戻してください。身に覚えがなければアカウントを乗っ取られたおそれがあるので、<https://myaccount.google.com/device-activity|Google アカウント（お使いのデバイス）> で、見覚えのないデバイスからログアウトした後、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
 
 ```
 日時: 2026-12-28 22:15 JST
@@ -1521,6 +1521,24 @@ Issue: 未作成（この通知の後に作る）
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
 ```"""
         self.assertEqual(guard_msg, expected_guard)
+
+        # Google Cloud のアカウント変更通知リンク名
+        _, gcp_blocks = format_intrusion_first_slack(
+            cfg,
+            now=NOW,
+            alert_id="alert_token_0123456789abcdef",
+            categories=[5],
+            detected_at=NOW,
+            details_text="・テスト",
+            stop_eligible=False,
+            will_auto_stop=False,
+            service_links=[(5, "https://myaccount.google.com/device-activity")],
+        )
+        self.assertIn(
+            "見覚えのないセッションをログアウトするか、端末を削除してください："
+            "<https://myaccount.google.com/device-activity|Google アカウント（お使いのデバイス → ログアウト）>",
+            gcp_blocks[0]["text"]["text"],
+        )
 
         # トークン期限文面
         exp_at = datetime(2027, 1, 3, 0, 0, tzinfo=timezone.utc)
@@ -2094,6 +2112,137 @@ Cloudflare の監査ログを読む API トークンの有効期限まで 7 日�
         self.assertEqual(api.pings, 2)
         self.assertIsNone(api.state["accountDetect"]["sources"]["github"]["failing"])
         self.assertIsNone(api.state["accountDetect"]["sources"]["cloudflare"]["failing"])
+
+    def test_前の処理が時間を使い切る状態が30分続くと1回だけ通知し1回だけなら通知しない(self):
+        # 1 回だけ前の処理が全体の締め切りを使い切っても通知しない
+        api_once = FakeAccountApi()
+        self.assertEqual(api_once.run(), 200)
+
+        def make_slow_check_site(target: FakeAccountApi):
+            orig = target.check_site
+
+            def slow_check_site(url: str):
+                target.advance(seconds=116)
+                return orig(url)
+
+            return slow_check_site
+
+        api_once.now = NOW + timedelta(minutes=5)
+        with patch.object(api_once, "check_site", side_effect=make_slow_check_site(api_once)):
+            self.assertEqual(api_once.run(), 200)
+        self.assertEqual(len(api_once.slack_messages), 0)
+        for src in ("gcp_admin", "gcp_prod", "gcp_billing", "github", "cloudflare", "tailscale"):
+            fail = api_once.state["accountDetect"]["sources"][src]["failing"]
+            self.assertIsNotNone(fail)
+            self.assertEqual(fail["kind"], "other")
+            self.assertIs(fail["starved"], True)
+            self.assertIsNone(fail["notifiedAt"])
+
+        api_once.now = NOW + timedelta(minutes=10)
+        self.assertEqual(api_once.run(), 200)
+        self.assertEqual(len(api_once.slack_messages), 0)
+        for src in ("gcp_admin", "gcp_prod", "gcp_billing", "github", "cloudflare", "tailscale"):
+            self.assertIsNone(api_once.state["accountDetect"]["sources"][src]["failing"])
+
+        # 30 分続けて番が来ない状態が続くと 30 分到達時に 1 回だけ通知し、その後は再通知しない
+        api_cont = FakeAccountApi()
+        self.assertEqual(api_cont.run(), 200)
+        base = NOW + timedelta(minutes=5)
+        with patch.object(api_cont, "check_site", side_effect=make_slow_check_site(api_cont)):
+            for elapsed_min in (0, 5, 10, 15, 20, 25):
+                api_cont.now = base + timedelta(minutes=elapsed_min)
+                self.assertEqual(api_cont.run(), 200)
+                self.assertEqual(len(api_cont.slack_messages), 0)
+
+            api_cont.now = base + timedelta(minutes=30)
+            self.assertEqual(api_cont.run(), 200)
+            self.assertEqual(len(api_cont.slack_messages), 1)
+            self.assertIn("30 分以上読み取れない", api_cont.slack_messages[0][1])
+
+            api_cont.now = base + timedelta(minutes=35)
+            self.assertEqual(api_cont.run(), 200)
+            self.assertEqual(len(api_cont.slack_messages), 1)
+
+    def test_番が来なかっただけのソースは次の回に遅かったソースより先に読む(self):
+        api = FakeAccountApi()
+        self.assertEqual(api.run(), 200)
+
+        # gcp_admin と gcp_prod が 13 秒ずつ消費してアカウント検知予算を使い切り、他ソースは番が来ない
+        api.advance(minutes=5)
+        api.gcp_delay["projects/example-admin"] = timedelta(seconds=13)
+        api.gcp_delay["projects/example-prod"] = timedelta(seconds=13)
+        self.assertEqual(api.run(), 200)
+
+        sources = api.state["accountDetect"]["sources"]
+        self.assertIs(sources["gcp_admin"]["failing"]["starved"], False)
+        self.assertIs(sources["gcp_prod"]["failing"]["starved"], False)
+        for src in ("gcp_billing", "github", "cloudflare", "tailscale"):
+            self.assertIs(sources[src]["failing"]["starved"], True)
+
+        # starved キーがない従来の failing 状態も false とみなして後ろに回る
+        del sources["gcp_prod"]["failing"]["starved"]
+
+        # 次の回で各ソースの呼び出し順を記録する
+        api.gcp_delay.clear()
+        api.advance(minutes=5)
+        call_order: list[str] = []
+
+        orig_gcp = api.list_account_audit_logs
+        orig_gh = api.github_settings_get
+        orig_cf = api.list_cloudflare_audit_logs
+        orig_ts = api.list_tailscale_config_logs
+
+        def record_src(name: str) -> None:
+            if name not in call_order:
+                call_order.append(name)
+
+        def tracked_gcp(res, s, e, max_pages=20, deadline=None):
+            if res == "projects/example-admin":
+                record_src("gcp_admin")
+            elif res == "projects/example-prod":
+                record_src("gcp_prod")
+            else:
+                record_src("gcp_billing")
+            return orig_gcp(res, s, e, max_pages=max_pages, deadline=deadline)
+
+        def tracked_gh(*args, **kwargs):
+            record_src("github")
+            return orig_gh(*args, **kwargs)
+
+        def tracked_cf(*args, **kwargs):
+            record_src("cloudflare")
+            return orig_cf(*args, **kwargs)
+
+        def tracked_ts(*args, **kwargs):
+            record_src("tailscale")
+            return orig_ts(*args, **kwargs)
+
+        # tailscale は今回読んで失敗させる（starved が false に変わり、その後番が来なくても戻らないことを確かめる）
+        api.tailscale_error = make_http_error(503)
+        with patch.object(api, "list_account_audit_logs", side_effect=tracked_gcp), patch.object(
+            api, "github_settings_get", side_effect=tracked_gh
+        ), patch.object(
+            api, "list_cloudflare_audit_logs", side_effect=tracked_cf
+        ), patch.object(
+            api, "list_tailscale_config_logs", side_effect=tracked_ts
+        ):
+            self.assertEqual(api.run(), 200)
+
+        self.assertEqual(set(call_order[:4]), {"gcp_billing", "github", "cloudflare", "tailscale"})
+        self.assertEqual(set(call_order[4:]), {"gcp_admin", "gcp_prod"})
+        self.assertIs(api.state["accountDetect"]["sources"]["tailscale"]["failing"]["starved"], False)
+
+        # 失敗済みの tailscale が次の回に全体の締め切りで番が来なくても、starved は false のまま戻らない
+        orig_check_site = api.check_site
+
+        def slow_check_site(url: str):
+            api.advance(seconds=116)
+            return orig_check_site(url)
+
+        api.advance(minutes=5)
+        with patch.object(api, "check_site", side_effect=slow_check_site):
+            self.assertEqual(api.run(), 200)
+        self.assertIs(api.state["accountDetect"]["sources"]["tailscale"]["failing"]["starved"], False)
 
 
 class _FakeHttpResponse:

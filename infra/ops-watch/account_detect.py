@@ -33,7 +33,6 @@ NOTIFIED_RETENTION = timedelta(hours=25)
 METADATA_PENDING_TIMEOUT = timedelta(minutes=15)
 GUARD_LOST_NOTIFY_DELAY = timedelta(minutes=10)
 GAP_OTHER_DELAY = timedelta(minutes=30)
-GAP_DEADLINE_DELAY = timedelta(minutes=30)
 GAP_REOPEN_SUPPRESS = timedelta(hours=24)
 STATE_SAVE_INTERVAL = timedelta(hours=1)
 TOKEN_CHECK_INTERVAL = timedelta(hours=24)
@@ -80,7 +79,7 @@ SERVICE_CONSOLE_URLS = {
 }
 
 SERVICE_CONSOLE_LINK_LABELS = {
-    5: "Google Cloud（お使いのデバイス → ログアウト）",
+    5: "Google アカウント（お使いのデバイス → ログアウト）",
     6: "Oracle（Domains → ユーザー → パスワードのリセット）",
     7: "GitHub（See more → Revoke session）",
     8: "Cloudflare（My Profile → Sessions → Revoke）",
@@ -90,7 +89,7 @@ SERVICE_CONSOLE_LINK_LABELS = {
 GUARD_EFFECT_LINES = {
     "billing-guard": "`billing-guard`: 費用が上限に達しても、prod の課金を止められないおそれがあります。",
     "egress-guard": "`egress-guard`: 送信量の上限を超えても、prod の VM を停止できないおそれがあります。",
-    "ops-watch": "`ops-watch`: サイトの復旧、検知、返事がないときの VM の自動停止ができないおそれがあります。",
+    "ops-watch": "`ops-watch`: サイトの障害からの復旧、侵入やアカウントの変更の検知、返事がないときの VM の自動停止ができないおそれがあります。",
     "ops-button": "`ops-button`: Slack のボタンで、prod の VM を停止できないおそれがあります。",
 }
 
@@ -1949,12 +1948,16 @@ def _validate_failing(raw: Any) -> dict[str, Any] | None:
         raise ValueError("failing.reason")
     if raw.get("notifiedAt") is not None:
         parse_timestamp(raw["notifiedAt"])
+    starved = raw.get("starved", False)
+    if not isinstance(starved, bool):
+        raise ValueError("failing.starved")
     return {
         "since": raw["since"],
         "kind": raw["kind"],
         "count": raw["count"],
         "reason": raw["reason"],
         "notifiedAt": raw.get("notifiedAt"),
+        "starved": starved,
     }
 
 
@@ -2153,6 +2156,7 @@ def _record_source_failure(
     reason: str,
     now: datetime,
     immediate: bool = False,
+    starved: bool = False,
 ) -> tuple[bool, bool]:
     """ソースの failing 状態を更新し、(should_notify_slack, suppressed_reoccur) を返す。"""
     prev = src_state.get("failing")
@@ -2163,8 +2167,10 @@ def _record_source_failure(
             "count": 1,
             "reason": reason,
             "notifiedAt": None,
+            "starved": bool(starved),
         }
     else:
+        new_starved = bool(prev.get("starved", False)) and bool(starved)
         notified_at = prev.get("notifiedAt")
         if notified_at is not None:
             failing = {
@@ -2173,6 +2179,7 @@ def _record_source_failure(
                 "count": prev["count"],
                 "reason": reason,
                 "notifiedAt": notified_at,
+                "starved": new_starved,
             }
         else:
             count = prev["count"] + 1 if prev.get("kind") == kind else 1
@@ -2182,6 +2189,7 @@ def _record_source_failure(
                 "count": count,
                 "reason": reason,
                 "notifiedAt": None,
+                "starved": new_starved,
             }
     src_state["failing"] = failing
 
@@ -2209,13 +2217,14 @@ def _order_sources(
     sources_state: dict[str, dict[str, Any]],
     now: datetime,
 ) -> list[str]:
-    """failing のないソースを coveredUntil が古い順に並べ、その後に failing ソースをローテーションして並べる。"""
+    """failing のないソースと番が来なかっただけのソースを coveredUntil が古い順に並べ、その後に失敗中のソースをローテーションして並べる。"""
     healthy: list[tuple[datetime, int, str]] = []
     failing: list[str] = []
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     for idx, src in enumerate(enabled_sources):
         st = sources_state.get(src)
-        if isinstance(st, dict) and st.get("failing") is not None:
+        fail = st.get("failing") if isinstance(st, dict) else None
+        if isinstance(fail, dict) and not fail.get("starved", False):
             failing.append(src)
         else:
             cov_raw = st.get("coveredUntil") if isinstance(st, dict) else None
@@ -2706,6 +2715,7 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
         reason: str,
         at: datetime,
         immediate: bool = False,
+        starved: bool = False,
     ) -> None:
         should_notify, suppressed = _record_source_failure(
             src_st,
@@ -2713,6 +2723,7 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
             reason=reason,
             now=at,
             immediate=immediate,
+            starved=starved,
         )
         if should_notify:
             gap_notify_sources.append(src_name)
@@ -2757,18 +2768,17 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
                     reason=GAP_REASON_CORRUPTED_GITHUB,
                     at=cur_now,
                     immediate=True,
+                    starved=True,
                 )
                 continue
-            cov_raw = src_state.get("coveredUntil")
-            cov_dt = parse_timestamp(cov_raw) if isinstance(cov_raw, str) else None
-            if cov_dt is not None and cur_now - cov_dt >= GAP_DEADLINE_DELAY:
-                record_failure(
-                    src,
-                    src_state,
-                    kind="other",
-                    reason=GAP_REASON_UNREADABLE,
-                    at=cur_now,
-                )
+            record_failure(
+                src,
+                src_state,
+                kind="other",
+                reason=GAP_REASON_UNREADABLE,
+                at=cur_now,
+                starved=True,
+            )
             continue
 
         source_deadline = min(cur_now + timedelta(seconds=SOURCE_BUDGET_SECONDS), acct_deadline)

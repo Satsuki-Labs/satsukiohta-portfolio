@@ -5,7 +5,7 @@ Google Cloud の管理用プロジェクトに、予算と 4 つの Cloud Run fu
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 - `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
-- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠落を検知します。`ops_account_detect` で有効にしたサービスについては、アカウントの権限や重要な設定の変更、検知の欠落、停止用サービスアカウント・カスタムロールの権限剥奪も検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
+- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠落を検知します。`ops_account_detect` で有効にしたサービスについては、アカウントの権限や重要な設定の変更、検知の欠落、停止用サービスアカウント・カスタムロールの権限の削除も検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
 - `ops-button` は Slack のボタン操作（Interactivity）を受け取る HTTPS 関数です。Slack の署名・タイムスタンプ・許可されたユーザー ID を検証し、本番 VM の停止要求または「自分の操作」の記録を行います。動作は `ops_button` で `off`（リソースを作らない。既定）、`simulate`（検証・記録・テスト返信のみ）、`on`（本番 VM を停止）から選びます。設定用バケットの `ops-button.json` と、状態用バケットの `ops-button-state.json` を使います。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL・Signing Secret・ユーザー ID、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
@@ -347,7 +347,7 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 - **確かめ方**：
   1. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
   2. 初回の実行では設定の基準を記録するだけで通知しません。定期実行の後、ログにエラーがなくハートビートが続いていることを確認します。
-  3. 監視対象の非公開リポジトリの 1 つに使い捨てのデプロイキーを追加して削除し、変更の通知が 2 通届くことを確認します（デプロイ承認者や `main` の保護設定は試験のために変更しません）。
+  3. 監視対象の非公開リポジトリの 1 つに使い捨てのデプロイキーを追加し、定期実行の後に 1 通目の通知が届いたことを確認してから削除して、2 通目の通知が届くことを確認します（5 分ごとの確認の間に追加と削除をすると、設定が元に戻った状態しか見ないため検知できません。デプロイ承認者や `main` の保護設定は試験のために変更しません）。
 - **無効に戻す方法**：`terraform.tfvars` で `ops_account_detect` の `github` を `false` にして `plan` / `apply` します。続けて上のコマンドで `github_settings_token` を空入力で削除し、GitHub 側で作成したトークンを削除します。
 
 ### Cloudflare（`cloudflare`）
@@ -459,8 +459,12 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
     if ($data.result_info -and -not [string]::IsNullOrWhiteSpace([string]$data.result_info.cursor)) {
       $cursor = [string]$data.result_info.cursor
     } else {
+      $cursor = ""
       break
     }
+  }
+  if (-not [string]::IsNullOrEmpty($cursor)) {
+    throw "監査ログが $maxPages ページを超えたため、読み残しがあります"
   }
 
   foreach ($k in $counts.Keys) {
@@ -479,12 +483,17 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 ### Tailscale（`tailscale`）
 
-- **作るもの**：Tailscale 管理画面の Trust credentials で OpenID Connect の資格情報（workload identity federation）を作成します。発行元（Issuer）は `https://accounts.google.com`、`sub` は `ops-watch` サービスアカウントの一意の ID（`uniqueId`）、スコープは `logs:configuration:read` のみにします。保存するシークレットや期限の更新は不要です。
+- **作るもの**：Tailscale 管理画面の Trust credentials で OpenID Connect の資格情報（workload identity federation）を作成します。発行元（Issuer）は `https://accounts.google.com`、`sub` は `ops-watch` サービスアカウントの一意の ID（`uniqueId`）、スコープは `logs:configuration:read` のみにします。保存するシークレットや期限の更新は不要です。`ops-watch` サービスアカウントの一意の ID は、次のコマンドで調べます。
+
+  ```powershell
+  gcloud iam service-accounts describe "ops-watch@<管理用プロジェクトの ID>.iam.gserviceaccount.com" --project="<管理用プロジェクトの ID>" --format="value(uniqueId)"
+  ```
+
 - **渡す変数**：作成後に画面に表示されるクライアント ID と Audience を、手元の `terraform.tfvars` の `ops_tailscale_client_id` と `ops_tailscale_audience` に設定し、`ops_account_detect` に `tailscale = true` を追加します。
 - **確かめ方**：
   1. `terraform plan` で変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
   2. 定期実行の後、`ops-watch` のログにエラーがなく、ハートビートが続いていることを確認します。
-  3. Tailscale の ACL のコメントを 1 行変更して元に戻し、通知が 2 通届くことを確認します。
+  3. Tailscale の ACL のコメントを 1 行変更し、1 通目の通知が届いたことを確認してから元に戻し、2 通目の通知が届くことを確認します。
 - **無効に戻す方法**：`terraform.tfvars` で `ops_account_detect` の `tailscale` を `false` にして `plan` / `apply` し、Tailscale 管理画面で作成した資格情報を削除します。
 
 ### `ops_known_principals` を変更する手順
