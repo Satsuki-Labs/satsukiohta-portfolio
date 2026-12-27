@@ -1852,8 +1852,8 @@ Issue: 未作成（この通知の後に作る）
         with self.assertRaises(ValueError):
             validate_prod_detect_state(non_null_ended_recv_on_open)
 
-    # 範囲の最後（read_end）まで読めなかった回は、判定待ちのログインと wait_package を確定せず次の回へ持ち越す
-    def test_範囲の最後まで読めなかった回は判定待ちのログインとwait_packageを確定せず次の回へ持ち越す(self):
+    # 範囲の最後（read_end）まで読めなかった回は、判定待ちのログインとファイルの変更を確定せず次の回へ持ち越す
+    def test_範囲の最後まで読めなかった回は判定待ちのログインとファイルの変更を確定せず次の回へ持ち越す(self):
         a = FakeApi()
         t1 = NOW - timedelta(minutes=2)
         a.prod_logs.extend([
