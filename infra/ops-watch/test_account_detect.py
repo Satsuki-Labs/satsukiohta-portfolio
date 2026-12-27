@@ -1898,7 +1898,10 @@ Cloudflare の監査ログを読む API トークンの有効期限まで 7 日�
         self.assertIn("Google Cloud：サービスアカウント鍵の作成（サービスアカウント）2 件", details1)
         gcp_st = api.state["accountDetect"]["sources"]["gcp_admin"]
         self.assertEqual(gcp_st["resumeFrom"], format_utc(t2))
-        self.assertIsNone(gcp_st["failing"])
+        self.assertIsNotNone(gcp_st["failing"])
+        self.assertEqual(gcp_st["failing"]["kind"], "other")
+        self.assertEqual(gcp_st["failing"]["count"], 1)
+        self.assertIsNone(gcp_st["failing"]["notifiedAt"])
 
         # 再開した回では境界の記録（t2）を二重通知せず、残りの 1 件だけを通知する
         real_api.__dict__["session"] = SimpleNamespace(
@@ -1910,6 +1913,7 @@ Cloudflare の監査ログを読む API トークンの有効期限まで 7 日�
         details2 = api.slack_messages[1][2][1]["text"]["text"]
         self.assertIn("Google Cloud：サービスアカウント鍵の作成（サービスアカウント）1 件", details2)
         self.assertIsNone(api.state["accountDetect"]["sources"]["gcp_admin"]["resumeFrom"])
+        self.assertIsNone(api.state["accountDetect"]["sources"]["gcp_admin"]["failing"])
 
     def test_アカウント検知全体の例外でエラーとして記録しハートビートを止める(self):
         api = FakeAccountApi()
@@ -1956,6 +1960,140 @@ Cloudflare の監査ログを読む API トークンの有効期限まで 7 日�
         self.assertEqual(len(api.slack_messages), 1)
         details = api.slack_messages[0][2][1]["text"]["text"]
         self.assertIn("Tailscale：端末の追加（tailnet）1 件", details)
+
+    def test_GitHubの設定を変更して戻したあとに同じ変更をもう一度しても3回目も通知する(self):
+        api = FakeAccountApi()
+        self.assertEqual(api.run(), 200)
+        self.assertEqual(len(api.slack_messages), 0)
+
+        # 1 回目の変更：デプロイキーを追加
+        api.advance(minutes=5)
+        api.github_data["example-org/example-ops"]["deploy_keys"] = [{"id": 5001, "read_only": True}]
+        self.assertEqual(api.run(), 200)
+        self.assertEqual(len(api.slack_messages), 1)
+        self.assertIn("GitHub：デプロイキーの変更（非公開リポジトリ）1 件", api.slack_messages[0][2][1]["text"]["text"])
+
+        # 2 回目の変更：元に戻す
+        api.advance(minutes=5)
+        api.github_data["example-org/example-ops"]["deploy_keys"] = []
+        self.assertEqual(api.run(), 200)
+        self.assertEqual(len(api.slack_messages), 2)
+        self.assertIn("GitHub：デプロイキーの変更（非公開リポジトリ）1 件", api.slack_messages[1][2][1]["text"]["text"])
+
+        # 3 回目の変更：同じデプロイキーをもう一度追加（7 日以内でも通知する）
+        api.advance(minutes=5)
+        api.github_data["example-org/example-ops"]["deploy_keys"] = [{"id": 5001, "read_only": True}]
+        self.assertEqual(api.run(), 200)
+        self.assertEqual(len(api.slack_messages), 3)
+        self.assertIn("GitHub：デプロイキーの変更（非公開リポジトリ）1 件", api.slack_messages[2][2][1]["text"]["text"])
+
+    def test_accountDetectのsourcesが辞書でないときは初回扱いにせず全ソースを状態破損として扱う(self):
+        for broken_state in ({}, {"sources": None}):
+            with self.subTest(broken_state=broken_state):
+                api = FakeAccountApi()
+                self.assertEqual(api.run(), 200)
+
+                api.advance(hours=2)
+                api.gcp_logs["projects/example-admin"].append(
+                    gcp_entry(
+                        "within-24h",
+                        api.now - timedelta(hours=1),
+                        method="google.iam.admin.v1.CreateServiceAccountKey",
+                        service="iam.googleapis.com",
+                    )
+                )
+                api.state["accountDetect"] = deepcopy(broken_state)
+
+                self.assertEqual(api.run(), 200)
+                # ログを読むソースは 24 時間前から読み直して通知し、GitHub は状態破損を即通知する
+                self.assertEqual(len(api.slack_messages), 2)
+                b_details = [
+                    blks[1]["text"]["text"]
+                    for _, _, blks in api.slack_messages
+                    if blks is not None
+                ]
+                self.assertTrue(
+                    any("Google Cloud：サービスアカウント鍵の作成（サービスアカウント）1 件" in d for d in b_details)
+                )
+                self.assertTrue(
+                    any("前回の設定の記録を読めず、比べられなかった" in text for _, text, _ in api.slack_messages)
+                )
+
+    def test_GitHubの状態が不正な回に全体の締め切りで番が来なくても必ず通知し次回復旧する(self):
+        api = FakeAccountApi()
+        self.assertEqual(api.run(), 200)
+
+        api.advance(minutes=5)
+        api.state["accountDetect"]["sources"]["github"] = "corrupted"
+        github_called = False
+        orig_github_get = api.github_settings_get
+
+        def tracking_github_get(*args, **kwargs):
+            nonlocal github_called
+            github_called = True
+            return orig_github_get(*args, **kwargs)
+
+        # サイト確認の時点で Watch の全体締め切り（115 秒）を超えさせ、GitHub の番が来ないようにする
+        orig_check_site = api.check_site
+
+        def slow_check_site(url: str):
+            api.advance(seconds=116)
+            return orig_check_site(url)
+
+        with patch.object(api, "check_site", side_effect=slow_check_site), patch.object(
+            api, "github_settings_get", side_effect=tracking_github_get
+        ):
+            self.assertEqual(api.run(), 200)
+
+        self.assertFalse(github_called)
+        self.assertEqual(len(api.slack_messages), 1)
+        self.assertIn("GitHub での権限・設定の変更を検知できていません", api.slack_messages[0][1])
+        self.assertIn("前回の設定の記録を読めず、比べられなかった", api.slack_messages[0][1])
+        gh_fail = api.state["accountDetect"]["sources"]["github"]["failing"]
+        self.assertIsNotNone(gh_fail)
+        self.assertIsNotNone(gh_fail["notifiedAt"])
+        gap_issue = next(i for i in api.issues if "アカウントの変更を検知できていません" in i["title"])
+
+        # 次の回で GitHub を読み取れたら、スナップショットを作り直して復旧とする
+        api.advance(minutes=5)
+        self.assertEqual(api.run(), 200)
+        self.assertIsNone(api.state["accountDetect"]["sources"]["github"]["failing"])
+        self.assertTrue(any("復旧" in c for c in gap_issue["comments"]))
+
+    def test_ops_notify_jsonを読めないときはauthではなくotherの失敗として扱う(self):
+        api = FakeAccountApi()
+        self.assertEqual(api.run(), 200)
+        self.assertEqual(api.pings, 1)
+
+        with patch.object(api, "read_config", side_effect=RuntimeError("config_read_error")):
+            api.advance(minutes=5)
+            self.assertEqual(api.run(), 500)
+            self.assertEqual(api.pings, 1)
+            for src in ("github", "cloudflare"):
+                failing = api.state["accountDetect"]["sources"][src]["failing"]
+                self.assertIsNotNone(failing)
+                self.assertEqual(failing["kind"], "other")
+                self.assertEqual(failing["count"], 1)
+                self.assertEqual(failing["reason"], "30 分以上読み取れない")
+                self.assertIsNone(failing["notifiedAt"])
+
+            # 2 回連続でも auth 扱いにならず、30 分未満なので通知対象にならない
+            api.advance(minutes=5)
+            self.assertEqual(api.run(), 500)
+            for src in ("github", "cloudflare"):
+                failing = api.state["accountDetect"]["sources"][src]["failing"]
+                self.assertEqual(failing["kind"], "other")
+                self.assertEqual(failing["count"], 2)
+                self.assertIsNone(failing["notifiedAt"])
+
+        self.assertEqual(len(api.slack_messages), 0)
+
+        # ops-notify.json が読めるようになったら復旧する
+        api.advance(minutes=5)
+        self.assertEqual(api.run(), 200)
+        self.assertEqual(api.pings, 2)
+        self.assertIsNone(api.state["accountDetect"]["sources"]["github"]["failing"])
+        self.assertIsNone(api.state["accountDetect"]["sources"]["cloudflare"]["failing"])
 
 
 class _FakeHttpResponse:

@@ -1678,7 +1678,11 @@ def evaluate_github_settings(
 
     classifications: list[AccountClassification] = []
     for (repo_lower, op_label, target_type), info in changed_groups.items():
-        key_raw = f"github:{repo_lower}:{op_label}:" + "|".join(sorted(info["parts"]))
+        occurred_raw = format_utc(info["occurred_at"])
+        key_raw = (
+            f"github:{repo_lower}:{op_label}:{occurred_raw}:"
+            + "|".join(sorted(info["parts"]))
+        )
         classifications.append(
             AccountClassification(
                 action="notify",
@@ -2278,14 +2282,14 @@ def _read_log_window_with_split(
     window_start: datetime,
     window_end: datetime,
     source_deadline: datetime,
-) -> tuple[bool, list[dict[str, Any]], datetime | None, Exception | None, bool]:
+) -> tuple[list[dict[str, Any]], datetime | None, Exception | None]:
     """[window_start, window_end) のログを 20 ページ上限で分割しながら古い順に読む。
 
     ページ取得の途中で失敗・締め切り超過しても、読めたページの記録と最後の記録時刻を保持する。
-    戻り値: (ok, entries, progressed_end, error, hit_deadline)
+    戻り値: (entries, progressed_end, error)
     """
     if window_start >= window_end:
-        return True, [], window_end, None, False
+        return [], window_end, None
 
     stack: list[tuple[datetime, datetime]] = [(window_start, window_end)]
     collected: list[dict[str, Any]] = []
@@ -2309,7 +2313,7 @@ def _read_log_window_with_split(
     while stack:
         if now_fn() >= source_deadline:
             apply_split_fallback()
-            return True, collected, progressed_end, None, True
+            return collected, progressed_end, AccountDetectDeadlineError("source_deadline")
 
         seg_start, seg_end = stack.pop()
         try:
@@ -2324,13 +2328,7 @@ def _read_log_window_with_split(
                     progressed_end, last_ts, seg_start, seg_end
                 )
             apply_split_fallback()
-            cause = partial.cause
-            if isinstance(cause, AccountDetectDeadlineError):
-                return True, collected, progressed_end, None, True
-            return False, collected, progressed_end, cause, False
-        except AccountDetectDeadlineError:
-            apply_split_fallback()
-            return True, collected, progressed_end, None, True
+            return collected, progressed_end, partial.cause
         except AccountLogPageLimitError as exc:
             half = (seg_end - seg_start) / 2
             if half < MIN_SPLIT_DURATION:
@@ -2341,7 +2339,7 @@ def _read_log_window_with_split(
                         progressed_end, last_ts, seg_start, seg_end
                     )
                 apply_split_fallback()
-                return False, collected, progressed_end, exc, False
+                return collected, progressed_end, exc
             if exc.entries:
                 fb_ts = _last_entry_timestamp(source, exc.entries)
                 if split_fallback is None or (
@@ -2355,7 +2353,7 @@ def _read_log_window_with_split(
             continue
         except Exception as exc:
             apply_split_fallback()
-            return False, collected, progressed_end, exc, False
+            return collected, progressed_end, exc
 
         collected.extend(entries)
         progressed_end = seg_end
@@ -2366,7 +2364,7 @@ def _read_log_window_with_split(
         ):
             split_fallback = None
 
-    return True, collected, progressed_end, None, False
+    return collected, progressed_end, None
 
 
 def _fetch_github_settings_source(
@@ -2376,15 +2374,21 @@ def _fetch_github_settings_source(
     token: str,
     now_fn: Any,
     source_deadline: datetime,
-) -> tuple[dict[str, dict[str, Any]], list[Exception], str | None, bool]:
+) -> tuple[dict[str, dict[str, Any]], list[Exception], str | None]:
     """GitHub の対象リポジトリ設定を取得する。
 
-    戻り値: (fetched_by_repo, errors, token_expiration_header, hit_deadline)
+    戻り値: (fetched_by_repo, errors, token_expiration_header)
     """
     fetched: dict[str, dict[str, Any]] = {}
     errors: list[Exception] = []
     token_exp_header: str | None = None
-    hit_deadline = False
+    deadline_reached = False
+
+    def record_error(exc: Exception) -> None:
+        nonlocal deadline_reached
+        if isinstance(exc, AccountDetectDeadlineError):
+            deadline_reached = True
+        errors.append(exc)
 
     def call_get(
         path: str,
@@ -2449,17 +2453,13 @@ def _fetch_github_settings_source(
                 )
                 branches_by_env[env_name] = b_data
             pub_bucket["deploy_branches"] = branches_by_env
-        except AccountDetectDeadlineError:
-            hit_deadline = True
         except Exception as exc:
-            errors.append(exc)
-    except AccountDetectDeadlineError:
-        hit_deadline = True
+            record_error(exc)
     except Exception as exc:
-        errors.append(exc)
+        record_error(exc)
 
     # 2. rulesets（公開リポジトリ）
-    if not hit_deadline:
+    if not deadline_reached:
         try:
             rs_list = call_get(f"/repos/{pub_repo}/rulesets", paginate=True)
             if not isinstance(rs_list, list):
@@ -2473,23 +2473,19 @@ def _fetch_github_settings_source(
                     raise ValueError("github_rulesets.detail")
                 details.append(detail)
             pub_bucket["rulesets"] = details
-        except AccountDetectDeadlineError:
-            hit_deadline = True
         except Exception as exc:
-            errors.append(exc)
+            record_error(exc)
 
     # 3. main_rules（公開リポジトリ）
-    if not hit_deadline:
+    if not deadline_reached:
         try:
             m_rules = call_get(f"/repos/{pub_repo}/rules/branches/main", paginate=True)
             m_branch = call_get(f"/repos/{pub_repo}/branches/main")
             if not isinstance(m_rules, list) or not isinstance(m_branch, dict):
                 raise ValueError("github_main_rules")
             pub_bucket["main_rules"] = {"rules": m_rules, "branch": m_branch}
-        except AccountDetectDeadlineError:
-            hit_deadline = True
         except Exception as exc:
-            errors.append(exc)
+            record_error(exc)
 
     # 4. collaborators / invitations / deploy_keys（公開・非公開すべて）
     all_repos: list[str] = [pub_repo]
@@ -2500,7 +2496,7 @@ def _fetch_github_settings_source(
             all_repos.append(priv)
 
     for repo in all_repos:
-        if hit_deadline:
+        if deadline_reached:
             break
         bucket = fetched.setdefault(repo.lower(), {})
         for item_name, path, params in (
@@ -2508,19 +2504,17 @@ def _fetch_github_settings_source(
             ("invitations", f"/repos/{repo}/invitations", None),
             ("deploy_keys", f"/repos/{repo}/keys", None),
         ):
-            if hit_deadline:
+            if deadline_reached:
                 break
             try:
                 data = call_get(path, params=params, paginate=True)
                 if not isinstance(data, list):
                     raise ValueError(f"github_{item_name}")
                 bucket[item_name] = data
-            except AccountDetectDeadlineError:
-                hit_deadline = True
             except Exception as exc:
-                errors.append(exc)
+                record_error(exc)
 
-    return fetched, errors, token_exp_header, hit_deadline
+    return fetched, errors, token_exp_header
 
 
 def _build_grouped_findings(
@@ -2612,9 +2606,12 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
     )
 
     # 1. 既存の accountDetect 状態をソース単位で検証する。
+    has_raw_ad = "accountDetect" in watch.state
     raw_ad = watch.state.get("accountDetect")
     prev_ad_valid = isinstance(raw_ad, dict)
-    raw_sources = raw_ad.get("sources") if prev_ad_valid and isinstance(raw_ad.get("sources"), dict) else {}
+    raw_sources_val = raw_ad.get("sources") if prev_ad_valid else None
+    prev_sources_valid = prev_ad_valid and isinstance(raw_sources_val, dict)
+    raw_sources = raw_sources_val if prev_sources_valid else {}
     saved_at_raw = raw_ad.get("savedAt") if prev_ad_valid else None
     if saved_at_raw is not None:
         try:
@@ -2635,13 +2632,13 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
         prev_tokens = {}
 
     sources_state: dict[str, dict[str, Any]] = {}
-    first_run_sources: set[str] = set()
+    brand_new_sources: set[str] = set()
+    corrupted_sources: set[str] = set()
     corrupted_github = False
     has_disabled_pruned = False
 
-    if prev_ad_valid and isinstance(raw_ad.get("sources"), dict):
-        if any(s not in enabled_set for s in raw_ad["sources"]):
-            has_disabled_pruned = True
+    if prev_sources_valid and any(s not in enabled_set for s in raw_sources):
+        has_disabled_pruned = True
     if any(item["source"] not in enabled_set for item in prev_guard_lost.values()):
         has_disabled_pruned = True
 
@@ -2652,37 +2649,33 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
     }
     tokens_state: dict[str, dict[str, str | None]] = deepcopy(prev_tokens)
 
+    def reset_corrupted_source(src_name: str) -> None:
+        nonlocal corrupted_github
+        watch.log(f"WARN: account_detect source={src_name} error=InvalidState")
+        if src_name == "github":
+            sources_state[src_name] = empty_source_state(src_name, enabled_at=now, covered_until=None)
+            corrupted_github = True
+        else:
+            sources_state[src_name] = empty_source_state(
+                src_name, enabled_at=now - LOG_LOOKBACK, covered_until=now - LOG_LOOKBACK
+            )
+        corrupted_sources.add(src_name)
+
     for src in enabled_sources:
-        if raw_ad is not None and not prev_ad_valid:
-            # accountDetect 全体が壊れていた場合は各ソースを破損扱いで初期化する。
-            watch.log(f"WARN: account_detect source={src} error=InvalidState")
-            if src == "github":
-                sources_state[src] = empty_source_state(src, enabled_at=now, covered_until=None)
-                corrupted_github = True
-            else:
-                sources_state[src] = empty_source_state(
-                    src, enabled_at=now - LOG_LOOKBACK, covered_until=now - LOG_LOOKBACK
-                )
-            first_run_sources.add(src)
+        if has_raw_ad and not prev_sources_valid:
+            # accountDetect か sources が辞書でないときは、すべてのソースを不正な状態として扱う。
+            reset_corrupted_source(src)
             continue
 
         if src not in raw_sources:
             sources_state[src] = empty_source_state(src, enabled_at=now, covered_until=now)
-            first_run_sources.add(src)
+            brand_new_sources.add(src)
             continue
 
         try:
             sources_state[src] = validate_source_state(src, raw_sources[src])
         except (ValueError, KeyError, TypeError):
-            watch.log(f"WARN: account_detect source={src} error=InvalidState")
-            if src == "github":
-                sources_state[src] = empty_source_state(src, enabled_at=now, covered_until=None)
-                corrupted_github = True
-            else:
-                sources_state[src] = empty_source_state(
-                    src, enabled_at=now - LOG_LOOKBACK, covered_until=now - LOG_LOOKBACK
-                )
-            first_run_sources.add(src)
+            reset_corrupted_source(src)
 
     # 比較用に初期スナップショットを保持する。
     prev_sources_cmp = deepcopy(sources_state)
@@ -2705,6 +2698,27 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
     reached_now_sources: set[str] = set()
     token_expiry_alerts: list[tuple[str, datetime]] = []
 
+    def record_failure(
+        src_name: str,
+        src_st: dict[str, Any],
+        *,
+        kind: str,
+        reason: str,
+        at: datetime,
+        immediate: bool = False,
+    ) -> None:
+        should_notify, suppressed = _record_source_failure(
+            src_st,
+            kind=kind,
+            reason=reason,
+            now=at,
+            immediate=immediate,
+        )
+        if should_notify:
+            gap_notify_sources.append(src_name)
+        elif suppressed:
+            gap_suppressed_sources.append(src_name)
+
     ordered_sources = _order_sources(enabled_sources, sources_state, now)
 
     # notify_cfg は github / cloudflare を使うときだけ読む。
@@ -2720,29 +2734,41 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
 
     for src in ordered_sources:
         src_state = sources_state[src]
-        is_brand_new = (
-            src in first_run_sources
-            and src not in raw_sources
-            and (raw_ad is None or prev_ad_valid)
-        )
+        is_brand_new = src in brand_new_sources
         enabled_at = parse_timestamp(src_state["enabledAt"])
 
         cur_now = watch.now()
+        prev_fail = src_state.get("failing")
+        pending_corrupted_github = src == "github" and (
+            corrupted_github
+            or (
+                isinstance(prev_fail, dict)
+                and prev_fail.get("reason") == GAP_REASON_CORRUPTED_GITHUB
+                and prev_fail.get("notifiedAt") is None
+            )
+        )
         if cur_now >= acct_deadline:
-            # 締め切りで読めなかったソース
+            # 全体の締め切りで番が来なかったソース
+            if pending_corrupted_github:
+                record_failure(
+                    src,
+                    src_state,
+                    kind="other",
+                    reason=GAP_REASON_CORRUPTED_GITHUB,
+                    at=cur_now,
+                    immediate=True,
+                )
+                continue
             cov_raw = src_state.get("coveredUntil")
             cov_dt = parse_timestamp(cov_raw) if isinstance(cov_raw, str) else None
             if cov_dt is not None and cur_now - cov_dt >= GAP_DEADLINE_DELAY:
-                should_notify, suppressed = _record_source_failure(
+                record_failure(
+                    src,
                     src_state,
                     kind="other",
                     reason=GAP_REASON_UNREADABLE,
-                    now=cur_now,
+                    at=cur_now,
                 )
-                if should_notify:
-                    gap_notify_sources.append(src)
-                elif suppressed:
-                    gap_suppressed_sources.append(src)
             continue
 
         source_deadline = min(cur_now + timedelta(seconds=SOURCE_BUDGET_SECONDS), acct_deadline)
@@ -2750,23 +2776,31 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
         # ---- GitHub ----
         if src == "github":
             ncfg = get_notify_cfg()
-            gh_token = ncfg.get("github_settings_token") if isinstance(ncfg, dict) else None
+            if not isinstance(ncfg, dict):
+                watch.log("WARN: account_detect source=github error=ConfigUnavailable")
+                record_failure(
+                    src,
+                    src_state,
+                    kind="other",
+                    reason=GAP_REASON_CORRUPTED_GITHUB if pending_corrupted_github else GAP_REASON_UNREADABLE,
+                    at=cur_now,
+                    immediate=pending_corrupted_github,
+                )
+                continue
+            gh_token = ncfg.get("github_settings_token")
             if not gh_token:
                 watch.log("WARN: account_detect source=github error=MissingToken")
-                should_notify, suppressed = _record_source_failure(
+                record_failure(
+                    src,
                     src_state,
                     kind="auth",
                     reason=GAP_REASON_MISSING_AUTH,
-                    now=cur_now,
-                    immediate=corrupted_github,
+                    at=cur_now,
+                    immediate=pending_corrupted_github,
                 )
-                if should_notify:
-                    gap_notify_sources.append(src)
-                elif suppressed:
-                    gap_suppressed_sources.append(src)
                 continue
 
-            fetched, gh_errors, exp_hdr, hit_deadline = _fetch_github_settings_source(
+            fetched, gh_errors, exp_hdr = _fetch_github_settings_source(
                 watch.api,
                 config=acct_cfg,
                 token=gh_token,
@@ -2814,89 +2848,60 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
                         chosen_kind, chosen_reason = k, r
                         break
                     chosen_kind, chosen_reason = k, r
-                should_notify, suppressed = _record_source_failure(
+                record_failure(
+                    src,
                     src_state,
                     kind=chosen_kind,
-                    reason=GAP_REASON_CORRUPTED_GITHUB if corrupted_github else chosen_reason,
-                    now=cur_now,
-                    immediate=corrupted_github,
+                    reason=GAP_REASON_CORRUPTED_GITHUB if pending_corrupted_github else chosen_reason,
+                    at=cur_now,
+                    immediate=pending_corrupted_github,
                 )
-                if should_notify:
-                    gap_notify_sources.append(src)
-                elif suppressed:
-                    gap_suppressed_sources.append(src)
-            elif hit_deadline:
-                watch.log("WARN: account_detect source=github error=DeadlineExceeded")
-                if corrupted_github:
-                    should_notify, suppressed = _record_source_failure(
-                        src_state,
-                        kind="other",
-                        reason=GAP_REASON_CORRUPTED_GITHUB,
-                        now=cur_now,
-                        immediate=True,
-                    )
-                    if should_notify:
-                        gap_notify_sources.append(src)
-                    elif suppressed:
-                        gap_suppressed_sources.append(src)
-                elif prev_cov_dt is not None and cur_now - prev_cov_dt >= GAP_DEADLINE_DELAY:
-                    should_notify, suppressed = _record_source_failure(
-                        src_state,
-                        kind="other",
-                        reason=GAP_REASON_UNREADABLE,
-                        now=cur_now,
-                    )
-                    if should_notify:
-                        gap_notify_sources.append(src)
-                    elif suppressed:
-                        gap_suppressed_sources.append(src)
             else:
                 src_state["coveredUntil"] = format_utc(cur_now)
                 reached_now_sources.add(src)
                 if corrupted_github:
                     # 状態破損時はスナップショットを再構築しつつ、その回で検知不能通知を出す。
-                    should_notify, suppressed = _record_source_failure(
+                    record_failure(
+                        src,
                         src_state,
                         kind="other",
                         reason=GAP_REASON_CORRUPTED_GITHUB,
-                        now=cur_now,
+                        at=cur_now,
                         immediate=True,
                     )
-                    if should_notify:
-                        gap_notify_sources.append(src)
-                    elif suppressed:
-                        gap_suppressed_sources.append(src)
-                elif src_state.get("failing") is not None:
-                    prev_fail = src_state["failing"]
-                    if (
-                        prev_fail.get("reason") == GAP_REASON_CORRUPTED_GITHUB
-                        and prev_fail.get("notifiedAt") is None
-                    ):
-                        gap_notify_sources.append(src)
-                    else:
-                        if prev_fail.get("notifiedAt") is not None:
-                            src_state["recoveredAt"] = format_utc(cur_now)
-                            recovered_any_gap_source = True
-                        src_state["failing"] = None
+                elif pending_corrupted_github:
+                    gap_notify_sources.append(src)
+                elif prev_fail is not None:
+                    if prev_fail.get("notifiedAt") is not None:
+                        src_state["recoveredAt"] = format_utc(cur_now)
+                        recovered_any_gap_source = True
+                    src_state["failing"] = None
             continue
 
         # ---- ログを読むソース（gcp_admin / gcp_prod / gcp_billing / cloudflare / tailscale）----
         cf_token: str | None = None
         if src == "cloudflare":
             ncfg = get_notify_cfg()
-            cf_token = ncfg.get("cloudflare_api_token") if isinstance(ncfg, dict) else None
+            if not isinstance(ncfg, dict):
+                watch.log("WARN: account_detect source=cloudflare error=ConfigUnavailable")
+                record_failure(
+                    src,
+                    src_state,
+                    kind="other",
+                    reason=GAP_REASON_UNREADABLE,
+                    at=cur_now,
+                )
+                continue
+            cf_token = ncfg.get("cloudflare_api_token")
             if not cf_token:
                 watch.log("WARN: account_detect source=cloudflare error=MissingToken")
-                should_notify, suppressed = _record_source_failure(
+                record_failure(
+                    src,
                     src_state,
                     kind="auth",
                     reason=GAP_REASON_MISSING_AUTH,
-                    now=cur_now,
+                    at=cur_now,
                 )
-                if should_notify:
-                    gap_notify_sources.append(src)
-                elif suppressed:
-                    gap_suppressed_sources.append(src)
                 continue
 
         def make_fetcher(source_name: str, token_val: str | None):
@@ -2938,14 +2943,12 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
 
         all_entries: list[dict[str, Any]] = []
         source_error: Exception | None = None
-        source_hit_deadline = False
         covered_advanced = False
 
         # 1 回に coveredUntil の 24 時間前から min(coveredUntil + 24 時間, now) まで読み、今に着くまで繰り返す。
         while True:
-            loop_now = watch.now()
-            if loop_now >= source_deadline:
-                source_hit_deadline = True
+            if watch.now() >= source_deadline:
+                source_error = AccountDetectDeadlineError("source_deadline")
                 break
 
             cov_raw = src_state.get("coveredUntil")
@@ -2968,7 +2971,7 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
                     break
                 continue
 
-            ok, chunk_entries, progressed_end, err, hit_dl = _read_log_window_with_split(
+            chunk_entries, progressed_end, err = _read_log_window_with_split(
                 fetcher,
                 source=src,
                 now_fn=watch.now,
@@ -2978,14 +2981,8 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
             )
             all_entries.extend(chunk_entries)
 
-            if not ok:
+            if err is not None:
                 source_error = err
-                if progressed_end is not None and progressed_end < win_end:
-                    src_state["resumeFrom"] = format_utc(progressed_end)
-                break
-
-            if hit_dl:
-                source_hit_deadline = True
                 if progressed_end is not None and progressed_end < win_end:
                     src_state["resumeFrom"] = format_utc(progressed_end)
                 break
@@ -3081,31 +3078,13 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
         if source_error is not None:
             watch.log(f"WARN: account_detect source={src} error={_safe_error_label(source_error)}")
             kind, reason = classify_source_exception(src, source_error)
-            should_notify, suppressed = _record_source_failure(
+            record_failure(
+                src,
                 src_state,
                 kind=kind,
                 reason=reason,
-                now=cur_now,
+                at=cur_now,
             )
-            if should_notify:
-                gap_notify_sources.append(src)
-            elif suppressed:
-                gap_suppressed_sources.append(src)
-        elif source_hit_deadline:
-            watch.log(f"WARN: account_detect source={src} error=DeadlineExceeded")
-            cov_raw = src_state.get("coveredUntil")
-            cov_dt = parse_timestamp(cov_raw) if isinstance(cov_raw, str) else None
-            if cov_dt is not None and cur_now - cov_dt >= GAP_DEADLINE_DELAY:
-                should_notify, suppressed = _record_source_failure(
-                    src_state,
-                    kind="other",
-                    reason=GAP_REASON_UNREADABLE,
-                    now=cur_now,
-                )
-                if should_notify:
-                    gap_notify_sources.append(src)
-                elif suppressed:
-                    gap_suppressed_sources.append(src)
         elif src in reached_now_sources:
             if src_state.get("failing") is not None:
                 if src_state["failing"].get("notifiedAt") is not None:
@@ -3191,7 +3170,8 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
         or bool(guard_notify_keys)
         or guard_recovered
         or bool(token_expiry_alerts)
-        or bool(first_run_sources)
+        or bool(brand_new_sources)
+        or bool(corrupted_sources)
         or has_disabled_pruned
         or guard_lost != prev_guard_lost_cmp
         or tokens_state != prev_tokens_cmp
