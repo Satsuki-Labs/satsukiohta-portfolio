@@ -253,7 +253,15 @@ def validate_prod_detect_state(data: Any) -> dict[str, Any]:
             raise ValueError("prodDetect.sessions.sessionId")
         parse_timestamp(s["startedAt"])
         if s.get("endedAt") is not None:
+            if not isinstance(s["endedAt"], str):
+                raise ValueError("prodDetect.sessions.endedAt")
             parse_timestamp(s["endedAt"])
+            if not isinstance(s.get("endedReceivedAt"), str):
+                raise ValueError("prodDetect.sessions.endedReceivedAt")
+            parse_timestamp(s["endedReceivedAt"])
+        else:
+            if "endedReceivedAt" not in s or s["endedReceivedAt"] is not None:
+                raise ValueError("prodDetect.sessions.endedReceivedAt")
         if not isinstance(s.get("trusted"), bool):
             raise ValueError("prodDetect.sessions.trusted")
         akeys = s.get("alertKeys")
@@ -275,6 +283,9 @@ def validate_prod_detect_state(data: Any) -> dict[str, Any]:
         if not isinstance(ev.get("user"), str):
             raise ValueError("prodDetect.authEvents.user")
         parse_timestamp(ev["at"])
+        if not isinstance(ev.get("receivedAt"), str):
+            raise ValueError("prodDetect.authEvents.receivedAt")
+        parse_timestamp(ev["receivedAt"])
         if not isinstance(ev.get("trusted"), bool):
             raise ValueError("prodDetect.authEvents.trusted")
         if not isinstance(ev.get("insertId"), str) or not ev["insertId"]:
@@ -289,6 +300,9 @@ def validate_prod_detect_state(data: Any) -> dict[str, Any]:
         if not isinstance(p.get("package"), str) or not p["package"]:
             raise ValueError("prodDetect.packages.package")
         parse_timestamp(p["at"])
+        if not isinstance(p.get("receivedAt"), str):
+            raise ValueError("prodDetect.packages.receivedAt")
+        parse_timestamp(p["receivedAt"])
 
     pending_logins = data.get("pendingLogins")
     if not isinstance(pending_logins, list):
@@ -506,12 +520,24 @@ def _parse_entry_sort_key(
     return ts, prio, idx
 
 
+def _mark_session_ended(sess: dict[str, Any], at: datetime, received_at: datetime) -> None:
+    if sess.get("endedAt") is None or parse_timestamp(sess["endedAt"]) > at:
+        sess["endedAt"] = format_utc(at)
+        prev_recv = (
+            parse_timestamp(sess["endedReceivedAt"])
+            if sess.get("endedReceivedAt") is not None
+            else None
+        )
+        eff_recv = received_at if (prev_recv is None or received_at > prev_recv) else prev_recv
+        sess["endedReceivedAt"] = format_utc(eff_recv)
+
+
 def _close_sessions_by_boot_change(
     sessions: list[dict[str, Any]],
     new_boot_id: str,
     at: datetime,
+    received_at: datetime,
 ) -> None:
-    at_str = format_utc(at)
     for sess in sessions:
         s_boot = sess.get("bootId")
         if s_boot is None or s_boot == new_boot_id:
@@ -519,25 +545,23 @@ def _close_sessions_by_boot_change(
         s_start = parse_timestamp(sess["startedAt"])
         if s_start > at:
             continue
-        if sess.get("endedAt") is None or parse_timestamp(sess["endedAt"]) > at:
-            sess["endedAt"] = at_str
+        _mark_session_ended(sess, at, received_at)
 
 
 def _close_sessions_before(
     sessions: list[dict[str, Any]],
     at: datetime,
+    received_at: datetime,
     *,
     boot_id: str | None = None,
 ) -> None:
-    at_str = format_utc(at)
     for sess in sessions:
         if boot_id is not None and sess.get("bootId") is not None and sess["bootId"] != boot_id:
             continue
         s_start = parse_timestamp(sess["startedAt"])
         if s_start > at:
             continue
-        if sess.get("endedAt") is None or parse_timestamp(sess["endedAt"]) > at:
-            sess["endedAt"] = at_str
+        _mark_session_ended(sess, at, received_at)
 
 
 def _close_matching_session(
@@ -549,8 +573,8 @@ def _close_matching_session(
     user: str,
     session_id: str | None,
     at: datetime,
+    received_at: datetime,
 ) -> None:
-    at_str = format_utc(at)
     candidates: list[dict[str, Any]] = []
     for sess in sessions:
         if sess.get("via") != via:
@@ -579,8 +603,7 @@ def _close_matching_session(
     if not target_list:
         return
     target = max(target_list, key=lambda s: parse_timestamp(s["startedAt"]))
-    if target.get("endedAt") is None or parse_timestamp(target["endedAt"]) > at:
-        target["endedAt"] = at_str
+    _mark_session_ended(target, at, received_at)
 
 
 def _find_matching_accepted(
@@ -977,7 +1000,7 @@ def apply_deploy_results(
         outcome = results.get((target, sha256))
         if outcome is None:
             # 今回照合できなかった（時間切れなど）場合は次回へ持ち越す。
-            if now - at < DEPLOY_PENDING_RETENTION:
+            if now - first_seen_at < DEPLOY_PENDING_RETENTION:
                 remaining.append(item)
             continue
 
@@ -1046,7 +1069,7 @@ def apply_deploy_results(
                         log_kind="deploy",
                     )
                 )
-            if now - at < DEPLOY_PENDING_RETENTION:
+            if now - first_seen_at < DEPLOY_PENDING_RETENTION:
                 remaining.append(item)
             continue
 
@@ -1069,7 +1092,7 @@ def apply_deploy_results(
             else:
                 # 1 時間たって「照合できない」と通知するまでは、ハートビートを止める。
                 should_stop_heartbeat = True
-        if now - at < DEPLOY_PENDING_RETENTION:
+        if now - first_seen_at < DEPLOY_PENDING_RETENTION:
             remaining.append(item)
 
     new_state["pendingDeploys"] = remaining
@@ -1086,6 +1109,7 @@ def evaluate_logs(
     acked_keys: frozenset[str] | set[str] = frozenset(),
     cursor_end: datetime | None = None,
     deploy_results: dict[tuple[str, str], str] | None = None,
+    finalize_pending: bool = True,
 ) -> EvalResult:
     """ログ一覧を判定し、分類一覧と新しい状態を返す（API を呼ばない純粋関数）。"""
     state = deepcopy(prev_state) if prev_state is not None else empty_prod_detect_state()
@@ -1154,9 +1178,9 @@ def evaluate_logs(
         if _is_heartbeat_entry(entry, payload):
             boot_id = payload.get("boot_id") if isinstance(payload.get("boot_id"), str) and payload.get("boot_id") else None
             if boot_id is not None:
-                _close_sessions_by_boot_change(state["sessions"], boot_id, event_ts)
+                _close_sessions_by_boot_change(state["sessions"], boot_id, event_ts, recv_ts)
             if _is_non_bool_int(payload.get("sessions")) and payload["sessions"] == 0:
-                _close_sessions_before(state["sessions"], event_ts)
+                _close_sessions_before(state["sessions"], event_ts, recv_ts)
             if not is_bootstrap:
                 loss = extract_heartbeat_loss(payload)
                 if loss is not None:
@@ -1176,22 +1200,25 @@ def evaluate_logs(
             boot_id = payload.get("boot_id") if isinstance(payload.get("boot_id"), str) and payload.get("boot_id") else None
             ev_name = payload.get("event")
             if boot_id is not None:
-                _close_sessions_by_boot_change(state["sessions"], boot_id, event_ts)
+                _close_sessions_by_boot_change(state["sessions"], boot_id, event_ts, recv_ts)
             if ev_name == "shutdown":
-                _close_sessions_before(state["sessions"], event_ts, boot_id=boot_id)
+                _close_sessions_before(state["sessions"], event_ts, recv_ts, boot_id=boot_id)
             elif ev_name == "started":
                 # 起動完了の時点で、別ブート（または boot_id 不明）の古いセッションを閉じる。
                 for sess in state["sessions"]:
                     if sess.get("bootId") is None and parse_timestamp(sess["startedAt"]) < event_ts:
-                        if sess.get("endedAt") is None or parse_timestamp(sess["endedAt"]) > event_ts:
-                            sess["endedAt"] = format_utc(event_ts)
+                        _mark_session_ended(sess, event_ts, recv_ts)
             continue
 
         # package
         if kind == "package":
             pkg = _strip_package_arch(payload.get("package"))
             if pkg is not None:
-                state["packages"].append({"package": pkg, "at": format_utc(event_ts)})
+                state["packages"].append({
+                    "package": pkg,
+                    "at": format_utc(event_ts),
+                    "receivedAt": format_utc(recv_ts),
+                })
             continue
 
         # login
@@ -1204,7 +1231,7 @@ def evaluate_logs(
             pid = payload.get("pid") if _is_non_bool_int(payload.get("pid")) else None
             user = payload.get("user") if isinstance(payload.get("user"), str) else ""
             if boot_id is not None:
-                _close_sessions_by_boot_change(state["sessions"], boot_id, event_ts)
+                _close_sessions_by_boot_change(state["sessions"], boot_id, event_ts, recv_ts)
 
             if via == "ssh" and result == "accepted":
                 method = payload.get("method") if isinstance(payload.get("method"), str) else ""
@@ -1224,6 +1251,7 @@ def evaluate_logs(
                     "pid": pid,
                     "user": user,
                     "at": format_utc(event_ts),
+                    "receivedAt": format_utc(recv_ts),
                     "trusted": trusted,
                     "insertId": insert_id,
                 })
@@ -1294,6 +1322,7 @@ def evaluate_logs(
                     "pid": pid,
                     "user": user,
                     "at": format_utc(event_ts),
+                    "receivedAt": format_utc(recv_ts),
                     "trusted": trusted,
                     "insertId": insert_id,
                 })
@@ -1306,6 +1335,7 @@ def evaluate_logs(
                     "sessionId": None,
                     "startedAt": format_utc(event_ts),
                     "endedAt": None,
+                    "endedReceivedAt": None,
                     "trusted": trusted,
                     "alertKeys": [insert_id],
                 })
@@ -1341,6 +1371,7 @@ def evaluate_logs(
                     "pid": pid,
                     "user": user,
                     "at": format_utc(event_ts),
+                    "receivedAt": format_utc(recv_ts),
                     "trusted": trusted,
                     "insertId": insert_id,
                 })
@@ -1353,6 +1384,7 @@ def evaluate_logs(
                     "sessionId": None,
                     "startedAt": format_utc(event_ts),
                     "endedAt": None,
+                    "endedReceivedAt": None,
                     "trusted": trusted,
                     "alertKeys": alert_keys,
                 })
@@ -1385,6 +1417,7 @@ def evaluate_logs(
                         "sessionId": sess_id,
                         "startedAt": format_utc(event_ts),
                         "endedAt": None,
+                        "endedReceivedAt": None,
                         "trusted": trusted,
                         "alertKeys": [insert_id],
                     })
@@ -1410,6 +1443,7 @@ def evaluate_logs(
                     user=user,
                     session_id=sess_id,
                     at=event_ts,
+                    received_at=recv_ts,
                 )
                 continue
             continue
@@ -1570,7 +1604,7 @@ def evaluate_logs(
                         if matched_acc.get("trusted"):
                             sess["trusted"] = True
                 continue
-            if pl_id in prev_pending_login_ids:
+            if finalize_pending and pl_id in prev_pending_login_ids:
                 jst_short = format_jst_short(pl_at)
                 classifications.append(
                     Classification(
@@ -1596,7 +1630,7 @@ def evaluate_logs(
                     s for s in state["sessions"] if not (s.get("via") == "logind" and pl_id in s.get("alertKeys", []))
                 ]
                 continue
-            if pl_id in prev_pending_login_ids:
+            if finalize_pending and pl_id in prev_pending_login_ids:
                 jst_short = format_jst_short(pl_at)
                 classifications.append(
                     Classification(
@@ -1619,12 +1653,12 @@ def evaluate_logs(
     for pf in state["pendingFiles"]:
         reason = pf.get("reason")
         if reason == "wait_package":
-            is_prev = pf["insertId"] in prev_pending_file_ids
+            should_finalize = finalize_pending and (pf["insertId"] in prev_pending_file_ids)
             cls, _ = _classify_file_event(
                 pf,
                 sessions=state["sessions"],
                 packages=state["packages"],
-                allow_wait_package=not is_prev,
+                allow_wait_package=not should_finalize,
             )
             if cls is not None:
                 classifications.append(cls)
@@ -1662,13 +1696,21 @@ def evaluate_logs(
     state["sessions"] = [
         s
         for s in state["sessions"]
-        if s.get("endedAt") is None or effective_cursor - parse_timestamp(s["endedAt"]) <= SESSION_RETENTION
+        if s.get("endedAt") is None
+        or effective_cursor - parse_timestamp(s["endedAt"]) <= SESSION_RETENTION
+        or effective_cursor - parse_timestamp(s["endedReceivedAt"]) <= SESSION_RETENTION
     ]
     state["authEvents"] = [
-        ev for ev in state["authEvents"] if effective_cursor - parse_timestamp(ev["at"]) <= AUTH_EVENT_RETENTION
+        ev
+        for ev in state["authEvents"]
+        if effective_cursor - parse_timestamp(ev["at"]) <= AUTH_EVENT_RETENTION
+        or effective_cursor - parse_timestamp(ev["receivedAt"]) <= AUTH_EVENT_RETENTION
     ]
     state["packages"] = [
-        p for p in state["packages"] if effective_cursor - parse_timestamp(p["at"]) <= PACKAGE_RETENTION
+        p
+        for p in state["packages"]
+        if effective_cursor - parse_timestamp(p["at"]) <= PACKAGE_RETENTION
+        or effective_cursor - parse_timestamp(p["receivedAt"]) <= PACKAGE_RETENTION
     ]
 
     # 5. deploy_results が渡されていればデプロイ判定も一括反映する（週次レポート・単体テスト向け）
@@ -1834,7 +1876,6 @@ def verify_deploy_on_github(
         jobs_total = jobs_resp.get("total_count")
         if not isinstance(jobs, list) or not _is_non_bool_int(jobs_total) or jobs_total < 0:
             return "unreachable"
-        jobs_truncated = jobs_total > len(jobs)
 
         required_attempt = min(matched_attempts)
         deploy_succeeded = False
@@ -2016,6 +2057,7 @@ def run_prod_detect(
         now=now,
         acked_keys=acked_keys,
         cursor_end=progressed_end,
+        finalize_pending=(progressed_end >= read_end),
     )
 
     classifications = list(eval_res.classifications)
@@ -2052,6 +2094,7 @@ def run_prod_detect(
         not eval_res.heartbeat_losses
         and eval_res.has_clean_heartbeat
         and isinstance(existing_log_loss, dict)
+        and existing_log_loss.get("notifiedAt") is not None
         and now - parse_timestamp(existing_log_loss["lastLossAt"]) >= LOG_LOSS_RECOVERY_WINDOW
     )
     has_log_loss_change = bool(eval_res.heartbeat_losses) or will_recover_log_loss

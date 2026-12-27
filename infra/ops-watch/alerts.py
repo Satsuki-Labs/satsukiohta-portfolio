@@ -1448,7 +1448,7 @@ class AlertCoordinator:
                     loss["counts"] = merge_loss_counts(loss["counts"], batch_counts)
         elif has_clean_hb:
             loss = w.state.get("logLoss")
-            if isinstance(loss, dict):
+            if isinstance(loss, dict) and loss.get("notifiedAt") is not None:
                 last_loss_at = parse_timestamp(loss["lastLossAt"])
                 if now - last_loss_at >= LOG_LOSS_RECOVERY_WINDOW:
                     del w.state["logLoss"]
@@ -1510,6 +1510,7 @@ class AlertCoordinator:
                     not hb_losses
                     and has_clean_hb
                     and isinstance(existing_loss, dict)
+                    and existing_loss.get("notifiedAt") is not None
                     and now - parse_timestamp(existing_loss["lastLossAt"]) >= LOG_LOSS_RECOVERY_WINDOW
                 )
                 if hb_losses or will_recover:

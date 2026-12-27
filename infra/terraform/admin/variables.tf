@@ -196,7 +196,7 @@ variable "ops_known_logins" {
   sensitive   = true
 
   validation {
-    condition     = alltrue([for item in var.ops_known_logins : item.fingerprint != null && can(regex("^SHA256:[A-Za-z0-9+/]{43}$", item.fingerprint)) && item.addresses != null && length(item.addresses) > 0 && alltrue([for addr in item.addresses : addr != null && trimspace(addr) == addr && !strcontains(addr, "/") && (can(cidrhost("${addr}/32", 0)) || can(cidrhost("${addr}/128", 0)))])])
+    condition     = alltrue([for item in var.ops_known_logins : item != null && item.fingerprint != null && can(regex("^SHA256:[A-Za-z0-9+/]{43}$", item.fingerprint)) && item.addresses != null && length(item.addresses) > 0 && alltrue([for addr in item.addresses : addr != null && trimspace(addr) == addr && !strcontains(addr, "/") && (can(cidrhost("${addr}/32", 0)) || can(cidrhost("${addr}/128", 0)))])])
     error_message = "ops_known_logins の各項目には、SHA256: と 43 文字のフィンガープリント、および 1 件以上の有効な IPv4 または IPv6 アドレス（CIDR 表記不可）を指定してください。"
   }
 }

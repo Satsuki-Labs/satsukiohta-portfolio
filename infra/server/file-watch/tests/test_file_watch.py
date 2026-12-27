@@ -694,6 +694,72 @@ class FileWatchTest(unittest.TestCase):
         )
         self.assertEqual(self.parse_change_logs(self.watch()), [])
 
+    def test_busy_relogs_when_accounts_escalates_to_added(self):
+        """dpkg のロック中に /etc/passwd や /etc/group の accounts が added に変わったら、busy ログをもう一度書く。"""
+        self.setup_dpkg_dirs()
+        self.write("etc/passwd", "root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n")
+        self.write("etc/group", "root:x:0:\nsudo:x:27:alice\n")
+        self.init()
+        initial_since = int((self.state / "last-scan").read_text(encoding="utf-8").strip())
+
+        lock_path = self.path("var/lib/dpkg/lock")
+        with open(lock_path, "r+b") as lock_file:
+            fcntl.lockf(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # 1 回目：システムユーザー追加のみ -> busy（accounts=unchanged）
+            self.write(
+                "etc/passwd",
+                "root:x:0:0::/root:/bin/bash\n"
+                "alice:x:1000:1000::/home/alice:/bin/bash\n"
+                "polkitd:x:998:998::/:/usr/sbin/nologin\n",
+            )
+            out1 = self.parse_change_logs(self.watch())
+            self.assertEqual(
+                out1,
+                [
+                    (
+                        "変更",
+                        "/etc/passwd",
+                        {"type": "file", "check": "busy", "since": initial_since, "accounts": "unchanged"},
+                    )
+                ],
+            )
+
+            # 2 回目：ロック継続中に権限のあるユーザー追加 -> accounts=added に昇格したのでもう一度 busy を書く
+            self.write(
+                "etc/passwd",
+                "root:x:0:0::/root:/bin/bash\n"
+                "alice:x:1000:1000::/home/alice:/bin/bash\n"
+                "polkitd:x:998:998::/:/usr/sbin/nologin\n"
+                "mallory:x:1001:1001::/home/mallory:/bin/bash\n",
+            )
+            out2 = self.parse_change_logs(self.watch())
+            self.assertEqual(
+                out2,
+                [
+                    (
+                        "変更",
+                        "/etc/passwd",
+                        {"type": "file", "check": "busy", "since": initial_since, "accounts": "added"},
+                    )
+                ],
+            )
+
+            # 3 回目：すでに added なので、ロック継続中は重複出力しない
+            self.assertEqual(self.parse_change_logs(self.watch()), [])
+
+        # ロック解除後：初期 since と added を引き継いで照合結果を出力する
+        out4 = self.parse_change_logs(self.watch())
+        self.assertEqual(
+            out4,
+            [
+                (
+                    "変更",
+                    "/etc/passwd",
+                    {"type": "file", "check": "none", "since": initial_since, "accounts": "added"},
+                )
+            ],
+        )
+
     def test_unregistered_symlink_to_packaged_file_is_none(self):
         """パッケージや deb-systemd-helper の記録にないリンクは、リンク先がパッケージのファイルでも none にする。"""
         self.setup_dpkg_dirs()

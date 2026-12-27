@@ -148,6 +148,8 @@ def parse_env(env) -> Config:
     prod_detect = prod_detect_raw == "true"
 
     if prod_detect:
+        if not button_url or not log_filter:
+            raise ValueError("PROD_DETECT")
         known_logins = parse_known_logins(env.get("KNOWN_LOGINS"))
         release_repo = required("RELEASE_REPO", _REPO_RE)
         release_repo_part = release_repo.split("/", 1)[1]

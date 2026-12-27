@@ -20,9 +20,11 @@ from issues import format_utc, parse_timestamp
 from prod_detect import (
     LogPageLimitError,
     ProdDetectDeadlineError,
+    apply_deploy_results,
     evaluate_logs,
     format_loss_summary,
     parse_known_logins,
+    validate_prod_detect_state,
 )
 
 NOW = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
@@ -444,6 +446,7 @@ class FakeApi:
         self.reset_calls = 0
         self.stop_calls = 0
         self.slack_messages: list[tuple[datetime, str, list | None]] = []
+        self.slack_error: Exception | None = None
         self.pings = 0
         self.issues: list[dict] = []
         self.logs: list[str] = []
@@ -615,6 +618,8 @@ class FakeApi:
         return deepcopy(self.config)
 
     def slack(self, url: str, text: str, blocks=None) -> None:
+        if self.slack_error is not None:
+            raise self.slack_error
         self.slack_messages.append((self.now, text, deepcopy(blocks)))
 
     def ping(self, url: str) -> None:
@@ -1311,6 +1316,65 @@ class ProdDetectDeployTest(unittest.TestCase):
         stop_flags = sorted(al["stopEligible"] for al in a.state["alerts"].values())
         self.assertEqual(stop_flags, [False, True])
 
+    # 24 時間以上前のデプロイログが遅れて届き初回照合に失敗しても、firstSeenAt から 24 時間は保持して再試行する
+    def test_24時間以上遅れて届いたデプロイログも初回照合失敗からfirstSeenAt基準で24時間保持し再試行する(self):
+        a = FakeApi()
+        old_deploy_at = NOW - timedelta(hours=30)
+        a.prod_logs.append(
+            deploy_sha_event("dep-delayed", old_deploy_at, recv_ts=NOW - timedelta(minutes=1))
+        )
+        a.gh_error = make_http_error(503)
+
+        # 初回（0 分）：at からは 30 時間超だが firstSeenAt からは 0 分なので pendingDeploys に残る
+        self.assertEqual(a.run(), 500)
+        self.assertEqual((len(a.slack_messages), a.pings), (0, 0))
+        self.assertEqual(len(a.state["prodDetect"]["pendingDeploys"]), 1)
+
+        # 1 時間後：照合できない通知を 1 回出し、pendingDeploys にも残る
+        a.advance(hours=1)
+        self.assertEqual(a.run(), 200)
+        self.assertEqual(len(a.slack_messages), 1)
+        self.assertEqual(len(a.state["prodDetect"]["pendingDeploys"]), 1)
+        _, rec1 = first_alert(a)
+        self.assertEqual((rec1["categories"], rec1["stopEligible"]), ([4], False))
+
+        # 23 時間後（firstSeenAt + 23h）：GitHub 復旧後に見つからなければ停止対象として再通知する
+        a.advance(hours=22)
+        a.gh_error = None
+        a.gh_runs_by_sha[COMMIT_SHA] = {"total_count": 0, "workflow_runs": []}
+        self.assertEqual(a.run(), 200)
+        self.assertEqual(len(a.slack_messages), 2)
+        self.assertEqual(a.state["prodDetect"]["pendingDeploys"], [])
+        stop_flags = sorted(al["stopEligible"] for al in a.state["alerts"].values())
+        self.assertEqual(stop_flags, [False, True])
+
+        # apply_deploy_results 単体でも、unreachable / in_progress / 未照合の打ち切りが firstSeenAt 基準である
+        base_state = {
+            "pendingDeploys": [
+                {
+                    "target": DEPLOY_TARGET,
+                    "sha256": ARCHIVE_SHA,
+                    "at": format_utc(NOW - timedelta(hours=30)),
+                    "firstSeenAt": format_utc(NOW),
+                    "unableNotified": True,
+                }
+            ],
+            "verifiedDeploys": [],
+        }
+        for outcome_map in (
+            {(DEPLOY_TARGET, ARCHIVE_SHA): "unreachable"},
+            {(DEPLOY_TARGET, ARCHIVE_SHA): "in_progress"},
+            {},
+        ):
+            _, kept_state, _ = apply_deploy_results(
+                base_state, outcome_map, now=NOW + timedelta(hours=23, minutes=59)
+            )
+            self.assertEqual(len(kept_state["pendingDeploys"]), 1)
+            _, dropped_state, _ = apply_deploy_results(
+                base_state, outcome_map, now=NOW + timedelta(hours=24)
+            )
+            self.assertEqual(dropped_state["pendingDeploys"], [])
+
 
 class ProdDetectOperationsTest(unittest.TestCase):
     # 同じログの重複、遅れて届いたログ、止まっていた後の区間分割と 1 秒未満エラー
@@ -1548,6 +1612,9 @@ Issue: 未作成（この通知の後に作る）
 
         # PROD_DETECT=true の不正な設定は 500 かつログに KNOWN_LOGINS の値が出ない
         bad_envs = [
+            ENV | {"BUTTON_URL": "", "AUTO_STOP": "false"},
+            ENV | {"LOG_HEARTBEAT_FILTER": ""},
+            ENV | {"LOG_HEARTBEAT_FILTER": "   "},
             ENV | {"KNOWN_LOGINS": "[]"},
             ENV | {"KNOWN_LOGINS": json.dumps([{"fingerprint": "bad", "addresses": [KNOWN_IPV4]}])},
             ENV | {"KNOWN_LOGINS": json.dumps([{"fingerprint": KNOWN_FP, "addresses": [KNOWN_IPV4 + "/32"]}])},
@@ -1655,6 +1722,265 @@ Issue: 未作成（この通知の後に作る）
         self.assertEqual(len(a.slack_messages), 0)
         self.assertEqual(a.state["prodDetect"]["pendingLogins"], [])
         self.assertEqual(a.state["prodDetect"]["pendingFiles"], [])
+
+    # 遅延ログがバッチをまたいでも、発生時刻と受信時刻のどちらかが保持期間内なら authEvents / sessions / packages を残す
+    def test_遅延ログがバッチをまたいでも受信時刻の保持期間内はauthEventsとsessionsとpackagesを残し必須項目を検証する(self):
+        known = parse_known_logins(KNOWN_LOGINS_JSON)
+
+        # 1. authEvents: 2 時間前の正規 SSH accepted と opened が別バッチで届いても誤判定しない
+        t_auth = NOW - timedelta(hours=2)
+        r_auth1 = evaluate_logs(
+            [ssh_accepted("delay-acc", t_auth, pid=901, recv_ts=NOW - timedelta(minutes=1))],
+            None,
+            known_logins=known,
+            now=NOW,
+            cursor_end=NOW,
+        )
+        self.assertEqual(len(r_auth1.new_state["authEvents"]), 1)
+        self.assertEqual(
+            r_auth1.new_state["authEvents"][0]["receivedAt"],
+            format_utc(NOW - timedelta(minutes=1)),
+        )
+        r_auth2 = evaluate_logs(
+            [ssh_session("delay-open", t_auth + timedelta(seconds=1), "opened", pid=901, recv_ts=NOW + timedelta(minutes=4))],
+            r_auth1.new_state,
+            known_logins=known,
+            now=NOW + timedelta(minutes=5),
+            cursor_end=NOW + timedelta(minutes=5),
+        )
+        self.assertEqual(r_auth2.classifications, [])
+        self.assertEqual(r_auth2.new_state["pendingLogins"], [])
+        self.assertTrue(any(s["trusted"] for s in r_auth2.new_state["sessions"]))
+        # 発生時刻も受信時刻も保持期間（1 時間）を過ぎたら削除される
+        r_auth3 = evaluate_logs(
+            [],
+            r_auth2.new_state,
+            known_logins=known,
+            now=NOW + timedelta(hours=1, minutes=10),
+            cursor_end=NOW + timedelta(hours=1, minutes=10),
+        )
+        self.assertEqual(r_auth3.new_state["authEvents"], [])
+
+        # 2. sessions / packages: 30 時間前のセッション終了・パッケージ更新とファイル変更が別バッチで届いても週次になる
+        t_sess_start = NOW - timedelta(hours=30)
+        t_sess_end = NOW - timedelta(hours=28)
+        t_pkg = NOW - timedelta(hours=30)
+        r_old1 = evaluate_logs(
+            [
+                ssh_accepted("old-acc", t_sess_start, pid=902, recv_ts=NOW - timedelta(minutes=1)),
+                ssh_session("old-open", t_sess_start, "opened", pid=902, recv_ts=NOW - timedelta(minutes=1)),
+                ssh_session("old-close", t_sess_end, "closed", pid=902, recv_ts=NOW - timedelta(minutes=1)),
+                package_event("old-pkg", t_pkg, "nginx-common:all", recv_ts=NOW - timedelta(minutes=1)),
+            ],
+            None,
+            known_logins=known,
+            now=NOW,
+            cursor_end=NOW,
+        )
+        self.assertEqual(len(r_old1.new_state["sessions"]), 1)
+        self.assertEqual(
+            r_old1.new_state["sessions"][0]["endedReceivedAt"],
+            format_utc(NOW - timedelta(minutes=1)),
+        )
+        self.assertEqual(len(r_old1.new_state["packages"]), 1)
+        self.assertEqual(
+            r_old1.new_state["packages"][0]["receivedAt"],
+            format_utc(NOW - timedelta(minutes=1)),
+        )
+        r_old2 = evaluate_logs(
+            [
+                file_event(
+                    "old-file-sess",
+                    t_sess_start + timedelta(hours=1),
+                    "/etc/nginx/nginx.conf",
+                    since=t_sess_start + timedelta(minutes=59),
+                    recv_ts=NOW + timedelta(minutes=4),
+                ),
+                file_event(
+                    "old-file-pkg",
+                    t_pkg + timedelta(minutes=1),
+                    "/etc/nginx/conf.d/site.conf",
+                    check="match",
+                    package="nginx-common",
+                    since=t_pkg,
+                    recv_ts=NOW + timedelta(minutes=4),
+                ),
+            ],
+            r_old1.new_state,
+            known_logins=known,
+            now=NOW + timedelta(minutes=5),
+            cursor_end=NOW + timedelta(minutes=5),
+        )
+        self.assertEqual([c.action for c in r_old2.classifications], ["weekly", "weekly"])
+        # 発生時刻も受信時刻も保持期間（24 時間）を過ぎたら削除される
+        r_old3 = evaluate_logs(
+            [],
+            r_old2.new_state,
+            known_logins=known,
+            now=NOW + timedelta(hours=24, minutes=10),
+            cursor_end=NOW + timedelta(hours=24, minutes=10),
+        )
+        self.assertEqual(r_old3.new_state["sessions"], [])
+        self.assertEqual(r_old3.new_state["packages"], [])
+
+        # 3. 検証では receivedAt / endedReceivedAt を必須項目として扱う
+        valid_state = r_old1.new_state
+        validate_prod_detect_state(valid_state)
+
+        missing_auth_recv = deepcopy(valid_state)
+        del missing_auth_recv["authEvents"][0]["receivedAt"]
+        with self.assertRaises(ValueError):
+            validate_prod_detect_state(missing_auth_recv)
+
+        missing_pkg_recv = deepcopy(valid_state)
+        del missing_pkg_recv["packages"][0]["receivedAt"]
+        with self.assertRaises(ValueError):
+            validate_prod_detect_state(missing_pkg_recv)
+
+        missing_sess_recv = deepcopy(valid_state)
+        del missing_sess_recv["sessions"][0]["endedReceivedAt"]
+        with self.assertRaises(ValueError):
+            validate_prod_detect_state(missing_sess_recv)
+
+        null_ended_recv_on_closed = deepcopy(valid_state)
+        null_ended_recv_on_closed["sessions"][0]["endedReceivedAt"] = None
+        with self.assertRaises(ValueError):
+            validate_prod_detect_state(null_ended_recv_on_closed)
+
+        non_null_ended_recv_on_open = deepcopy(valid_state)
+        non_null_ended_recv_on_open["sessions"][0]["endedAt"] = None
+        with self.assertRaises(ValueError):
+            validate_prod_detect_state(non_null_ended_recv_on_open)
+
+    # 範囲の最後（read_end）まで読めなかった回は、判定待ちのログインと wait_package を確定せず次の回へ持ち越す
+    def test_範囲の最後まで読めなかった回は判定待ちのログインとwait_packageを確定せず次の回へ持ち越す(self):
+        a = FakeApi()
+        t1 = NOW - timedelta(minutes=2)
+        a.prod_logs.extend([
+            ssh_session("pend-ssh-p3", t1, "opened", pid=811),
+            logind_session("pend-ld-p3", t1, "opened", user="other"),
+            file_event(
+                "pend-wait-p3",
+                t1,
+                "/etc/nginx/nginx.conf",
+                check="match",
+                package="nginx-common",
+                since=t1 - timedelta(minutes=1),
+            ),
+            file_event(
+                "pend-busy-p3",
+                t1,
+                "/etc/ssh/sshd_config",
+                check="busy",
+                since=t1 - timedelta(minutes=1),
+            ),
+        ])
+        self.assertEqual(a.run(), 200)
+        self.assertEqual(len(a.slack_messages), 0)
+        self.assertEqual(len(a.state["prodDetect"]["pendingLogins"]), 2)
+        self.assertEqual(len(a.state["prodDetect"]["pendingFiles"]), 2)
+        cursor_after_run1 = parse_timestamp(a.state["prodDetect"]["cursor"])
+
+        # 2 回目（30 分後）：前半（prev_cursor より少し先）だけ読めて後半で 90 秒締め切りに達する
+        a.advance(minutes=30)
+        t_partial = cursor_after_run1 + timedelta(minutes=2)
+        a.prod_logs.append(ssh_accepted("partial-unreg", t_partial, fingerprint=UNKNOWN_FP))
+        run2_calls = 0
+
+        def partial_read_then_deadline(seg_start: datetime, seg_end: datetime, deadline: datetime | None) -> None:
+            nonlocal run2_calls
+            run2_calls += 1
+            if run2_calls == 1:
+                raise LogPageLimitError("log_page_limit")
+            if run2_calls == 3:
+                raise ProdDetectDeadlineError("prod_detect_deadline")
+
+        a.prod_logs_on_call = partial_read_then_deadline
+        self.assertEqual(a.run(), 500)
+        # 読めた分の未登録ログインと 30 分経過した busy は確定・通知されるが、pendingLogins と wait_package は持ち越す
+        self.assertEqual(len(a.slack_messages), 1)
+        aid1, rec1 = first_alert(a)
+        self.assertEqual(sorted(rec1["keys"]), ["partial-unreg", "pend-busy-p3"])
+        self.assertEqual(
+            sorted(pl["insertId"] for pl in a.state["prodDetect"]["pendingLogins"]),
+            ["pend-ld-p3", "pend-ssh-p3"],
+        )
+        self.assertEqual(
+            [pf["insertId"] for pf in a.state["prodDetect"]["pendingFiles"]],
+            ["pend-wait-p3"],
+        )
+        cursor_after_run2 = parse_timestamp(a.state["prodDetect"]["cursor"])
+        self.assertGreater(cursor_after_run2, cursor_after_run1)
+        self.assertLess(cursor_after_run2, a.now - timedelta(seconds=15))
+
+        # 3 回目（5 分後）：重なり区間（prev_cursor 以前）だけ読めて次で締め切りに達した場合も持ち越す
+        a.button_state["acks"][aid1] = format_utc(a.now)
+        a.advance(minutes=5)
+        run3_calls = 0
+
+        def overlap_only_then_deadline(seg_start: datetime, seg_end: datetime, deadline: datetime | None) -> None:
+            nonlocal run3_calls
+            run3_calls += 1
+            if run3_calls in (1, 2):
+                raise LogPageLimitError("log_page_limit")
+            if run3_calls == 4:
+                raise ProdDetectDeadlineError("prod_detect_deadline")
+
+        a.prod_logs_on_call = overlap_only_then_deadline
+        self.assertEqual(a.run(), 500)
+        self.assertEqual(len(a.slack_messages), 1)
+        self.assertEqual(
+            sorted(pl["insertId"] for pl in a.state["prodDetect"]["pendingLogins"]),
+            ["pend-ld-p3", "pend-ssh-p3"],
+        )
+        self.assertEqual(
+            [pf["insertId"] for pf in a.state["prodDetect"]["pendingFiles"]],
+            ["pend-wait-p3"],
+        )
+        self.assertEqual(parse_timestamp(a.state["prodDetect"]["cursor"]), cursor_after_run2)
+
+        # 4 回目（5 分後）：read_end まで読めた回で、遅延した accepted と package は解消し、未照合の logind だけ確定する
+        a.prod_logs_on_call = None
+        a.advance(minutes=5)
+        a.prod_logs.extend([
+            ssh_accepted("pend-acc-p3", t1, pid=811, recv_ts=a.now - timedelta(minutes=1)),
+            package_event("pend-pkg-p3", t1 - timedelta(seconds=30), "nginx-common:all", recv_ts=a.now - timedelta(minutes=1)),
+        ])
+        self.assertEqual(a.run(), 200)
+        self.assertEqual(len(a.slack_messages), 2)
+        self.assertEqual(a.state["prodDetect"]["pendingLogins"], [])
+        self.assertEqual(a.state["prodDetect"]["pendingFiles"], [])
+        all_keys = sorted(k for al in a.state["alerts"].values() for k in al["keys"])
+        self.assertEqual(all_keys, ["partial-unreg", "pend-busy-p3", "pend-ld-p3"])
+
+    # ログの欠けの Slack 送信が失敗したまま 30 分たっても、通知を送り終えるまで復旧扱いにしない
+    def test_ログの欠けのSlack送信が失敗したまま30分たっても通知を送り終えるまで復旧扱いにしない(self):
+        a = FakeApi()
+        a.prod_logs.append(heartbeat_event("hb-loss-retry-1", NOW - timedelta(minutes=1), lost=2))
+        a.slack_error = RuntimeError("slack_down")
+        self.assertEqual(a.run(), 500)
+        self.assertEqual((len(a.slack_messages), len(a.issues)), (0, 1))
+        self.assertIsNone(a.state["logLoss"]["notifiedAt"])
+
+        # 30 分後に Slack が復旧し正常ハートビートが届いた回：まず欠け通知を送り、まだ復旧扱いにしない
+        a.slack_error = None
+        a.advance(minutes=30)
+        a.prod_logs.append(heartbeat_event("hb-clean-retry-1", a.now - timedelta(minutes=1)))
+        self.assertEqual(a.run(), 200)
+        self.assertEqual(len(a.slack_messages), 1)
+        self.assertIn("journal から消えた: 2 件", a.slack_messages[0][1])
+        self.assertIn("logLoss", a.state)
+        self.assertIsNotNone(a.state["logLoss"]["notifiedAt"])
+        self.assertEqual(a.issues[0]["comments"], [])
+
+        # 次の回の正常ハートビートで初めて復旧完了になり、Issue に追記される
+        a.advance(minutes=5)
+        a.prod_logs.append(heartbeat_event("hb-clean-retry-2", a.now - timedelta(minutes=1)))
+        self.assertEqual(a.run(), 200)
+        self.assertEqual(len(a.slack_messages), 1)
+        self.assertNotIn("logLoss", a.state)
+        self.assertEqual(len(a.issues[0]["comments"]), 1)
+        self.assertIn("30 分間", a.issues[0]["comments"][0])
 
 
 def _load_main_module():

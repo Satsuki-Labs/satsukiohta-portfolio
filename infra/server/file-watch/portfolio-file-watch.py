@@ -1687,15 +1687,21 @@ def watch(args):
     for item, (check, pkg) in zip(items, checks):
         path = item["path"]
         if check == "busy":
+            prev_busy = busy_entries.get(path)
             new_busy = {"kind": item["kind"], "type": item["item_type"]}
             if item["since"] is not None:
                 new_busy["since"] = item["since"]
             if item["accounts"] is not None:
                 new_busy["accounts"] = item["accounts"]
-            if busy_entries.get(path) != new_busy:
+            if prev_busy != new_busy:
                 busy_entries[path] = new_busy
                 busy_changed = True
-            if item["from_busy"]:
+            accounts_escalated = (
+                prev_busy is not None
+                and prev_busy.get("accounts") != "added"
+                and new_busy.get("accounts") == "added"
+            )
+            if item["from_busy"] and not accounts_escalated:
                 continue
         elif path in busy_entries:
             del busy_entries[path]
