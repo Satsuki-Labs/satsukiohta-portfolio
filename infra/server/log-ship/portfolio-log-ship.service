@@ -22,6 +22,8 @@ RuntimeDirectoryPreserve=yes
 LogLevelMax=notice
 SyslogLevel=warning
 MemoryMax=64M
+# MemoryMax= はスワップ（zram）に移した分を数えず、zram も VM のメモリを使うため。
+MemorySwapMax=0
 # StateDirectory だけに書き込みを許し、権限とアクセス範囲を絞る。
 NoNewPrivileges=yes
 ProtectSystem=strict

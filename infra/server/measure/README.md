@@ -1,50 +1,81 @@
 # メモリ測定スクリプト
 
-メモリ 1GB の VM に、OS とミドルウェア（PostgreSQL 16、Nginx、Tailscale）を入れた状態で、アプリに使えるメモリがどれだけ残るかを測定するためのスクリプト群です。
+本番の VM（`portfolio-web`、メモリ 1GB）で、読み取りだけでメモリ使用量とメモリ上限の設定値を確認するためのスクリプト群です。IP アドレス、ホスト名、コマンドライン引数は表示しません。
 
 ## ファイル一覧
 
-- `setup-measure-vm.sh`
-  - **測定用 VM（`mem-test`）専用です。本番の VM では絶対に動かさないでください。**
-  - PostgreSQL 16、Nginx、Tailscale を導入し、測定用の仮設定を適用します（スワップは作りません。Tailscale にはログインしません）。
-  - `/etc/hostname` が `mem-test` でない場合はエラーで終了します。
-- `warm-up.sh`
-  - **測定用 VM（`mem-test`）専用です。本番の VM では絶対に動かさないでください。**
-  - Nginx（`http://127.0.0.1/`）への 50 回のリクエストと、PostgreSQL への `SELECT 1;` を 1 回実行し、軽く動かした状態を作ります。
-  - `/etc/hostname` が `mem-test` でない場合はエラーで終了します。
-- `measure-memory.sh`
-  - **本番の VM でも動かせます。** 読み取り専用で、ファイルの作成や設定の変更は一切行いません。
-  - 測定日時（UTC）、カーネル・CPU 数・稼働時間、`/proc/meminfo` の主要項目、`free -m`、systemd サービス別メモリ使用量（上位 15 件）、プロセス別 PSS（上位 15 件）を標準出力に表示します。
-  - 出力には IP アドレス、ホスト名、コマンドライン引数を含めません。
+- `measure-memory.sh`：その時点のシステム情報、`/proc/meminfo`、`free -m`、systemd サービス別の `memory.current`（上位 15 件）、プロセス別の PSS（上位 15 件）を表示する。`sudo` が必要。
+- `watch-memory.py`：指定した秒数（引数 1 つ。1〜86400。省略時は 600）、1 秒ごとに `/proc/meminfo` と `system.slice` 配下（`system-*.slice` 配下を含む）の `*.service` の `anon`・`oom_kill` を読み、最後に結果を表示する。Python 3.12 の標準ライブラリだけを使い、`root` でなくても動く。ファイルは書かず、外部のコマンドも実行しない。Ctrl+C で止めても、そこまでの結果を表示する。
 
-## 使い方
+## 本番の VM で測る手順
 
-### 1. 測定用 VM（`mem-test`）での測定
+すべてのジョブを手動で同時に開始する試験は、本番の VM では行いません。
+
+### 1. ふだんの状態を測る
 
 ```bash
-chmod +x setup-measure-vm.sh warm-up.sh measure-memory.sh
-
-# 状態 A（何も入れていない状態）を測る（起動から 5 分待機後）
-sudo ./measure-memory.sh > state-a.txt
-
-# ミドルウェアを導入・設定する
-sudo ./setup-measure-vm.sh
-
-# 状態 B（ミドルウェアを入れて何もしていない状態）を測る（5 分待機後）
-sudo ./measure-memory.sh > state-b.txt
-
-# 軽く動かす
-sudo ./warm-up.sh
-
-# 状態 C（軽く動かした後の状態）を測る（5 分待機後）
-sudo ./measure-memory.sh > state-c.txt
+sudo bash ~/server/measure/measure-memory.sh
 ```
 
-### 2. 本番の VM での測定
-
-本番の VM では `measure-memory.sh` だけを実行してください。
+### 2. 定期実行のジョブが動く間の最小を測る
 
 ```bash
-chmod +x measure-memory.sh
-sudo ./measure-memory.sh > prod-memory.txt
+python3 -I ~/server/measure/watch-memory.py 600
 ```
+
+600 秒の間に、使用率の取得、重要なファイルの監視、デプロイジョブなどが動きます。次の時間帯に測るときは、その時間を含む秒数を指定してください（どれも日本時間）。
+
+- 日次ジョブ：7:00〜10:00
+- バックアップ：10:30
+- 自動更新：2:00〜3:30
+
+SSH が切れると計測も止まるため、長い時間は分けて測ってください。また、1 秒より短い時間で終わるプロセスのピークは、読み取れないことがあります。
+
+強制終了の回数は、実際より少なく出ることがあります。強制終了でユニットが停止すると、次に読む前にカウンターが消えるためです。正確な記録は、カーネルのログで確認します。
+
+```bash
+sudo journalctl -k --since "-1 hour" --no-pager | grep "Killed process"
+```
+
+### 3. 上限が効いているか確認する
+
+8 つのユニット（`portfolio-daily@auto` と Nginx を含む）の `MemoryMax`、`MemorySwapMax`、`MemoryHigh` を表示します。
+
+```bash
+systemctl show -p Id,LoadState,MemoryMax,MemorySwapMax,MemoryHigh \
+  nginx.service \
+  portfolio-api.service \
+  portfolio-backup.service \
+  portfolio-daily@auto.service \
+  portfolio-deploy.service \
+  portfolio-metrics.service \
+  portfolio-file-watch.service \
+  portfolio-log-ship.service
+```
+
+期待する値は次のとおりです。
+
+| ユニット | `MemoryMax` | `MemorySwapMax` | `MemoryHigh` |
+|---|---|---|---|
+| `portfolio-api.service` | `67108864`（64M） | `0` | `infinity` |
+| `portfolio-file-watch.service` | `67108864`（64M） | `0` | `infinity` |
+| `portfolio-log-ship.service` | `67108864`（64M） | `0` | `infinity` |
+| `nginx.service` | `100663296`（96M） | `0` | `infinity` |
+| `portfolio-backup.service` | `100663296`（96M） | `0` | `infinity` |
+| `portfolio-daily@auto.service` | `100663296`（96M） | `0` | `infinity` |
+| `portfolio-deploy.service` | `100663296`（96M） | `0` | `infinity` |
+| `portfolio-metrics.service` | `100663296`（96M） | `0` | `infinity` |
+
+まだ配置していないユニットは、`LoadState=not-found` と表示され、上限は `infinity` になります。
+
+## 判断の基準
+
+空きの最小（`MemAvailable`）が 300MB 以上なら、構成を変えません。
+
+### 参考（検証用の VM での計測値）
+
+検証用の VM（`MemTotal` が 895MB）での参考値は次のとおりです。本番の VM では測っていません。
+
+- ふだんの状態：474〜508MB
+- すべてのジョブと負荷を重ねた状態：395MB
+- さらに `apt` によるパッケージの再インストールを重ねた状態：327MB

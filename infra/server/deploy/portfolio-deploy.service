@@ -18,8 +18,9 @@ LoadCredential=slack-relay-url
 LoadCredential=slack-relay-key
 LoadCredential=hc-ping-deploy
 Environment=GOMEMLIMIT=32MiB
-MemoryHigh=64M
 MemoryMax=96M
+# MemoryMax= はスワップ（zram）に移した分を数えず、zram も VM のメモリを使うため。
+MemorySwapMax=0
 # 配置先と専用の一時領域だけに書き込みを許す。
 NoNewPrivileges=yes
 ProtectSystem=strict

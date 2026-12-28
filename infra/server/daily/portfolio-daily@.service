@@ -19,8 +19,9 @@ LoadCredential=uptimerobot-api-key
 LoadCredential=cloudflare-api-token
 LoadCredential=honeypot-read-url
 Environment=GOMEMLIMIT=32MiB
-MemoryHigh=64M
 MemoryMax=96M
+# MemoryMax= はスワップ（zram）に移した分を数えず、zram も VM のメモリを使うため。
+MemorySwapMax=0
 # 通知スクリプトには専用の一時領域を使う。
 NoNewPrivileges=yes
 ProtectSystem=strict

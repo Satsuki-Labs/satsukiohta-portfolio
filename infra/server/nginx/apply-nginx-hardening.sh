@@ -98,8 +98,8 @@ fi
 printf '[OK] nginx reload: 守りを適用した状態で設定の読み直しに成功した\n'
 
 # systemd は drop-in の項目名の誤りを無視するため、有効になっている値を確認する。
-settings="$(systemctl show nginx.service -p OOMPolicy,Restart,StartLimitBurst,StartLimitIntervalUSec 2>/dev/null | sort | paste -sd ' ' || true)"
-expected="OOMPolicy=continue Restart=on-failure StartLimitBurst=5 StartLimitIntervalUSec=1min"
+settings="$(systemctl show nginx.service -p MemoryMax,MemorySwapMax,OOMPolicy,Restart,StartLimitBurst,StartLimitIntervalUSec 2>/dev/null | sort | paste -sd ' ' || true)"
+expected="MemoryMax=100663296 MemorySwapMax=0 OOMPolicy=continue Restart=on-failure StartLimitBurst=5 StartLimitIntervalUSec=1min"
 if [[ "${settings}" != "${expected}" ]]; then
   printf '[NG] nginx の設定値: 期待値=%s 実際=%s\n' "${expected}" "${settings:-不明}"
   exit 1

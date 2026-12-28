@@ -18,8 +18,9 @@ LoadCredential=slack-relay-key
 LoadCredential=hc-ping-backup
 # age は Go で実装されているため、ヒープの目標値を指定する。
 Environment=GOMEMLIMIT=32MiB
-MemoryHigh=64M
 MemoryMax=96M
+# MemoryMax= はスワップ（zram）に移した分を数えず、zram も VM のメモリを使うため。
+MemorySwapMax=0
 # 専用の一時領域だけに書き込みを許す。
 NoNewPrivileges=yes
 ProtectSystem=strict
