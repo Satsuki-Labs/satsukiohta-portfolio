@@ -180,7 +180,7 @@ func (j *job) update(ctx context.Context) error {
 		return err
 	}
 	target := fmt.Sprintf("%d-%s", latest.Release, latest.Commit)
-	if err := j.cleanupOtherStaged(target, int64(latest.Release)); err != nil {
+	if err := j.cleanupOtherStaged(target, latest.Release); err != nil {
 		return err
 	}
 	versions, err := j.versions()

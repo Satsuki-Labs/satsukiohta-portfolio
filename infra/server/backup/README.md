@@ -308,7 +308,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
      sudo /usr/local/sbin/portfolio-migrate.sh --dir /opt/portfolio/current/db/migrations
      ```
 
-   - 再構築のとき：手元のリポジトリの `db/` を使って適用します。
+   - 再構築のとき：公開中のリリースの commit（[`latest.json`](https://satsuki-labs.github.io/satsukiohta-portfolio/latest.json) の `commit`）をチェックアウトし、その `db/` を VM にコピーして適用します。`main` には、公開を承認していないマイグレーションが入っていることがあるためです。
 
      ```bash
      sudo bash ~/db/migrate.sh
