@@ -18,7 +18,7 @@
 ## 処理の流れ
 
 1. Nginx の確認用ソケット（`/run/portfolio-nginx-check.sock`）の `/nginx-status` が 204 を返すことを確認します。返らなければ、中断したデプロイが残っていても、何も変えずにエラーで終了します。手動のロールバックでも同じです。
-2. `latest.json` を取得し、対象が違う `.staged-*` と `migration-state.json` があれば削除します。公開中のリリース番号がすでに配置済みでなければ、対象と同じ `.staged-*` が残っている場合はそれを使い、なければアーカイブをダウンロードしてサイズ、SHA-256、展開した `VERSION` の commit、`site/index.html` を検証します。
+2. `latest.json` を取得し、公開中のリリースに置き換えられた古い `.staged-*` と `migration-state.json` があれば削除します（CDN が古い `latest.json` を返すことがあるため、公開中より番号が大きいものは残します）。公開中のリリース番号がすでに配置済みでなければ、対象と同じ `.staged-*` が残っている場合はそれを使い、なければアーカイブをダウンロードしてサイズ、SHA-256、展開した `VERSION` の commit、`site/index.html` を検証します。
 3. DB の `schema_migrations` の最大番号を確認します。`latest.json` の `migration` 以上なら、マイグレーションの処理（バックアップを含む）を飛ばし、`migration-state.json` があれば削除して手順 5 に進みます。
 4. 未適用のマイグレーションがあるときは、検証済みの一時ディレクトリを `releases/.staged-<番号>-<SHA>/` に移動し、`db/migrations/` の存在を確認してから次の順に進みます（`db/migrations/` がない古いリリースではバックアップも適用も行わずにエラーにします）。
    - `systemctl --no-ask-password start portfolio-backup.service` でバックアップを取り、終了まで待ちます。同じリリースで成功したバックアップは 24 時間使い回します。バックアップのユニットが動いて失敗したときは 6 時間待機します（その間に人が手動でバックアップを成功させていれば、次の実行で先に進みます）。
@@ -102,7 +102,7 @@ sudo journalctl -u portfolio-backup.service -n 50 --no-pager
    sudo /usr/local/sbin/portfolio-migrate.sh --dir /opt/portfolio/releases/<対象ディレクトリ>/db/migrations
    ```
 
-   `/usr/local/sbin/portfolio-migrate.sh` 自体も壊れている場合は、手元のリポジトリの `db/` を VM の `~/` にコピーして `sudo bash ~/db/migrate.sh` を実行します。
+   `/usr/local/sbin/portfolio-migrate.sh` 自体も壊れている場合は、手元のリポジトリの `db/` を VM の `~/` にコピーし、`sudo bash ~/db/migrate.sh --dir /opt/portfolio/releases/<対象ディレクトリ>/db/migrations` を実行します。`--dir` を付けないと、まだ公開を承認していないマイグレーションも適用されることがあります。
 4. タイマーを再開します。
 
 ## 止め方と戻し方

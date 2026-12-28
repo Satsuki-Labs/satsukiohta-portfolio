@@ -180,7 +180,7 @@ func (j *job) update(ctx context.Context) error {
 		return err
 	}
 	target := fmt.Sprintf("%d-%s", latest.Release, latest.Commit)
-	if err := j.cleanupOtherStaged(target); err != nil {
+	if err := j.cleanupOtherStaged(target, int64(latest.Release)); err != nil {
 		return err
 	}
 	versions, err := j.versions()
@@ -216,7 +216,7 @@ func (j *job) update(ctx context.Context) error {
 		migDir := filepath.Join(workDir, "db", "migrations")
 		info, err := os.Lstat(migDir)
 		if err != nil || !info.IsDir() {
-			return fmt.Errorf("マイグレーション %04d〜%04d が未適用ですが、アーカイブに db/migrations/ がありません", migration+1, *latest.Migration)
+			return fmt.Errorf("未適用のマイグレーションがありますが、アーカイブに db/migrations/ がありません（適用済み: %04d、必要: %04d）", migration, *latest.Migration)
 		}
 		if err := j.runMigration(ctx, target, latest, migDir, migration); err != nil {
 			return err

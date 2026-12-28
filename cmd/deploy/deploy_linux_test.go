@@ -822,6 +822,45 @@ func Test2つ目のマイグレーションに失敗してもやり直しで重�
 	}
 }
 
+func Test古いlatestが返っても進行中のマイグレーションの状態を失わない(t *testing.T) {
+	f := setup(t)
+	f.deploy(1)
+	bad := map[int64]string{f.baseMigration + 1: "INVALID SQL SYNTAX;\n"}
+	f.publishWithMigrations(2, bad)
+	f.runError()
+	f.runError()
+	f.checkSent(2, 1)
+
+	f.publish(1, "")
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkStaged(2, true)
+
+	f.publishWithMigrations(2, bad)
+	f.runError()
+	f.checkSent(2, 2)
+	if got := f.backupStartCount(); got != 1 {
+		t.Fatalf("バックアップ回数=%d、期待=1", got)
+	}
+	if got := f.downloadCount(); got != 2 {
+		t.Fatalf("ダウンロード回数=%d、期待=2", got)
+	}
+}
+
+func Test前回のバックアップが失敗していても開始できない失敗を通知する(t *testing.T) {
+	f := setup(t)
+	f.publishWithMigrations(1, map[int64]string{f.baseMigration + 1: "SELECT 1;\n"})
+	f.setBackupMode("fail")
+	f.runError()
+	f.checkSent(0, 0)
+
+	f.advance(7 * time.Hour)
+	f.setBackupMode("denied")
+	f.runError()
+	f.runError()
+	f.checkSent(1, 0)
+}
+
 func Test適用の後の起動確認に失敗するとプログラムだけが戻り適用した番号は残る(t *testing.T) {
 	f := setup(t)
 	f.dropLater("deploy_mig_rollback_keep")

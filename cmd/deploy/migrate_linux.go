@@ -120,17 +120,28 @@ func (j *job) clearMigrationState() error {
 	return syncPath(j.root)
 }
 
-// cleanupOtherStaged は、公開中のリリースと対象が違う .staged-* と migration-state.json を削除する。
-func (j *job) cleanupOtherStaged(target string) error {
+// supersededBy は、name（<番号>-<SHA>）が公開中のリリースに置き換えられたかを返す。
+// GitHub Pages の CDN は、公開の後もしばらく古い latest.json を返すことがある。
+// 公開中より番号が大きいものは、処理中のリリースなので置き換えられたとみなさない。
+func supersededBy(name, target string, release int64) bool {
+	if name == target {
+		return false
+	}
+	number, _, _ := strings.Cut(name, "-")
+	n, err := strconv.ParseInt(number, 10, 64)
+	return err != nil || n <= release
+}
+
+// cleanupOtherStaged は、公開中のリリースに置き換えられた .staged-* と migration-state.json を削除する。
+func (j *job) cleanupOtherStaged(target string, release int64) error {
 	entries, err := os.ReadDir(j.releasePath(""))
 	if err != nil {
 		return err
 	}
-	want := stagedPrefix + target
 	removed := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, stagedPrefix) && name != want {
+		if staged, ok := strings.CutPrefix(name, stagedPrefix); ok && supersededBy(staged, target, release) {
 			if err := os.RemoveAll(j.releasePath(name)); err != nil {
 				return err
 			}
@@ -155,7 +166,7 @@ func (j *job) cleanupOtherStaged(target string) error {
 		log.Printf("migration-state.json の内容が不正なため削除します: %v", err)
 		return j.clearMigrationState()
 	}
-	if s.Target != target {
+	if supersededBy(s.Target, target, release) {
 		return j.clearMigrationState()
 	}
 	return nil
@@ -276,6 +287,7 @@ func (j *job) ensureBackup(ctx context.Context, s *migrationState) error {
 		}
 	}
 
+	before, _ := j.backupStatus(ctx)
 	err := j.command(ctx, "", j.systemctl, "--no-ask-password", "start", "portfolio-backup.service")
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -291,8 +303,8 @@ func (j *job) ensureBackup(ctx context.Context, s *migrationState) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	// start が失敗したのに Result が success のままなら、ユニットを開始できていない（未配置や polkit 拒否）。
-	if stErr != nil || st.result == "success" {
+	// 終了時刻が変わっていなければ、バックアップは動いていない（ユニットが未配置、polkit の拒否など）。
+	if stErr != nil || st.result == "success" || st.exitAt.Equal(before.exitAt) {
 		return &migrationError{
 			err:       fmt.Errorf("バックアップのユニットを開始できませんでした: %w", err),
 			countable: true,

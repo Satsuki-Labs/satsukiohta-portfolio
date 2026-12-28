@@ -116,7 +116,8 @@ if (( dir_set == 0 )); then
   fi
   MIGRATIONS_DIR="${SCRIPT_DIR}/migrations"
 else
-  MIGRATIONS_DIR="${custom_dir}"
+  # 末尾に / があると、シンボリックリンクの検査がリンク先を見るため取り除く。
+  MIGRATIONS_DIR="${custom_dir%"${custom_dir##*[!/]}"}"
 fi
 
 if [[ -L "${MIGRATIONS_DIR}" || ! -d "${MIGRATIONS_DIR}" ]]; then
