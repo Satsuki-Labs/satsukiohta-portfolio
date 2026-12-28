@@ -4,12 +4,13 @@
 
 - **セキュリティ更新（`unattended-upgrades`）**：イメージの既定設定を生かしつつ、パッケージリストの更新（`apt update`）を JST 02:00 ごろ、セキュリティ更新の適用を JST 03:00 ごろに実行します。朝の定期処理や JST 00:10 の再起動と重ねません。
 - **条件付きの再起動（`portfolio-reboot.timer`）**：再起動が必要な日だけ、JST 00:10 に再起動します（条件を満たさない場合は翌日に持ち越します）。
-- **日次ヘルスチェック（`portfolio-health.timer`）**：JST 07:20 に更新の実行・失敗、パッケージ状態、再起動待ち、タイマー、ファイアウォール、失敗ユニット、入っていない更新、前日の訪問者数、重要なファイルの変更の監視、Cloudflare の IP アドレスの一覧、使われていないシークレットを確認し、結果を journal に残します。Slack への通知と死活監視は [`../notify/README.md`](../notify/README.md) を参照してください。
+- **日次ヘルスチェック（`portfolio-health.timer`）**：JST 07:20 に更新の実行・失敗、パッケージ状態、再起動待ち、タイマー、ファイアウォール、失敗ユニット、入っていない更新、前日の訪問者数、重要なファイルの変更の監視、Cloudflare の IP アドレスの一覧（違い）と取得・検証、使われていないシークレット、日次の取り込みを確認し、結果を journal に残します。Slack への通知と死活監視は [`../notify/README.md`](../notify/README.md) を参照してください。
   - 訪問者数は root から DB ロール `portfolio_health` で `visitor_counts` を参照します。前日（JST）の行があり、ハッシュ数が上限以内なら OK です。行がない場合、上限超過、DB 読み取り失敗は NG です。接続と SQL のタイムアウトはそれぞれ 5 秒です。
   - [重要なファイルの変更の監視](../file-watch/README.md)は、`portfolio-file-watch.timer` が active で、最後に成功した走査が 10 分以内なら OK です。どちらかを満たさなければ NG です。VM の起動から 10 分以内で、最後の成功が 10 分以上前のときは要確認になります。監視を配置していない VM では NG になるので、先に監視を配置します。
   - 入っていない更新は、件数と名前を、セキュリティ更新、`noble-updates`、Ubuntu 以外のリポジトリ（Tailscale など）に分けて出します。1 件でもあれば要確認です。扱いは「[入っていない更新が出たとき](#入っていない更新が出たとき)」を参照してください。
-  - Cloudflare の IP アドレスの一覧は、`portfolio-cloudflare-ips.py` が、公開されている一覧、ipset、保存ファイル、Nginx の設定を照合します。違いがあれば NG です。一覧を取得できないときは、最後の成功から 36 時間未満なら要確認、36 時間以上なら NG です。直し方は [`../firewall/README.md`](../firewall/README.md) の手順 7 を参照してください。
+  - Cloudflare の IP アドレスの一覧は、`portfolio-cloudflare-ips.py` が「Cloudflare の IP アドレスの一覧」（公開されている一覧、ipset、保存ファイル、Nginx の設定の違い）と「Cloudflare の IP アドレスの一覧の取得」（取得と検証の結果）の 2 つの項目に分けて出力します。前者は、違いがあるか VM の設定を読み取れなければ NG、公開されている一覧と比べられなければ要確認です。後者は、検証に通らなければ NG、取得できなければ、最後の成功から 36 時間未満なら要確認、36 時間以上なら NG です。直し方は [`../firewall/README.md`](../firewall/README.md) の手順 7 を参照してください。
   - 使われていないシークレットは、`/etc/credstore/` の直下にあって、`/etc/systemd/system/` のどのユニットの `LoadCredential=` にも書かれていないものです。あれば要確認です。ファイルの中身は開きません。扱いは「[使われていないシークレットが出たとき](#使われていないシークレットが出たとき)」を参照してください。
+  - 日次の取り込みは、`portfolio-import-status.py` が `/etc/portfolio/daily.env` を読み、root から DB ロール `portfolio_health` で `daily_job_runs` を参照して、前日（JST）の日次ジョブの結果を確認します。取り込めなかった日があれば要確認です。自動の取り込みの期間を過ぎた日があるか、日次ジョブが動いた記録がなければ NG です。対処は[日次ジョブの手順](../daily/README.md#取り込めなかったとき)を参照してください。日次ジョブが同じ内容を通知するため、この項目は Slack に送りません。この項目だけが NG のときは、`portfolio-health.sh` の終了コードも 0 です。
   - 確認する対象は変更しません。記録するのは、Cloudflare の一覧を最後に取得できた時刻（`/var/lib/portfolio-health/cloudflare-ips-last-success` の更新日時）だけです。
 
 VM のタイムゾーンは `Etc/UTC` のまま変更せず、systemd タイマーに `Asia/Tokyo` を指定して JST で動作させます。
@@ -23,10 +24,12 @@ VM のタイムゾーンは `Etc/UTC` のまま変更せず、systemd タイマ�
 - `portfolio-reboot.service`：`portfolio-reboot.sh` を実行する oneshot ユニット（`/etc/systemd/system/` に配置）
 - `portfolio-reboot.timer`：毎日 JST 00:10 に `portfolio-reboot.service` を動かすタイマー（`/etc/systemd/system/` に配置）
 - `portfolio-health.sh`：VM の状態を確認し結果を出力するスクリプト（`/usr/local/sbin/` に配置）
+- `portfolio-import-status.py`：`portfolio-health.sh` が、日次ジョブの前日の実行結果と手動での取り込みが必要な日の確認に使うプログラム（`/usr/local/sbin/` に配置）
+- `tests/test_import_status.py`：`portfolio-import-status.py` のテスト（Linux で root として実物の PostgreSQL に対して実行します。CI でも実行します）
 - [`../firewall/portfolio-cloudflare-ips.py`](../firewall/README.md)：`portfolio-health.sh` が、Cloudflare の IP アドレスの一覧の照合に使うプログラム（`/usr/local/sbin/` に配置）
 - `portfolio-health.service`：`portfolio-health.sh` を実行する oneshot ユニット（`/etc/systemd/system/` に配置）
 - `portfolio-health.timer`：毎日 JST 07:20 に `portfolio-health.service` を動かすタイマー（`/etc/systemd/system/` に配置）
-- `apply-updates.sh`：上記 10 ファイルを配置し、タイマーの反映と確認を行うスクリプト
+- `apply-updates.sh`：上記 11 ファイルを配置し、タイマーの反映と確認を行うスクリプト
 
 ## 実行時刻の一覧
 
@@ -164,7 +167,7 @@ SSH 接続に影響する変更はないため、自動ロールバックは使�
 ```bash
 sudo systemctl disable --now portfolio-reboot.timer portfolio-health.timer
 sudo rm -f /etc/systemd/system/portfolio-reboot.timer /etc/systemd/system/portfolio-reboot.service /etc/systemd/system/portfolio-health.timer /etc/systemd/system/portfolio-health.service
-sudo rm -f /usr/local/sbin/portfolio-reboot.sh /usr/local/sbin/portfolio-health.sh /usr/local/sbin/portfolio-cloudflare-ips.py
+sudo rm -f /usr/local/sbin/portfolio-reboot.sh /usr/local/sbin/portfolio-health.sh /usr/local/sbin/portfolio-cloudflare-ips.py /usr/local/sbin/portfolio-import-status.py
 sudo rm -rf /var/lib/portfolio-health
 sudo rm -f /etc/systemd/system/apt-daily.timer.d/portfolio.conf /etc/systemd/system/apt-daily-upgrade.timer.d/portfolio.conf
 sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/apt-daily.timer.d /etc/systemd/system/apt-daily-upgrade.timer.d

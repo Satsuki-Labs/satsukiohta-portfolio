@@ -19,6 +19,7 @@ now_epoch="$(date +%s)"
 ok_count=0
 warn_count=0
 ng_count=0
+import_ng=0
 
 report_ok() {
   ok_count=$((ok_count + 1))
@@ -425,33 +426,61 @@ check_file_watch() {
   fi
 }
 
-# 12. Cloudflare の IP アドレスの一覧（公開されている一覧、ipset、保存ファイル、Nginx の設定が同じか）
+# 12. Cloudflare の IP アドレスの一覧（違いと、取得・検証の結果を 2 項目に分けて出力する）
 check_cloudflare_ips() {
-  local label="Cloudflare の IP アドレスの一覧"
+  local list_label="Cloudflare の IP アドレスの一覧"
+  local fetch_label="Cloudflare の IP アドレスの一覧の取得"
   local program="/usr/local/sbin/portfolio-cloudflare-ips.py"
-  local out="" rc=0 level description
+  local out="" rc=0 line1="" line2=""
+  local list_rest="" list_level="" list_desc=""
+  local fetch_rest="" fetch_level="" fetch_desc=""
+  local -a lines=()
 
   if [[ ! -f "${program}" ]]; then
-    report_ng "${label}" "${program} が存在しない"
+    report_warn "${list_label}" "${program} が存在しないため照合できない"
+    report_ng "${fetch_label}" "${program} が存在しない"
     return
   fi
   out="$(/usr/bin/python3 -I "${program}" check)" || rc=$?
   if [[ "${rc}" -ne 0 ]]; then
-    report_ng "${label}" "${program} が異常終了した (exit=${rc})"
+    report_warn "${list_label}" "${program} が異常終了したため照合できない"
+    report_ng "${fetch_label}" "${program} が異常終了した (exit=${rc})"
     return
   fi
 
-  # 出力は「ok、warn、ng のどれか」<TAB>「説明」の 1 行。
-  level="${out%%$'\t'*}"
-  description="${out#*$'\t'}"
-  if [[ "${out}" != *$'\t'* || "${out}" == *$'\n'* || -z "${description}" ]]; then
-    level=""
+  # 出力は「list<TAB><ok|warn|ng><TAB><説明>」と「fetch<TAB><ok|warn|ng><TAB><説明>」の 2 行。
+  mapfile -t lines <<< "${out}"
+  if [[ -z "${out}" || "${#lines[@]}" -ne 2 ]]; then
+    report_warn "${list_label}" "${program} の出力の形が違うため照合できない"
+    report_ng "${fetch_label}" "${program} の出力の形が違う"
+    return
   fi
-  case "${level}" in
-    ok) report_ok "${label}" "${description}" ;;
-    warn) report_warn "${label}" "${description}" ;;
-    ng) report_ng "${label}" "${description}" ;;
-    *) report_ng "${label}" "${program} の出力の形が違う" ;;
+  line1="${lines[0]}"
+  line2="${lines[1]}"
+  if [[ "${line1}" == list$'\t'*$'\t'* && "${line2}" == fetch$'\t'*$'\t'* ]]; then
+    list_rest="${line1#list$'\t'}"
+    list_level="${list_rest%%$'\t'*}"
+    list_desc="${list_rest#*$'\t'}"
+    fetch_rest="${line2#fetch$'\t'}"
+    fetch_level="${fetch_rest%%$'\t'*}"
+    fetch_desc="${fetch_rest#*$'\t'}"
+  fi
+  if [[ ! "${list_level}" =~ ^(ok|warn|ng)$ || -z "${list_desc}" || "${list_desc}" == *$'\t'* || \
+        ! "${fetch_level}" =~ ^(ok|warn|ng)$ || -z "${fetch_desc}" || "${fetch_desc}" == *$'\t'* ]]; then
+    report_warn "${list_label}" "${program} の出力の形が違うため照合できない"
+    report_ng "${fetch_label}" "${program} の出力の形が違う"
+    return
+  fi
+
+  case "${list_level}" in
+    ok) report_ok "${list_label}" "${list_desc}" ;;
+    warn) report_warn "${list_label}" "${list_desc}" ;;
+    ng) report_ng "${list_label}" "${list_desc}" ;;
+  esac
+  case "${fetch_level}" in
+    ok) report_ok "${fetch_label}" "${fetch_desc}" ;;
+    warn) report_warn "${fetch_label}" "${fetch_desc}" ;;
+    ng) report_ng "${fetch_label}" "${fetch_desc}" ;;
   esac
 }
 
@@ -527,6 +556,44 @@ check_unused_credentials() {
   fi
 }
 
+# 14. 日次の取り込み（前日の日次ジョブの実行結果と、手動での取り込みが必要な日）
+check_import_status() {
+  local label="日次の取り込み"
+  local program="/usr/local/sbin/portfolio-import-status.py"
+  local out="" rc=0 level="" description=""
+
+  if [[ ! -f "${program}" ]]; then
+    import_ng=1
+    report_ng "${label}" "${program} が存在しない"
+    return
+  fi
+  out="$(/usr/bin/python3 -I "${program}")" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    import_ng=1
+    report_ng "${label}" "${program} が異常終了した (exit=${rc})"
+    return
+  fi
+
+  # 出力は「ok、warn、ng のどれか」<TAB>「説明」の 1 行。
+  level="${out%%$'\t'*}"
+  description="${out#*$'\t'}"
+  if [[ "${out}" != *$'\t'* || "${out}" == *$'\n'* || -z "${description}" || "${description}" == *$'\t'* ]]; then
+    level=""
+  fi
+  case "${level}" in
+    ok) report_ok "${label}" "${description}" ;;
+    warn) report_warn "${label}" "${description}" ;;
+    ng)
+      import_ng=1
+      report_ng "${label}" "${description}"
+      ;;
+    *)
+      import_ng=1
+      report_ng "${label}" "${program} の出力の形が違う"
+      ;;
+  esac
+}
+
 check_apt_stamp "パッケージ一覧の取得" update-stamp
 check_apt_stamp "更新の実行" upgrade-stamp
 check_unattended_log
@@ -541,11 +608,12 @@ check_visitors
 check_file_watch
 check_cloudflare_ips
 check_unused_credentials
+check_import_status
 
 printf 'portfolio-health: OK: %d / 要確認: %d / NG: %d\n' "${ok_count}" "${warn_count}" "${ng_count}"
 
 # Slack への通知と Healthchecks.io への ping は portfolio-run-report.sh が行う。
-
-if (( ng_count > 0 )); then
+# 「日次の取り込み」だけが NG のときは、終了コードを 0 にする。
+if (( ng_count > import_ng )); then
   exit 1
 fi

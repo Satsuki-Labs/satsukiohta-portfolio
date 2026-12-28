@@ -112,66 +112,90 @@ class CloudflareIpsTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, r"\A(ok|warn|ng)\t[^\t\n]+\n\Z")
-        level, description = result.stdout.rstrip("\n").split("\t")
-        return level, description
+        lines = result.stdout.splitlines()
+        self.assertTrue(result.stdout.endswith("\n"))
+        self.assertEqual(len(lines), 2, result.stdout)
+        rows = {}
+        for expected_kind, line in zip(("list", "fetch"), lines):
+            self.assertRegex(line, r"\A(list|fetch)\t(ok|warn|ng)\t[^\t\n]+\Z")
+            kind, level, description = line.split("\t")
+            self.assertEqual(kind, expected_kind)
+            rows[kind] = (level, description)
+        return rows
 
     def test_same_ranges_in_different_notation_are_ok(self):
-        """4 つが同じなら ok。順番と書き方だけが違う同じ範囲も、同じとみなす。"""
+        """4 つが同じなら list と fetch がどちらも ok。順番と書き方だけが違う同じ範囲も、同じとみなす。"""
         self.set_published(["2001:0DB8:000B:0:0:0:0:0/48", "2001:db8:a:0::/48"])
         self.set_nginx(["2001:DB8:B::/48", A])
-        level, _ = self.check()
-        self.assertEqual(level, "ok")
+        rows = self.check()
+        self.assertEqual(rows["list"][0], "ok")
+        self.assertEqual(rows["fetch"][0], "ok")
 
     def test_ranges_missing_from_either_side_are_ng(self):
-        """公開されている一覧にだけある範囲と、ipset にだけある範囲を、それぞれ ng で知らせる。"""
+        """公開されている一覧にだけある範囲と、ipset にだけある範囲を、それぞれ list の ng で知らせる。"""
         extra = [f"2001:db8:{number:x}::/48" for number in range(1, 8)]
         self.set_published([A, *extra])
-        level, description = self.check()
+        rows = self.check()
+        level, description = rows["list"]
         self.assertEqual(level, "ng")
+        self.assertEqual(rows["fetch"][0], "ok")
         shown = ", ".join(extra[:5])
         self.assertIn(f"公開されている一覧にだけある範囲 7 件（{shown} ほか 2 件）", description)
         self.assertIn(f"ipset にだけある範囲 1 件（{B}）", description)
         self.assertTrue(description.endswith("手順は infra/server/firewall/README.md の 7"), description)
 
     def test_difference_in_saved_file_or_nginx_is_ng(self):
-        """保存ファイルだけ、Nginx の設定だけが違うときも ng。"""
+        """保存ファイルだけ、Nginx の設定だけが違うときも list が ng。"""
         for name, setter in (("保存ファイル", self.set_saved), ("Nginx の設定", self.set_nginx)):
             with self.subTest(name):
                 setter([A, C])
-                level, description = self.check()
+                rows = self.check()
+                level, description = rows["list"]
                 self.assertEqual(level, "ng")
+                self.assertEqual(rows["fetch"][0], "ok")
                 self.assertIn(f"{name}が ipset と違う", description)
                 self.assertNotIn("公開されている一覧にだけ", description)
                 setter([A, B])
 
     def test_fetch_failure_becomes_ng_after_36_hours(self):
-        """取得の失敗は、最後の成功から 36 時間未満なら warn、36 時間以上なら ng。成功すると元に戻る。"""
-        self.assertEqual(self.check()[0], "ok")
+        """取得の失敗は fetch が 36 時間未満なら warn、36 時間以上なら ng。list は比べていないので warn。"""
+        rows = self.check()
+        self.assertEqual((rows["list"][0], rows["fetch"][0]), ("ok", "ok"))
         self.set_fetch_failure()
-        self.assertEqual(self.check(NOW + 24 * HOUR)[0], "warn")
-        self.assertEqual(self.check(NOW + 36 * HOUR - 1)[0], "warn")
-        self.assertEqual(self.check(NOW + 36 * HOUR)[0], "ng")
+        rows = self.check(NOW + 24 * HOUR)
+        self.assertEqual((rows["list"][0], rows["fetch"][0]), ("warn", "warn"))
+        rows = self.check(NOW + 36 * HOUR - 1)
+        self.assertEqual((rows["list"][0], rows["fetch"][0]), ("warn", "warn"))
+        rows = self.check(NOW + 36 * HOUR)
+        self.assertEqual((rows["list"][0], rows["fetch"][0]), ("warn", "ng"))
         self.set_published([A, B])
-        self.assertEqual(self.check(NOW + 48 * HOUR)[0], "ok")
+        rows = self.check(NOW + 48 * HOUR)
+        self.assertEqual((rows["list"][0], rows["fetch"][0]), ("ok", "ok"))
         self.set_fetch_failure()
-        self.assertEqual(self.check(NOW + 72 * HOUR)[0], "warn")
+        rows = self.check(NOW + 72 * HOUR)
+        self.assertEqual((rows["list"][0], rows["fetch"][0]), ("warn", "warn"))
 
     def test_local_differences_are_ng_even_without_published_list(self):
-        """取得か検証に失敗しても、ipset と保存ファイル、ipset と Nginx の設定の違いは ng。"""
+        """取得か検証に失敗しても、違いと取得の失敗が重なったときは両方の行に出る。"""
         self.check()
         self.set_saved([A])
         self.set_nginx([A, B, C])
-        for name, setter in (("取得", self.set_fetch_failure), ("検証", lambda: self.set_response("{}"))):
+        for name, setter, expected_fetch in (
+            ("取得", self.set_fetch_failure, "warn"),
+            ("検証", lambda: self.set_response("{}"), "ng"),
+        ):
             with self.subTest(name):
                 setter()
-                level, description = self.check(NOW + HOUR)
+                rows = self.check(NOW + HOUR)
+                level, description = rows["list"]
                 self.assertEqual(level, "ng")
                 self.assertIn("保存ファイルが ipset と違う", description)
                 self.assertIn("Nginx の設定が ipset と違う", description)
+                self.assertEqual(rows["fetch"][0], expected_fetch)
+                self.assertIn("公開されている一覧", rows["fetch"][1])
 
     def test_invalid_response_is_ng_and_keeps_last_success(self):
-        """検証に通らない応答は ng。応答の値は説明に出さず、最後の成功の時刻も変えない。"""
+        """検証に通らない応答は fetch が ng。list は比べていないので warn。応答の値は出さず最後の成功時刻も変えない。"""
         self.check()
         cases = {
             "0 件": response([]),
@@ -184,7 +208,9 @@ class CloudflareIpsTest(unittest.TestCase):
         for name, text in cases.items():
             with self.subTest(name):
                 self.set_response(text)
-                level, description = self.check(NOW + HOUR)
+                rows = self.check(NOW + HOUR)
+                self.assertEqual(rows["list"][0], "warn")
+                level, description = rows["fetch"]
                 self.assertEqual(level, "ng")
                 self.assertIn("検証に通らない", description)
                 for value in ("fd00", "2001:", "not"):

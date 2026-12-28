@@ -66,7 +66,7 @@ DECLARE
     '日次ジョブ用ロールは、履歴と使用率の確定値を参照できるが、件数の 2 つのテーブルと参照テーブルは参照できない',
     '日次ジョブ用ロールは、6 つのテーブルのどれも書き換えと削除ができず、参照テーブルに行を追加できない',
     'API は、6 つのテーブルを参照できるが、追加も書き換えも削除もできない',
-    '使用率の取得用、日次ヘルスチェック用、デプロイ用のロールは、6 つのテーブルを参照も追加もできない',
+    '使用率の取得用とデプロイ用のロールは 6 つのテーブルを参照も追加もできず、日次ヘルスチェック用のロールは daily_job_runs の許可された 5 カラムだけを読めて、ほかと書き込みは拒否される',
     '対象日が JST で当日以降の履歴は追加できず（23514）、前日の履歴は追加できる'
   ];
   failures text[] := array_fill(NULL::text, ARRAY[18]);
@@ -296,12 +296,32 @@ BEGIN
       ) AS s(statement, state)
     UNION ALL
     SELECT 17, row_number() OVER (), role_name, s.statement, '42501', NULL
-    FROM unnest(ARRAY['portfolio_metrics', 'portfolio_health', 'portfolio_deploy']) AS role_name,
+    FROM unnest(ARRAY['portfolio_metrics', 'portfolio_deploy']) AS role_name,
       unnest(all_tables) AS table_name,
       LATERAL (VALUES
         (format('SELECT count(*) FROM %I', table_name)),
         (format('INSERT INTO %I DEFAULT VALUES', table_name))
       ) AS s(statement)
+    UNION ALL
+    SELECT 17, 100 + row_number() OVER (), 'portfolio_health', s.statement, '42501', NULL
+    FROM unnest(all_tables) AS table_name,
+      LATERAL (VALUES
+        (format('SELECT count(*) FROM %I', table_name)),
+        (format('INSERT INTO %I DEFAULT VALUES', table_name))
+      ) AS s(statement)
+    WHERE table_name <> 'daily_job_runs'
+    UNION ALL
+    SELECT 17, 200 + row_number() OVER (), 'portfolio_health', s.statement, s.state, NULL
+    FROM (VALUES
+      ('SELECT count(*) >= 0 FROM (SELECT task, target_date, event, occurred_at, failure_reason FROM daily_job_runs) AS t', '00000'),
+      ('SELECT * FROM daily_job_runs', '42501'),
+      ('SELECT daily_job_run_id FROM daily_job_runs', '42501'),
+      ('SELECT started_run_id FROM daily_job_runs', '42501'),
+      ('SELECT job_version FROM daily_job_runs', '42501'),
+      ('INSERT INTO daily_job_runs DEFAULT VALUES', '42501'),
+      ('UPDATE daily_job_runs SET task = task', '42501'),
+      ('DELETE FROM daily_job_runs', '42501')
+    ) AS s(statement, state)
     ORDER BY test_no, step_no
   LOOP
     EXECUTE format('SET LOCAL ROLE %I', r.role_name);

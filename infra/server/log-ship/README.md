@@ -30,7 +30,7 @@ journal の `MESSAGE` 本文をそのまま送ることはせず、送信元（`
 - `sudo` のコマンド引数、`PWD`、`ENV`
 - `/var/log/apt/history.log`
 - `iptables` ログの `MAC` 項目
-- 日次ヘルスチェックの字下げした詳細行、URL、数字を含む 20 文字以上の英数字列（`[伏せ字]` に置換）
+- 日次ヘルスチェックの字下げした詳細行、URL、IPv4・IPv6 のアドレスと範囲、数字を含む 20 文字以上の英数字列（`[伏せ字]` に置換。切り詰める前に置換）
 - `portfolio-log-ship` 自身のログと、Google ゲストエージェントのログ（事前に `disable-guest-agent-logging.sh` で無効化）
 
 ## 適用

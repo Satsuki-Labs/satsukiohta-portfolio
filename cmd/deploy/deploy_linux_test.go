@@ -499,3 +499,151 @@ func Testアーカイブの照合に成功したときだけSHA256を出力す�
 		}
 	})
 }
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	origWriter := log.Writer()
+	origFlags := log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(origWriter)
+		log.SetFlags(origFlags)
+	})
+	return &buf
+}
+
+func countLogLine(output, want string) int {
+	count := 0
+	for _, line := range strings.Split(output, "\n") {
+		if line == want {
+			count++
+		}
+	}
+	return count
+}
+
+func Testロールバック失敗のログは一度だけ出て復旧後にrolled_backが出る(t *testing.T) {
+	f := setup(t)
+	buf := captureLog(t)
+	f.deploy(1)
+	f.failHealth(1, 2)
+	f.publish(2, "")
+	for range 3 {
+		f.runError()
+	}
+	if got := countLogLine(buf.String(), f.name(2)+": failed"); got != 1 {
+		t.Fatalf("failed 行=%d 件、期待=1 件\n%s", got, buf.String())
+	}
+	f.failHealth(2)
+	f.runOK()
+	if got := countLogLine(buf.String(), f.name(2)+": failed"); got != 1 {
+		t.Fatalf("復旧後の failed 行=%d 件、期待=1 件\n%s", got, buf.String())
+	}
+	if got := countLogLine(buf.String(), f.name(2)+": rolled_back"); got != 1 {
+		t.Fatalf("rolled_back 行=%d 件、期待=1 件\n%s", got, buf.String())
+	}
+}
+
+func Test戻り先がないときのfailedログは一度だけ出る(t *testing.T) {
+	f := setup(t)
+	buf := captureLog(t)
+	f.failHealth(1)
+	f.publish(1, "")
+	f.runError()
+	f.runError()
+	f.failHealth()
+	f.runOK()
+	if got := countLogLine(buf.String(), f.name(1)+": failed"); got != 1 {
+		t.Fatalf("failed 行=%d 件、期待=1 件\n%s", got, buf.String())
+	}
+}
+
+func TestSlack送信に失敗し続けてもfailedログは一度だけ出る(t *testing.T) {
+	f := setup(t)
+	buf := captureLog(t)
+	f.deploy(1)
+	must(t, os.WriteFile(filepath.Join(f.root, "slack-down"), nil, 0600))
+	f.failHealth(1, 2)
+	f.publish(2, "")
+	for range 3 {
+		f.runError()
+	}
+	if got := countLogLine(buf.String(), f.name(2)+": failed"); got != 1 {
+		t.Fatalf("failed 行=%d 件、期待=1 件\n%s", got, buf.String())
+	}
+	f.checkSent(1, 1)
+	must(t, os.Remove(filepath.Join(f.root, "slack-down")))
+	f.failHealth(2)
+	f.runOK()
+}
+
+func Test手動ロールバックの失敗は次の定期実行でfailedログが一度だけ出る(t *testing.T) {
+	f := setup(t)
+	buf := captureLog(t)
+	f.deploy(1)
+	f.deploy(2)
+	f.failHealth(1, 2)
+	if err := run(f.Context(), f.config, []string{"rollback", f.name(1)}); err == nil {
+		t.Fatal("失敗するはずの手動ロールバックが成功しました")
+	}
+	if got := countLogLine(buf.String(), f.name(1)+": failed"); got != 0 {
+		t.Fatalf("手動実行で failed 行が出ました: %d 件\n%s", got, buf.String())
+	}
+	f.runError()
+	f.runError()
+	if got := countLogLine(buf.String(), f.name(1)+": failed"); got != 1 {
+		t.Fatalf("定期実行での failed 行=%d 件、期待=1 件\n%s", got, buf.String())
+	}
+	f.failHealth()
+	f.runOK()
+}
+
+func Test成功と通常のロールバックではfailedログが出ない(t *testing.T) {
+	f := setup(t)
+	buf := captureLog(t)
+	f.deploy(1)
+	f.failHealth(2)
+	f.deploy(2)
+	if strings.Contains(buf.String(), ": failed") {
+		t.Fatalf("不要な failed 行が出ました:\n%s", buf.String())
+	}
+	if got := countLogLine(buf.String(), f.name(1)+": succeeded"); got != 1 {
+		t.Fatalf("succeeded 行=%d 件、期待=1 件", got)
+	}
+	if got := countLogLine(buf.String(), f.name(2)+": rolled_back"); got != 1 {
+		t.Fatalf("rolled_back 行=%d 件、期待=1 件", got)
+	}
+}
+
+func Test状態ファイルは6項目とfailure_logged付き7項目を読める(t *testing.T) {
+	target := "1-" + strings.Repeat("a", 40)
+	prev := "/opt/portfolio/releases/0-" + strings.Repeat("b", 40)
+	base := fmt.Sprintf(`"deploy_id":1,"target":%q,"previous":%q,"phase":"rolling_back","manual":false,"alerted":false`, target, prev)
+
+	s, err := parseState([]byte("{" + base + "}"))
+	must(t, err)
+	if s.FailureLogged {
+		t.Fatal("6 項目のファイルで FailureLogged が true になりました")
+	}
+	for _, want := range []bool{false, true} {
+		s, err = parseState([]byte(fmt.Sprintf("{%s,\"failure_logged\":%t}", base, want)))
+		must(t, err)
+		if s.FailureLogged != want {
+			t.Fatalf("FailureLogged=%t、期待=%t", s.FailureLogged, want)
+		}
+	}
+	invalid := []string{
+		fmt.Sprintf(`{"deploy_id":1,"target":%q,"previous":%q,"phase":"rolling_back","manual":false}`, target, prev),
+		"{" + base + `,"extra":true}`,
+		"{" + base + `,"failure_logged":"true"}`,
+		"{" + base + `,"failure_logged":null}`,
+		"{" + base + `,"failure_logged":true,"extra":true}`,
+	}
+	for _, raw := range invalid {
+		if _, err := parseState([]byte(raw)); err == nil {
+			t.Fatalf("不正な状態ファイルを受け入れました: %s", raw)
+		}
+	}
+}
