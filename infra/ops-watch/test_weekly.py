@@ -976,6 +976,30 @@ class WeeklyReliabilityAndHeartbeatTest(unittest.TestCase):
         self.assertEqual(api.run(), 200)
         self.assertEqual(api.weekly_slack_messages, [])
 
+    def test_5時より前に処理を終えても当日の5時に前日の分を数える(self):
+        state = weekly.empty_weekly_state(jst_dt(2026, 12, 23))
+        state["report"]["lastWeek"] = "2026-12-14"
+        state["days"] = _make_counted_week(date(2026, 12, 7)) | _make_counted_week(date(2026, 12, 14)) | {
+            d: rec for d, rec in _make_counted_week(date(2026, 12, 21)).items() if d < "2026-12-23"
+        }
+        cfg = parse_env(BASE_ENV)
+
+        def next_at(now):
+            return weekly._compute_next_action_at(cfg, state, None, now)
+
+        self.assertEqual(next_at(jst_dt(2026, 12, 24, 3)), jst_dt(2026, 12, 24, 5))
+        self.assertEqual(next_at(jst_dt(2026, 12, 23, 6)), jst_dt(2026, 12, 24, 5))
+
+    def test_費用のしきい値を読めなければ確認できなかったと書く(self):
+        api = FakeWeeklyApi(now=jst_dt(2026, 12, 28, 9, 40))
+        api.weekly_state = weekly.empty_weekly_state(jst_dt(2026, 12, 1))
+        api.weekly_state["days"] = _make_counted_week(date(2026, 12, 21))
+        api.weekly_generation = 1
+        api.month_state_error = make_http_error(503)
+        self.assertEqual(api.run(), 200)
+        text = "\n".join(b["text"]["text"] for b in api.weekly_slack_messages[0][2])
+        self.assertIn("費用のしきい値: 超過したかを確認できませんでした", text)
+
     def test_送信の後の保存に失敗したらIssueを閉じず次の実行で読み直す(self):
         old = format_utc(jst_dt(2026, 12, 23))
         api = FakeWeeklyApi(now=jst_dt(2026, 12, 28, 9, 40))

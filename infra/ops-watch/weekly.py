@@ -1918,6 +1918,7 @@ def build_weekly_report(
     late_notice: bool = False,
     missed_weeks: list[str] | None = None,
     resend_notice: bool = False,
+    thresholds_failed: bool = False,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[int]]:
     """週次レポートの Slack 文面とクローズ候補を返す。
 
@@ -2011,6 +2012,8 @@ def build_weekly_report(
             )
     if open_issues is None:
         unreadable_lines.append("• オープン中の Issue: 一覧を確認できませんでした")
+    if thresholds_failed:
+        unreadable_lines.append("• 費用のしきい値: 超過したかを確認できませんでした")
 
     # 続いている問題（ops-state.json）
     ongoing_labels: list[str] = []
@@ -2080,7 +2083,9 @@ def build_weekly_report(
             f"• 日次サマリーの NG（{latest_daily_date}）: {'、'.join(unique_ng[:10])}"
             + (f" ほか {len(unique_ng) - 10} 件" if len(unique_ng) > 10 else "")
         )
-    if recurring_outage and not ongoing_outage:
+    # 続いているサイト停止は、上の「続いている問題」で数えている。自動停止とは別の問題なので、両方載せる。
+    show_recurring = recurring_outage and not (ongoing_outage and outage.get("stage") != "guard")
+    if show_recurring:
         action_lines.append(
             f"• 繰り返しているサイト停止（{outage_count} 回）: Claude に調査を依頼してください"
         )
@@ -2094,7 +2099,7 @@ def build_weekly_report(
         + len(ongoing_labels)
         + len(expiries)
         + (1 if ng_items else 0)
-        + (1 if recurring_outage and not ongoing_outage else 0)
+        + (1 if show_recurring else 0)
         + (1 if record_progress is not None and record_progress["days"] >= RECORD_TARGET_DAYS else 0)
     )
 
@@ -2437,10 +2442,11 @@ def _compute_next_action_at(
     mon, sun = last_finished_week(now)
     _, sun_end = day_bounds_utc(sun.isoformat())
     today_jst = now.astimezone(JST).date()
-    next_day = today_jst + timedelta(days=1)
     next_count_at = datetime(
-        next_day.year, next_day.month, next_day.day, DAY_COUNT_HOUR_JST, 0, 0, tzinfo=JST
+        today_jst.year, today_jst.month, today_jst.day, DAY_COUNT_HOUR_JST, 0, 0, tzinfo=JST
     ).astimezone(timezone.utc)
+    if now >= next_count_at:
+        next_count_at += timedelta(days=1)
     candidates.append(next_count_at)
 
     # 未完了の日次集計があれば 5 分後（失敗単位は retryAt）
@@ -2450,12 +2456,16 @@ def _compute_next_action_at(
         today_jst - timedelta(days=MAX_RETRY_AGE_DAYS),
     )
     days_map = weekly_state.get("days") or {}
+    prod_blocked = False
     d = start_date
     while d < today_jst:
         d_str = d.isoformat()
         if is_counting_day_ready(d_str, now):
             day_data = days_map.get(d_str) or {}
             for src in enabled_sources:
+                # 本番環境のログは日の順に数えるので、前の日のやり直しを待つ間は、後の日を数えない。
+                if src == "prod" and prod_blocked:
+                    continue
                 rec = day_data.get(src)
                 if rec is None:
                     return now
@@ -2463,6 +2473,7 @@ def _compute_next_action_at(
                     retry_raw = rec.get("retryAt")
                     if isinstance(retry_raw, str):
                         candidates.append(parse_timestamp(retry_raw))
+                        prod_blocked = prod_blocked or src == "prod"
         d += timedelta(days=1)
 
     if sun_end > enabled_at and report.get("lastWeek") != mon.isoformat():
@@ -2669,6 +2680,7 @@ def _run_daily_counting(
 
     acked_keys = _acked_finding_keys_from_state(watch.state)
     gh_token = notify_cfg.get("github_token") if isinstance(notify_cfg, dict) else None
+    gh_settings_token = notify_cfg.get("github_settings_token") if isinstance(notify_cfg, dict) else None
     cf_token = notify_cfg.get("cloudflare_api_token") if isinstance(notify_cfg, dict) else None
     hc_key = notify_cfg.get("healthchecks_api_key") if isinstance(notify_cfg, dict) else None
 
@@ -2778,7 +2790,7 @@ def _run_daily_counting(
                         cfg,
                         watch.api,
                         date_str=d_str,
-                        token=gh_token,
+                        token=gh_settings_token or gh_token,
                         deadline=deadline,
                     )
                 else:
@@ -2963,10 +2975,14 @@ def _maybe_send_report(
         return state, generation
 
     month_state: dict[str, Any] | None = None
+    month_state_failed = False
     try:
         month_state = watch.api.read_month_state_weekly(deadline=deadline)
-    except Exception:
-        month_state = None
+    except Exception as exc:
+        watch.log(f"WARN: weekly_read_month_state {type(exc).__name__}")
+        month_state_failed = True
+        if is_monday and now < force_at:
+            return state, generation
     new_thresholds, next_thresholds = _diff_thresholds(state, month_state)
 
     sending = report.get("sending")
@@ -2997,6 +3013,7 @@ def _maybe_send_report(
         late_notice=late_notice,
         missed_weeks=missed_weeks,
         resend_notice=is_resend,
+        thresholds_failed=month_state_failed,
     )
 
     if watch.now() >= watch.started + timedelta(seconds=WEEKLY_SEND_CUTOFF_SECONDS):
