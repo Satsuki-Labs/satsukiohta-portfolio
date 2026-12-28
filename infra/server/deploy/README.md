@@ -85,7 +85,7 @@ systemctl show portfolio-deploy.service -p ActiveState
 sudo systemctl enable --now portfolio-deploy.timer
 ```
 
-デプロイジョブの変更を戻す場合は、手元の PC で以前の commit を checkout して実行ファイルをビルドし、`infra/server/` を VM にコピーし直してから、`apply-deploy.sh` を実行します。
+デプロイジョブの変更を戻す場合は、先に上の手順で定期実行を止め、サービスの終了と、`/opt/portfolio/deploy-state.json` がないことを確認します。`failure_logged` を含む `deploy-state.json` が残っていると、この項目に対応していないバージョンは読み込めず、エラーで終了します。残っている場合は、このファイルだけを削除せず、現在のデプロイジョブで復旧させるか、[`current` を手で切り替える場合](#current-を手で切り替える場合)の手順で、稼働するバージョンに切り替えます。その後、手元の PC で以前の commit を checkout して実行ファイルをビルドし、`infra/server/` を VM にコピーし直してから、`apply-deploy.sh` を実行します。
 
 Nginx の設定を、確認用ソケットを追加する前に戻す場合は、デプロイジョブも同じ commit に戻します。Nginx だけを戻すと、デプロイジョブは何も適用せずエラーで終了します。先に上の手順で定期実行を止め、Nginx、デプロイジョブの順に戻します。戻している間は、リリースの公開を承認しません。戻したデプロイジョブは `assets/_astro/` にファイルを追加しないため、その間に適用したバージョンは、設定を新しくした後も CSS が 404 になります。その場合は、使用中のバージョンを指定して[手動のロールバック](#手動のロールバック)を実行すると、ファイルが追加されます。
 
