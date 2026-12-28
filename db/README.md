@@ -29,6 +29,7 @@
 - `migrations/0021_add_honeypot_task.sql`：日次ジョブの履歴に処理名 `honeypot` を追加
 - `migrations/0022_create_honeypot_references.sql`：分類名と表示名を管理する `honeypot_network_types`、`honeypot_bot_families`、`honeypot_ssh_clients`、`honeypot_attack_types`、`honeypot_command_names`、`honeypot_days_seen_ranges`、`honeypot_session_count_ranges` と、変更日・変更した分類・変更内容を管理する `honeypot_ruleset_versions` を作成。国は `countries` を共用
 - `migrations/0023_create_honeypot_counts.sql`：分類別・時間別・攻撃の種類別・種類の組別のセッション数（`honeypot_session_counts`、`honeypot_hourly_session_counts`、`honeypot_attack_type_counts`、`honeypot_attack_type_pair_counts`）、コマンドの実行回数（`honeypot_command_counts`）、送信元数（`honeypot_source_counts`）、受付秒数・ログイン失敗回数・分類バージョン（`honeypot_daily_summaries`）を日別に保存
+- `migrations/0024_grant_daily_job_runs_health.sql`：日次ヘルスチェックから前日の実行結果と未取り込み日を確認するため、`portfolio_health` に `daily_job_runs` の 5 カラム（`task`・`target_date`・`event`・`occurred_at`・`failure_reason`）の SELECT だけを付与
 - `tests/test-deploys.sh`：`deploys` の制約と権限（16 項目）を 1 トランザクション内で検証し `ROLLBACK` するテストスクリプト（本番では実行しない）
 - `tests/test-visitors-usage.sh`：使用率と訪問者数の制約と権限を検証するテスト（15 項目、本番では実行しない）
 - `tests/test-daily-job.sh`：日次ジョブの履歴と日次の集計のテーブルの制約と権限を検証するテスト（18 項目、本番では実行しない）
@@ -46,7 +47,7 @@
 | `portfolio_api` | デプロイ履歴・使用率・日次ジョブの履歴・日次の集計・ダウンと復旧・死活監視の確定値・Cloudflare の統計・ハニーポットの確定値・防御レイヤーの取得可否期間・参照テーブルの参照と、訪問者数の参照・追加 |
 | `portfolio_metrics` | 使用率とロードアベレージの追加。計測時刻は DB が設定 |
 | `portfolio_daily` | 日次集計のための使用率の参照と保存期間を過ぎた行の削除、応答時間の参照・追加・削除、日次ジョブの履歴・ダウンと復旧・使用率と死活監視の確定値の参照・追加、処理時間ごとのリクエスト数、本番のサーバーと Cloudflare でのブロック数、Cloudflare のステータスコード別の件数、ハニーポットの確定値の追加 |
-| `portfolio_health` | root で動く日次ヘルスチェックからの訪問者数の参照 |
+| `portfolio_health` | root で動く日次ヘルスチェックからの訪問者数と、日次ジョブの履歴の 5 カラムの参照 |
 | `portfolio_backup` | [毎日のバックアップ](../infra/server/backup/README.md)での全テーブルの参照 |
 
 DB `portfolio` では `PUBLIC` の権限をすべて外し、処理用ロールには `CONNECT` だけを付与します。例外は `portfolio_backup` で、テーブルを増やしたときの付与漏れでバックアップが失敗しないよう、定義済みロールの `pg_read_all_data` も付与します。処理用ロールは通常のテーブルも一時テーブルも作成できません。

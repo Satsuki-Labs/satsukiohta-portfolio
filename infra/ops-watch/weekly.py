@@ -168,7 +168,9 @@ HEALTH_ITEM_NAMES = frozenset({
     "訪問者数",
     "重要なファイルの変更の監視",
     "Cloudflare の IP アドレスの一覧",
+    "Cloudflare の IP アドレスの一覧の取得",
     "使われていないシークレット",
+    "日次の取り込み",
 })
 
 CERT_PATH_DISPLAY_NAMES = {
@@ -185,6 +187,7 @@ UNIMPLEMENTED_CONDITION_LABELS = {
     "reboot_pending": "再起動待ち（7 日連続）",
     "cf_ip_mismatch": "Cloudflare の IP アドレスの一覧の違い",
     "cf_ip_fetch_failed": "Cloudflare の IP アドレスの一覧の取得失敗（7 日連続）",
+    "import_deadline": "取り込めない日の期限（残り 7 日以下）",
     "expiry_under_7d": "証明書・URL の期限（残り 7 日未満）",
     "disk_over_90": "ディスク使用率 90% 超",
     "file_watch_ng": "重要なファイルの変更の監視 NG",
@@ -561,6 +564,10 @@ def _sanitize_health_lines(raw_lines: Any) -> list[dict[str, Any]]:
         cm = _COUNT_PREFIX_RE.match(desc)
         if cm is not None:
             entry["count"] = int(cm.group(1))
+        if safe_name == "日次の取り込み":
+            dm = _REMAINING_DAYS_RE.search(desc)
+            if dm is not None:
+                entry["days"] = int(dm.group(1))
         result.append(entry)
     return result
 
@@ -709,9 +716,35 @@ def evaluate_unimplemented_conditions(day_records: list[dict[str, Any]]) -> dict
                 7,
                 d_str,
             )
-            cf_levels = by_name.get("Cloudflare の IP アドレスの一覧", [])
-            update_instant("cf_ip_mismatch", "NG" in cf_levels, d_str)
-            update_streak("cf_ip_fetch_failed", "要確認" in cf_levels, 7, d_str)
+            if "Cloudflare の IP アドレスの一覧の取得" in by_name:
+                cf_list_levels = by_name.get("Cloudflare の IP アドレスの一覧", [])
+                if "NG" in cf_list_levels:
+                    update_instant("cf_ip_mismatch", True, d_str)
+                elif "要確認" not in cf_list_levels:
+                    update_instant("cf_ip_mismatch", False, d_str)
+                # 「要確認」の日は比べられていないため、継続中の状態を変えない。
+                cf_fetch_levels = by_name.get("Cloudflare の IP アドレスの一覧の取得", [])
+                update_streak(
+                    "cf_ip_fetch_failed",
+                    ("要確認" in cf_fetch_levels or "NG" in cf_fetch_levels),
+                    7,
+                    d_str,
+                )
+            else:
+                # 前のバージョンの要約（一覧の取得の行がない）は、元の判定で数える。
+                cf_levels = by_name.get("Cloudflare の IP アドレスの一覧", [])
+                update_instant("cf_ip_mismatch", "NG" in cf_levels, d_str)
+                update_streak("cf_ip_fetch_failed", "要確認" in cf_levels, 7, d_str)
+
+            has_import_deadline = any(
+                isinstance(item, dict)
+                and item.get("name") == "日次の取り込み"
+                and item.get("level") == "NG"
+                and _is_non_bool_int(item.get("days"))
+                and item["days"] <= 7
+                for item in daily["health"].get("lines") or []
+            )
+            update_instant("import_deadline", has_import_deadline, d_str)
             update_instant("file_watch_ng", "NG" in by_name.get("重要なファイルの変更の監視", []), d_str)
 
         if isinstance(daily.get("cert_check"), dict):

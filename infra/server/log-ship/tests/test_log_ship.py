@@ -797,6 +797,50 @@ class LogShipTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.mock.entries_for("portfolio-daily"), [])
 
+    def test_daily_summary_redacts_ips_before_truncating_and_keeps_times_and_versions(self):
+        """毎日の要約では IPv4・IPv6 のアドレスと範囲を切り詰める前に伏せ、時刻・日付・件数・バージョン番号は残す。"""
+        self.init_state()
+        padding = "あ" * 285
+        self.append_journal(
+            self.make_entry(
+                _UID="0",
+                _SYSTEMD_UNIT="portfolio-health.service",
+                MESSAGE=(
+                    "portfolio-health: [NG] Cloudflare の IP アドレスの一覧: "
+                    "2026-12-28 07:20:00 1.2.3 3 件 "
+                    "2001:db8:a::/48, 2001:db8:b::1, 10.0.0.1, 10.0.0.0/24 "
+                    "2001:db8::1. 2001:db8::2: 2001:db8:d::: tail"
+                ),
+            ),
+            self.make_entry(
+                _UID="0",
+                _SYSTEMD_UNIT="portfolio-health.service",
+                MESSAGE=f"portfolio-health: [NG] 境界: {padding}2001:db8:c::/48",
+            ),
+            self.make_entry(
+                _UID="0",
+                _SYSTEMD_UNIT="portfolio-health.service",
+                MESSAGE="portfolio-health: OK: 0 / 要確認: 0 / NG: 2",
+            ),
+            self.make_entry(
+                _UID="0",
+                _SYSTEMD_UNIT="portfolio-cert-check.service",
+                MESSAGE="portfolio-cert-check: OK: 0 / 要確認: 0 / NG: 0",
+            ),
+        )
+        res = self.run_ship(now=BASE_NOW)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = self.mock.entries_for("portfolio-daily")[0]["jsonPayload"]["health"]["lines"]
+        self.assertIn("2026-12-28", lines[0])
+        self.assertIn("07:20:00", lines[0])
+        self.assertIn("1.2.3", lines[0])
+        self.assertIn("3 件", lines[0])
+        for ip_text in ("2001:db8", "10.0.0"):
+            self.assertNotIn(ip_text, lines[0])
+            self.assertNotIn(ip_text, lines[1])
+        self.assertIn("[伏せ字]", lines[0])
+        self.assertIn("[伏せ字]", lines[1])
+
     def test_boot_and_shutdown_are_sent(self):
         """起動の完了は systemd、シャットダウンの開始は systemd-logind の記録から送る。"""
         self.init_state()

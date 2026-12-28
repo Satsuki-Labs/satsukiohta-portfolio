@@ -196,6 +196,9 @@ func (j *job) resume(ctx context.Context) (string, error) {
 		log.Printf("%s の起動確認に失敗しました: %v", s.Target, err)
 		if s.Previous == nil {
 			j.unavailable = true
+			if err := j.logFailure(); err != nil {
+				return "戻り先なし", err
+			}
 			return "戻り先なし", nil
 		}
 		s.Phase = "rolling_back"
@@ -219,9 +222,22 @@ func (j *job) resume(ctx context.Context) (string, error) {
 	if err != nil {
 		log.Printf("戻り先の起動確認に失敗しました: %v", err)
 		j.unavailable = true
+		if err := j.logFailure(); err != nil {
+			return "復旧待ち", err
+		}
 		return "復旧待ち", nil
 	}
 	return "rolled_back", j.finish(ctx, "rolled_back")
+}
+
+// 手動の実行は journal に残らず送信対象外のため、定期実行が 1 回だけ failed を出す。
+func (j *job) logFailure() error {
+	if j.manual || j.state.FailureLogged {
+		return nil
+	}
+	log.Printf("%s: failed", j.state.Target)
+	j.state.FailureLogged = true
+	return j.save(j.state)
 }
 
 func (j *job) finish(ctx context.Context, event string) error {

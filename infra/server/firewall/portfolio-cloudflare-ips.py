@@ -3,8 +3,9 @@
 
 fetch: 一覧を取得して検証し、1 行に 1 件で標準出力に出す（update-cloudflare-ipset.sh から実行）。
   終了コード: 0 は成功、3 は取得の失敗、4 は検証に通らない。
-check: 一覧、ipset、保存ファイル、Nginx の設定を照合し、結果を <ok|warn|ng><TAB><説明> の 1 行で
-  標準出力に出す（portfolio-health.sh から root で実行）。照合できたら、結果が何でも終了コードは 0。
+check: 一覧、ipset、保存ファイル、Nginx の設定を照合し、結果を <list|fetch><TAB><ok|warn|ng><TAB><説明>
+  の 2 行（list、fetch の順）で標準出力に出す（portfolio-health.sh から root で実行）。
+  照合できたら、結果が何でも終了コードは 0。
 
 どちらも、ipset、保存ファイル、Nginx の設定は書き換えない。API の応答の中身は、エラーの文に出さない。
 """
@@ -270,15 +271,14 @@ def judge_fetch_failure(stamp, now):
 
 
 def check(args):
-    problems = []
+    local_problems = []
     differences = []
-    warnings = []
 
     def read_local(reader, parser, label):
         try:
             return parse_local(reader(), parser, label)
         except LocalReadError as error:
-            problems.append(str(error))
+            local_problems.append(str(error))
             return None
 
     ipset = read_local(lambda: read_ipset(args.ipset), parse_ipset_save, "ipset")
@@ -290,16 +290,20 @@ def check(args):
         published = fetch(args.curl)
     except FetchError as error:
         now = time.time() if args.now is None else args.now
-        level, reason = judge_fetch_failure(args.stamp, now)
-        message = f"公開されている一覧を取得できない（{error}）。{reason}"
-        (problems if level == "ng" else warnings).append(message)
+        fetch_level, reason = judge_fetch_failure(args.stamp, now)
+        fetch_description = f"公開されている一覧を取得できない（{error}）。{reason}"
     except InvalidListError as error:
-        problems.append(f"公開されている一覧が検証に通らない: {error}")
+        fetch_level = "ng"
+        fetch_description = f"公開されている一覧が検証に通らない: {error}"
     else:
         try:
             record_success(args.stamp, time.time() if args.now is None else args.now)
         except OSError as error:
-            problems.append(f"取得に成功した時刻を記録できない: {error.strerror}")
+            fetch_level = "ng"
+            fetch_description = f"取得に成功した時刻を記録できない: {error.strerror}"
+        else:
+            fetch_level = "ok"
+            fetch_description = f"公開されている一覧を取得し、検証に通った（{len(published)} 件）"
 
     if ipset is not None:
         if published is not None:
@@ -311,11 +315,17 @@ def check(args):
     if differences:
         differences.append(RUNBOOK)
 
-    if problems or differences:
-        return "ng", "。".join(problems + warnings + differences)
-    if warnings:
-        return "warn", "。".join(warnings)
-    return "ok", f"公開されている一覧、ipset、保存ファイル、Nginx の設定がすべて同じ（{len(ipset)} 件）"
+    if local_problems or differences:
+        list_level = "ng"
+        list_description = "。".join(local_problems + differences)
+    elif published is None:
+        list_level = "warn"
+        list_description = "公開されている一覧と比べていない（ipset、保存ファイル、Nginx の設定は同じ）"
+    else:
+        list_level = "ok"
+        list_description = f"公開されている一覧、ipset、保存ファイル、Nginx の設定がすべて同じ（{len(ipset)} 件）"
+
+    return [("list", list_level, list_description), ("fetch", fetch_level, fetch_description)]
 
 
 def parse_args():
@@ -341,8 +351,8 @@ def main():
     args = parse_args()
 
     if args.command == "check":
-        level, description = check(args)
-        print(f"{level}\t{description}")
+        for kind, level, description in check(args):
+            print(f"{kind}\t{level}\t{description}")
         return 0
 
     try:

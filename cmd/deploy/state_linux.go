@@ -103,12 +103,13 @@ func atomicWrite(path string, data []byte) error {
 }
 
 type deployState struct {
-	ID       int64   `json:"deploy_id"`
-	Target   string  `json:"target"`
-	Previous *string `json:"previous"`
-	Phase    string  `json:"phase"`
-	Manual   bool    `json:"manual"`
-	Alerted  bool    `json:"alerted"`
+	ID            int64   `json:"deploy_id"`
+	Target        string  `json:"target"`
+	Previous      *string `json:"previous"`
+	Phase         string  `json:"phase"`
+	Manual        bool    `json:"manual"`
+	Alerted       bool    `json:"alerted"`
+	FailureLogged bool    `json:"failure_logged,omitempty"`
 }
 
 func (j *job) statePath() string { return filepath.Join(j.root, "deploy-state.json") }
@@ -146,12 +147,18 @@ func parseState(b []byte) (*deployState, error) {
 	if err := json.Unmarshal(b, &fields); err != nil {
 		return nil, err
 	}
+	_, hasFailureLogged := fields["failure_logged"]
+	expectedFields := 6
+	if hasFailureLogged {
+		expectedFields = 7
+	}
 	if s.ID < 1 || !versionPattern.MatchString(s.Target) ||
 		(s.Phase != "applying" && s.Phase != "rolling_back") ||
 		(s.Phase == "rolling_back" && s.Previous == nil) ||
 		(s.Previous != nil && !filepath.IsAbs(*s.Previous)) ||
-		fields["previous"] == nil || len(fields) != 6 ||
-		!isBool(fields["manual"]) || !isBool(fields["alerted"]) {
+		fields["previous"] == nil || len(fields) != expectedFields ||
+		!isBool(fields["manual"]) || !isBool(fields["alerted"]) ||
+		(hasFailureLogged && !isBool(fields["failure_logged"])) {
 		return nil, errors.New("deploy-state.json の形式が不正です")
 	}
 	return &s, nil

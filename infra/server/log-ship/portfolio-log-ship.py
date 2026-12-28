@@ -176,6 +176,12 @@ CERT_ITEM_RE = re.compile(r"portfolio-cert-check: (\[(?:OK|要確認|NG)\] .+)")
 CERT_SUMMARY_RE = re.compile(r"portfolio-cert-check: OK: (\d+) / 要確認: (\d+) / NG: (\d+)")
 
 URL_REDACT_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
+IP_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9:.])"
+    r"(?:(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?"
+    r"|(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f:.]*(?:/\d{1,3})?)"
+    r"(?!(?:\.\d)|[A-Za-z0-9/])"
+)
 LONG_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,}")
 SESSION_NAME_RE = re.compile(r"c?\d+")
 CURSOR_PREFIX_RE = re.compile(rb'"__CURSOR"\s*:\s*"([^"\\]+)"')
@@ -221,12 +227,35 @@ def _redact_long_token(match):
     return text
 
 
+def _is_valid_ip_or_network(text):
+    try:
+        if "/" in text:
+            ipaddress.ip_network(text, strict=False)
+        else:
+            ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _redact_ip(match):
+    text = match.group(0)
+    if _is_valid_ip_or_network(text):
+        return "[伏せ字]"
+    if text[-1] in (":", "."):
+        trimmed = text[:-1]
+        if _is_valid_ip_or_network(trimmed):
+            return f"[伏せ字]{text[-1]}"
+    return text
+
+
 def sanitize_daily_line(line, max_len=DAILY_MAX_LINE_CHARS):
-    """日次ヘルスチェック等の行から制御文字・書字方向制御文字を除き、URL と長い英数字を伏せる。"""
+    """日次ヘルスチェック等の行から制御文字・書字方向制御文字を除き、URL・IP・長い英数字を伏せる。"""
     filtered = "".join(
         ch for ch in line if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Zl", "Zp")
     )
     redacted = URL_REDACT_RE.sub("[伏せ字]", filtered)
+    redacted = IP_CANDIDATE_RE.sub(_redact_ip, redacted)
     redacted = LONG_TOKEN_RE.sub(_redact_long_token, redacted)
     return redacted[:max_len]
 

@@ -104,7 +104,7 @@ sudo ipset list cloudflare-v6
 
 ### 7. Cloudflare の IP レンジが変わったとき
 
-[日次ヘルスチェック](../updates/README.md)が、毎日 7:20 に、Cloudflare が公開している一覧と VM の設定を照合します。違いがあれば `[NG]` になり、直るまで毎日 Slack に通知が届きます。設定は自動では書き換えません。Terraform の `plan` に Cloudflare の IP レンジの差分が出たときも、この手順で直します。
+[日次ヘルスチェック](../updates/README.md)が、毎日 7:20 に、Cloudflare が公開している一覧と VM の設定を照合します。結果は「Cloudflare の IP アドレスの一覧」（違い）と「Cloudflare の IP アドレスの一覧の取得」（取得と検証）の 2 つの項目で出します。違いがあれば `[NG]` になり、直るまで毎日 Slack に通知が届きます。設定は自動では書き換えません。Terraform の `plan` に Cloudflare の IP レンジの差分が出たときも、この手順で直します。
 
 照合するのは、公開されている一覧と、次の 3 つです。
 
@@ -154,7 +154,7 @@ Google Cloud → ipset → Nginx の順に直します。
 
 #### 直した後に確かめる
 
-1. 日次ヘルスチェックを手で実行し、「Cloudflare の IP アドレスの一覧」が `[OK]` になったことを確認します。
+1. 日次ヘルスチェックを手で実行し、「Cloudflare の IP アドレスの一覧」と「Cloudflare の IP アドレスの一覧の取得」がどちらも `[OK]` になったことを確認します。
 
    ```bash
    sudo systemctl start portfolio-health.service
@@ -164,6 +164,8 @@ Google Cloud → ipset → Nginx の順に直します。
 2. 手元の PC で `terraform plan` を実行し、`allow-cloudflare-https` に差分がないことを確認します。Google Cloud のファイアウォールルールは、VM からは確かめられないためです。
 
 #### 一覧を取得できない、または検証に通らないとき
+
+「Cloudflare の IP アドレスの一覧の取得」に出ます。VM の中の 3 つが同じであれば、「Cloudflare の IP アドレスの一覧」は `[要確認]`（公開されている一覧と比べていない）になります。
 
 - 「公開されている一覧を取得できない」は、最後の成功から 36 時間未満なら `[要確認]` で、一時的な障害であれば翌日に解消します。36 時間以上たつか、成功の記録がなければ `[NG]` になります。VM から `curl -6 -sS -o /dev/null -w '%{http_code}\n' https://api.cloudflare.com/client/v4/ips` を実行し、`200` が返るかを確認します。
 - 「公開されている一覧が検証に通らない」は、応答の形式、件数（1〜50 件）、範囲（`2000::/3` の中で、プレフィックス長が 24 以上）のどれかが想定と違うときに出ます。Cloudflare の公式サイトの一覧と見比べ、原因がわかるまで設定は変えません。

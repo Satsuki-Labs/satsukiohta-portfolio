@@ -105,12 +105,16 @@ cmd_rc=0
 cat "${out_file}"
 
 # 2. [NG] / [要確認] の行と、最後の集計行を拾う（字下げした細かい行は拾わない）。
+ok_regex='^[^[:space:]:][^:]*: \[OK\] (.*)$'
 ng_regex='^[^[:space:]:][^:]*: \[NG\] (.*)$'
 warn_regex='^[^[:space:]:][^:]*: \[要確認\] (.*)$'
 summary_regex='^[^[:space:]:][^:]*: OK: ([0-9]+) / 要確認: ([0-9]+) / NG: ([0-9]+)$'
 
 declare -a ng_lines=()
 declare -a warn_lines=()
+excluded_ok=0
+excluded_warn=0
+excluded_ng=0
 has_summary=0
 sum_ok=""
 sum_warn=""
@@ -119,9 +123,21 @@ sum_ng=""
 while IFS= read -r line || [[ -n "${line}" ]]; do
   line="${line%$'\r'}"
   if [[ "${line}" =~ ${ng_regex} ]]; then
-    ng_lines+=("${BASH_REMATCH[1]}")
+    if [[ "${check_name}" == "health" && "${BASH_REMATCH[1]}" == "日次の取り込み: "* ]]; then
+      excluded_ng=$((excluded_ng + 1))
+    else
+      ng_lines+=("${BASH_REMATCH[1]}")
+    fi
   elif [[ "${line}" =~ ${warn_regex} ]]; then
-    warn_lines+=("${BASH_REMATCH[1]}")
+    if [[ "${check_name}" == "health" && "${BASH_REMATCH[1]}" == "日次の取り込み: "* ]]; then
+      excluded_warn=$((excluded_warn + 1))
+    else
+      warn_lines+=("${BASH_REMATCH[1]}")
+    fi
+  elif [[ "${line}" =~ ${ok_regex} ]]; then
+    if [[ "${check_name}" == "health" && "${BASH_REMATCH[1]}" == "日次の取り込み: "* ]]; then
+      excluded_ok=$((excluded_ok + 1))
+    fi
   elif [[ "${line}" =~ ${summary_regex} ]]; then
     has_summary=1
     sum_ok="${BASH_REMATCH[1]}"
@@ -129,6 +145,15 @@ while IFS= read -r line || [[ -n "${line}" ]]; do
     sum_ng="${BASH_REMATCH[3]}"
   fi
 done < "${out_file}"
+
+if (( has_summary )); then
+  sum_ok=$((sum_ok - excluded_ok))
+  sum_warn=$((sum_warn - excluded_warn))
+  sum_ng=$((sum_ng - excluded_ng))
+  (( sum_ok >= 0 )) || sum_ok=0
+  (( sum_warn >= 0 )) || sum_warn=0
+  (( sum_ng >= 0 )) || sum_ng=0
+fi
 
 ng_count="${#ng_lines[@]}"
 warn_count="${#warn_lines[@]}"

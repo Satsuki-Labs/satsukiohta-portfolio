@@ -22,11 +22,11 @@ cat > "${work}/ping" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "${work}/pinged"
 EOF
-# 定期確認の代わりに、決めた出力を出す。[NG] の行があれば、本物と同じように 1 で終わる。
+# 定期確認の代わりに、決めた出力を出す。「日次の取り込み」以外の [NG] の行があれば、本物と同じように 1 で終わる。
 cat > "${work}/health" <<EOF
 #!/usr/bin/env bash
 cat "${work}/health-output"
-! grep -Fq ': [NG] ' "${work}/health-output"
+! grep -E '^[^[:space:]:][^:]*: \[NG\] ' "${work}/health-output" | grep -qv ': \[NG\] 日次の取り込み: '
 EOF
 chmod +x "${work}/notify" "${work}/ping" "${work}/health"
 
@@ -121,6 +121,42 @@ test_name="--weekly-warn がなければ、月曜でも送らない"
 run_report 1 "${warn_lines}"
 expect_sent 0
 expect_ping yes
+expect_rc 0
+
+test_name="「日次の取り込み」だけの NG・要確認は、Slack に送らず journal には残す"
+for item in \
+  'portfolio-health: [NG] 日次の取り込み: 前日に、日次ジョブが取り込みを始めた記録がない' \
+  'portfolio-health: [要確認] 日次の取り込み: 1 件を前日の実行で取り込めなかった（kernel_log 2026-12-26 log_error）'; do
+  run_report 1 "${ok_line}
+${item}
+portfolio-health: OK: 1 / 要確認: 0 / NG: 1" --weekly-warn
+  expect_sent 0
+  expect_ping yes
+  expect_rc 0
+  grep -Fxq -- "${item}" "${work}/log" || fail "journal に「日次の取り込み」の行がない"
+done
+
+test_name="ほかの異常と一緒に「日次の取り込み」があるときは、Slack の文面と件数から除く"
+run_report 1 "${ok_line}
+${ng_line}
+${warn_lines}
+portfolio-health: [NG] 日次の取り込み: 前日に、日次ジョブが取り込みを始めた記録がない
+portfolio-health: OK: 1 / 要確認: 2 / NG: 2" --weekly-warn
+expect_sent 1
+expect_in_message '結果: OK 1 / 要確認 2 / NG 1'
+expect_in_message 'prod の VM の状態確認で、異常が 1 件見つかりました。'
+! grep -Fq '日次の取り込み' "${work}/sent.0" || fail "Slack の文面に「日次の取り込み」が入った"
+expect_rc 1
+
+test_name="月曜に「日次の取り込み」の要確認とほかの要確認があるときは、Slack の文面と件数から除く"
+run_report 1 "${ok_line}
+${warn_lines}
+portfolio-health: [要確認] 日次の取り込み: 1 件を前日の実行で取り込めなかった（kernel_log 2026-12-26 log_error）
+portfolio-health: OK: 1 / 要確認: 3 / NG: 0" --weekly-warn
+expect_sent 1
+expect_in_message '[portfolio-web] 週次点検: 要確認が 2 件あります'
+expect_in_message '結果: OK 1 / 要確認 2 / NG 0'
+! grep -Fq '日次の取り込み' "${work}/sent.0" || fail "Slack の文面に「日次の取り込み」が入った"
 expect_rc 0
 
 if (( failed )); then

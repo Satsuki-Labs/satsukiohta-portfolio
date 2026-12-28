@@ -930,6 +930,124 @@ class WeeklyReportContentTest(unittest.TestCase):
         self.assertEqual(res["expiry_under_7d"], ["2026-12-08"])
         self.assertEqual(res["rollback_failed"], ["2026-12-08"])
 
+    def test_Cloudflare一覧の2項目分離と取得失敗のはさみ込みと旧形式要約(self):
+        def rec(d: str, lines: list[dict]) -> dict:
+            return {"date": d, "prod_status": {"daily": {"date": d, "health": {"lines": lines}}}}
+
+        # 新形式: 違いの後に取得失敗（一覧は要確認）をはさんでも cf_ip_mismatch は 1 件、OK をはさむと 2 件。
+        records = [
+            rec("2026-12-01", [
+                {"level": "NG", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "OK", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+            rec("2026-12-02", [
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+            rec("2026-12-03", [
+                {"level": "NG", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "NG", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+            rec("2026-12-04", [
+                {"level": "OK", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+            rec("2026-12-05", [
+                {"level": "NG", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "NG", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+            rec("2026-12-06", [
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "NG", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+            rec("2026-12-07", [
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+            rec("2026-12-08", [
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧"},
+                {"level": "要確認", "name": "Cloudflare の IP アドレスの一覧の取得"},
+            ]),
+        ]
+        res = weekly.evaluate_unimplemented_conditions(records)
+        self.assertEqual(res["cf_ip_mismatch"], ["2026-12-01", "2026-12-05"])
+        # 要確認と NG が混在しても 7 日連続（12/2〜12/8）で 1 件。
+        self.assertEqual(res["cf_ip_fetch_failed"], ["2026-12-08"])
+
+        # 旧形式（一覧の取得の行がない）は元の判定どおり。
+        old_records = [
+            rec(f"2026-12-{d:02d}", [{"level": "要確認", "name": "Cloudflare の IP アドレスの一覧"}])
+            for d in range(1, 8)
+        ] + [rec("2026-12-08", [{"level": "NG", "name": "Cloudflare の IP アドレスの一覧"}])]
+        old_res = weekly.evaluate_unimplemented_conditions(old_records)
+        self.assertEqual(old_res["cf_ip_fetch_failed"], ["2026-12-07"])
+        self.assertEqual(old_res["cf_ip_mismatch"], ["2026-12-08"])
+
+    def test_日次の取り込みの期限判定とレポート表示(self):
+        parsed = weekly.parse_daily_summary(
+            {
+                "date": "2026-12-27",
+                "health": {
+                    "ok": 0,
+                    "warn": 1,
+                    "ng": 1,
+                    "lines": [
+                        "[NG] 日次の取り込み: 手動での取り込みが必要な日が 2 件（最も早い期限まで残り 7 日。kernel_log 2026-12-05 ほか 1 件）",
+                        "[要確認] 日次の取り込み: 2 件を前日の実行で取り込めなかった（uptimerobot 2026-12-25 network_error）",
+                    ],
+                },
+            },
+            "2026-12-27",
+        )
+        self.assertEqual(
+            parsed["health"]["lines"],
+            [
+                {"level": "NG", "name": "日次の取り込み", "days": 7},
+                {"level": "要確認", "name": "日次の取り込み", "count": 2},
+            ],
+        )
+        # ほかの項目は残り日数を入れても days を持たない。
+        other = weekly.parse_daily_summary(
+            {"date": "2026-12-27", "health": {"ok": 0, "warn": 0, "ng": 1, "lines": ["[NG] 訪問者数: 残り 3 日"]}},
+            "2026-12-27",
+        )
+        self.assertNotIn("days", other["health"]["lines"][0])
+
+        def rec(d: str, lines: list[dict]) -> dict:
+            return {"date": d, "prod_status": {"daily": {"date": d, "health": {"lines": lines}}}}
+
+        records = [
+            rec("2026-12-01", [{"level": "NG", "name": "日次の取り込み", "days": 8}]),
+            rec("2026-12-02", [{"level": "要確認", "name": "日次の取り込み", "days": 5}]),
+            rec("2026-12-03", [{"level": "NG", "name": "日次の取り込み", "days": 7}]),
+            rec("2026-12-04", [{"level": "NG", "name": "日次の取り込み", "days": 6}]),
+            rec("2026-12-05", [{"level": "OK", "name": "日次の取り込み"}]),
+            rec("2026-12-06", [{"level": "NG", "name": "日次の取り込み", "days": 0}]),
+        ]
+        self.assertEqual(weekly.evaluate_unimplemented_conditions(records)["import_deadline"], ["2026-12-03", "2026-12-06"])
+
+        mon = date(2026, 12, 21)
+        days = _make_counted_week(mon, daily_summary=parsed)
+        days["2026-12-22"]["prod_status"]["counts"]["daily"] = {
+            "date": "2026-12-22",
+            "health": {"ok": 0, "warn": 0, "ng": 1, "lines": [{"level": "NG", "name": "日次の取り込み"}]},
+        }
+        text = self._report_text(mon, jst_dt(2026, 12, 28, 8), {"history": []}, days)
+        self.assertIn("日次サマリーの NG（12/27）: 日次の取り込み", text)
+        self.assertIn("要確認: 日次の取り込み 2 件（7 日中 6 日）", text)
+
+        # 週の途中で解消した NG にも載る。
+        days_resolved = _make_counted_week(
+            mon,
+            daily_summary={"date": "2026-12-27", "health": {"ok": 1, "warn": 0, "ng": 0, "lines": [{"level": "OK", "name": "日次の取り込み"}]}},
+        )
+        days_resolved["2026-12-23"]["prod_status"]["counts"]["daily"] = {
+            "date": "2026-12-23",
+            "health": {"ok": 0, "warn": 0, "ng": 1, "lines": [{"level": "NG", "name": "日次の取り込み"}]},
+        }
+        resolved_text = self._report_text(mon, jst_dt(2026, 12, 28, 8), {"history": []}, days_resolved)
+        self.assertIn("解消した NG: 日次の取り込み（7 日中 1 日）", resolved_text)
+
 
 class WeeklyReliabilityAndHeartbeatTest(unittest.TestCase):
     def setUp(self):
