@@ -177,7 +177,7 @@ DB だけを以前の状態に復元すると、使用中のバージョンに�
 sudo /usr/local/sbin/portfolio-migrate.sh --dir /opt/portfolio/current/db/migrations
 ```
 
-`releases/` にある最大の番号のディレクトリは使いません。ロールバックしたリリースの、問題のあるマイグレーションを適用してしまうことがあるためです。使用中のバージョンに `db/migrations/` がない場合（この仕組みより前のリリース）は、手元のリポジトリの `db/` を使って `sudo bash ~/db/migrate.sh` を実行します。
+`releases/` にある最大の番号のディレクトリは使いません。ロールバックしたリリースの、問題のあるマイグレーションを適用してしまうことがあるためです。使用中のバージョンに `db/migrations/` がない場合（この仕組みより前のリリース）は、そのバージョンの commit（`/opt/portfolio/current/VERSION`）をチェックアウトし、その `db/` を VM にコピーして `sudo bash ~/db/migrate.sh` を実行します。
 
 また、復元の後に `deploy-state.json` に対応する開始の行が DB にないと、デプロイジョブは `current`、`releases/`、DB の履歴を変えずにエラーで終了します。次の順に対応してください。
 

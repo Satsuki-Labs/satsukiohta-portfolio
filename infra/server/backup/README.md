@@ -302,7 +302,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    sudo -u postgres psql -X -d portfolio -c '\dp'
    ```
 
-   - DB だけを戻すとき：デプロイジョブは新しいリリースがなければマイグレーションを適用しないため、使用中のバージョンの `db/migrations/` を指定して適用します（`releases/` の最大の番号のディレクトリは使いません。ロールバックしたリリースのマイグレーションを適用してしまうことがあるためです）。使用中のバージョンに `db/migrations/` がなければ、手元のリポジトリの `db/` を使って `sudo bash ~/db/migrate.sh` を実行します。
+   - DB だけを戻すとき：デプロイジョブは新しいリリースがなければマイグレーションを適用しないため、使用中のバージョンの `db/migrations/` を指定して適用します（`releases/` の最大の番号のディレクトリは使いません。ロールバックしたリリースのマイグレーションを適用してしまうことがあるためです）。使用中のバージョンに `db/migrations/` がなければ、そのバージョンの commit（`/opt/portfolio/current/VERSION`）をチェックアウトし、その `db/` を VM にコピーして `sudo bash ~/db/migrate.sh` を実行します。
 
      ```bash
      sudo /usr/local/sbin/portfolio-migrate.sh --dir /opt/portfolio/current/db/migrations
