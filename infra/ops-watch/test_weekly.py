@@ -772,6 +772,10 @@ class WeeklyReportContentTest(unittest.TestCase):
         }
         hc = weekly._count_healthchecks_day(api, api_key="ro", date_str=day_str, deadline=api.now + timedelta(seconds=10))
         self.assertEqual(hc["totalDown"], 2)
+        # 読み書き用の API キーの応答は、0 件ではなく失敗にする
+        api.healthchecks_list = [{"name": "daily-job", "ping_url": "https://example.invalid/x"}]
+        with self.assertRaises(ValueError):
+            weekly._count_healthchecks_day(api, api_key="rw", date_str=day_str, deadline=api.now + timedelta(seconds=10))
 
         api.pulls_pages = [[
             {"updated_at": format_utc(end_utc), "merged_at": format_utc(end_utc)},
@@ -1085,6 +1089,7 @@ class WeeklyReliabilityAndHeartbeatTest(unittest.TestCase):
         logs: list[str] = []
         raw = {
             "days": "broken",
+            "enabledAt": format_utc(jst_dt(2026, 12, 1)),
             "report": {
                 "lastWeek": "2026-12-21",
                 "sending": None,
@@ -1095,6 +1100,7 @@ class WeeklyReliabilityAndHeartbeatTest(unittest.TestCase):
         repaired = weekly.load_weekly_state_safely(raw, jst_dt(2026, 12, 28, 8, 0), logs.append)
         self.assertEqual(repaired["report"]["lastWeek"], "2026-12-21")
         self.assertEqual(repaired["days"], {})
+        self.assertEqual(repaired["enabledAt"], format_utc(jst_dt(2026, 12, 1)))
         self.assertTrue(any("weekly_invalid_state" in l for l in logs))
 
 

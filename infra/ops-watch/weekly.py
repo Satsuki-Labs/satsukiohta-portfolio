@@ -493,7 +493,7 @@ def validate_weekly_state(data: Any) -> dict[str, Any]:
 
 
 def load_weekly_state_safely(raw: Any, now: datetime, log: Any) -> dict[str, Any]:
-    """状態を検証し、破損時は report だけ引き継いで初期化する。"""
+    """状態を検証し、破損時は report と enabledAt だけ引き継いで初期化する。"""
     if isinstance(raw, dict) and not raw:
         return empty_weekly_state(now)
     try:
@@ -508,6 +508,12 @@ def load_weekly_state_safely(raw: Any, now: datetime, log: Any) -> dict[str, Any
             try:
                 fresh["report"] = _validate_report_state(raw["report"])
             except (ValueError, KeyError, TypeError):
+                pass
+        # 有効にした日を今日に変えると、まだ送っていない週のレポートが抜ける。
+        if isinstance(raw, dict) and isinstance(raw.get("enabledAt"), str):
+            try:
+                fresh["enabledAt"] = format_utc(min(parse_timestamp(raw["enabledAt"]), now))
+            except ValueError:
                 pass
         return fresh
 
@@ -1262,11 +1268,10 @@ def _count_healthchecks_day(
     per_check: list[dict[str, Any]] = []
     total_down = 0
     for chk in checks:
-        if not isinstance(chk, dict):
-            continue
-        unique_key = chk.get("unique_key")
+        unique_key = chk.get("unique_key") if isinstance(chk, dict) else None
         if not isinstance(unique_key, str) or not unique_key:
-            continue
+            # 読み書き用の API キーでは unique_key が返らない。0 件と書かないように失敗にする。
+            raise ValueError("healthchecks_unique_key")
         flips = api.list_healthcheck_flips(
             api_key, unique_key, start, end, deadline=deadline
         )
