@@ -2082,6 +2082,14 @@ def empty_source_state(source: str, *, enabled_at: datetime, covered_until: date
     return rec
 
 
+def failing_account_sources(raw: Any) -> list[str]:
+    """accountDetect の状態から、「検知できていない」になっているサービスを返す。"""
+    sources = raw.get("sources") if isinstance(raw, dict) else None
+    if not isinstance(sources, dict):
+        return []
+    return [name for name, src in sources.items() if isinstance(src, dict) and isinstance(src.get("failing"), dict)]
+
+
 def prepare_account_detect_for_mode_switch(
     raw: Any,
     *,
@@ -2107,6 +2115,7 @@ def prepare_account_detect_for_mode_switch(
         if isinstance(tokens, dict):
             for tok in tokens.values():
                 if isinstance(tok, dict):
+                    tok["checkedAt"] = None
                     tok["expiryNotified"] = None
     return copied
 

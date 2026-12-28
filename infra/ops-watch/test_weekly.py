@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from account_detect import prepare_account_detect_for_mode_switch, validate_tokens_state
 from alerts import Finding
@@ -19,6 +20,7 @@ from issues import (
     parse_timestamp,
     validate_history,
 )
+import main
 import prod_detect
 import weekly
 
@@ -420,6 +422,16 @@ class FakeWeeklyApi:
         self.pings += 1
 
 
+def outage_history(start: datetime, *, minutes: int, cause: str = "outage") -> dict:
+    return {
+        "k": "outage",
+        "at": format_utc(start),
+        "end": format_utc(start + timedelta(minutes=minutes)),
+        "reset": False,
+        "cause": cause,
+    }
+
+
 def _make_counted_week(monday: date, *, daily_summary=None, failed_sources=None, prod_counts=None, guard_gap=300, has_hb=True, enabled=None) -> dict:
     failed_set = set(failed_sources or [])
     en = enabled or ["prod_status", "guard_log", "pulls"]
@@ -768,7 +780,7 @@ class WeeklyReportContentTest(unittest.TestCase):
             {"updated_at": format_utc(start_utc - timedelta(seconds=1)), "merged_at": format_utc(start_utc - timedelta(seconds=1))},
         ]]
         cfg = parse_env(BASE_ENV)
-        pr = weekly._count_pulls_day(cfg, api, date_str=day_str, deadline=api.now + timedelta(seconds=10))
+        pr = weekly._count_pulls_day(cfg, api, date_str=day_str, token=None, deadline=api.now + timedelta(seconds=10))
         self.assertEqual(pr["merged"], 2)
 
         # 遅れて届いた毎日の要約（受信時刻が対象日）
@@ -777,6 +789,77 @@ class WeeklyReportContentTest(unittest.TestCase):
         api.log_pages_handler = lambda res, flt, tok: ([wrong_date_daily, late_daily], None)
         ps = weekly._count_prod_status_day(cfg, api, vm_id="1234567890", date_str=day_str, deadline=api.now + timedelta(seconds=10), now_fn=lambda: api.now)
         self.assertEqual(ps["daily"]["mem_available_min_mib"], 300)
+
+        # 分割した区間の境目で 2 回返された記録と、範囲の外の記録
+        ops = [
+            SimpleNamespace(action="weekly", key=key, occurred_at=at)
+            for key, at in (("a", start_utc), ("a", start_utc), ("b", end_utc - timedelta(seconds=1)), ("c", end_utc))
+        ]
+        with mock.patch.object(weekly, "evaluate_cloudflare_logs", return_value=ops):
+            cf = weekly._count_account_source_day(
+                parse_env(FULL_DETECT_ENV), api, source="cloudflare", date_str=day_str, cf_token="example",
+                deadline=api.now + timedelta(seconds=10), now_fn=lambda: api.now,
+            )
+        self.assertEqual(cf["weekly"], 2)
+
+    def _report_text(self, monday: date, now: datetime, ops_state: dict, days: dict | None = None) -> str:
+        ws = weekly.empty_weekly_state(jst_dt(2026, 12, 1))
+        ws["days"] = days if days is not None else _make_counted_week(monday)
+        _, blocks, _, _ = weekly.build_weekly_report(
+            cfg=parse_env(BASE_ENV), weekly_state=ws, ops_state=ops_state, monday=monday,
+            enabled_sources=["prod_status", "guard_log", "pulls"], open_issues=[], monday_daily=None,
+            new_thresholds=[], now=now,
+        )
+        return "\n".join(b["text"]["text"] for b in blocks)
+
+    def test_週をまたいだサイト停止は復旧した週に1回だけ数える(self):
+        start = jst_dt(2026, 12, 27, 23)
+        ongoing = {"outage": {"stage": "notified", "count": 3, "firstFailedAt": format_utc(start)}, "history": []}
+        first = self._report_text(date(2026, 12, 21), jst_dt(2026, 12, 28, 7, 30), ongoing)
+        self.assertIn("続いている問題（サイト停止）", first)
+        self.assertNotIn("サイト停止、", first)
+
+        recovered = {"history": [outage_history(start, minutes=540)]}
+        late_first = self._report_text(date(2026, 12, 21), jst_dt(2026, 12, 28, 9, 30), recovered)
+        self.assertNotIn("サイト停止", late_first)
+        second = self._report_text(date(2026, 12, 28), jst_dt(2027, 1, 4, 7, 30), recovered)
+        self.assertIn("サイト停止: 1 回（前週 0 回）、合計 540 分", second)
+
+    def test_手動の停止と自動停止はサイト停止の回数に入れない(self):
+        text = self._report_text(date(2026, 12, 21), jst_dt(2026, 12, 28, 7, 30), {
+            "outage": {"stage": "manual", "count": 5, "firstFailedAt": format_utc(jst_dt(2026, 12, 28, 1))},
+            "history": [
+                outage_history(jst_dt(2026, 12, 22), minutes=60, cause="manual"),
+                outage_history(jst_dt(2026, 12, 23), minutes=30, cause="guard"),
+            ],
+        })
+        self.assertIn("手動での VM 停止: 1 回、合計 60 分", text)
+        self.assertIn("自動停止による VM 停止: 1 回、合計 30 分", text)
+        self.assertNotIn("サイト停止", text)
+
+    def test_VMが1週間止まっていても前の週の要約から期限を警告する(self):
+        daily = {
+            "date": "2026-12-20", "health": {"ok": 1, "warn": 0, "ng": 0, "lines": []},
+            "cert_check": {"ok": 1, "warn": 0, "ng": 0, "lines": [{"level": "OK", "name": "Origin CA の証明書", "days": 20}]},
+        }
+        days = _make_counted_week(date(2026, 12, 14), daily_summary=daily) | _make_counted_week(date(2026, 12, 21), has_hb=False)
+        text = self._report_text(date(2026, 12, 21), jst_dt(2026, 12, 28, 7, 30), {"history": []}, days)
+        self.assertIn("Origin CA の証明書（期限 1/9、残り 12 日）", text)
+        self.assertIn("最後は 12/20", text)
+
+    def test_遮断に失敗したログは遮断の回数に入れない(self):
+        at = jst_dt(2026, 12, 27, 12)
+        entries = [
+            make_guard_run_entry(at + timedelta(minutes=i), "egress-guard", f"honeypot drops15m=1 action={action}")
+            for i, action in enumerate(("cut_failed", "cut_failed", "cut"))
+        ]
+        api = FakeWeeklyApi(now=jst_dt(2026, 12, 28, 8))
+        api.log_pages_handler = lambda res, flt, tok: (entries, None)
+        counts = weekly._count_guard_log_day(
+            parse_env(BASE_ENV), api, date_str="2026-12-27", prev_last_run_at=None,
+            deadline=api.now + timedelta(seconds=10), now_fn=lambda: api.now,
+        )
+        self.assertEqual(counts["cutCount"], 1)
 
     def test_未実装の通知条件は継続中を1件と数え要約なしの日をスキップする(self):
         def make_rec(d: str, health: list[dict] | None = None, cert: list[dict] | None = None, disk: int = 40, backup: int = 0, deploy_res: dict | None = None, has_daily: bool = True):
@@ -893,6 +976,54 @@ class WeeklyReliabilityAndHeartbeatTest(unittest.TestCase):
         self.assertEqual(api.run(), 200)
         self.assertEqual(api.weekly_slack_messages, [])
 
+    def test_送信の後の保存に失敗したらIssueを閉じず次の実行で読み直す(self):
+        old = format_utc(jst_dt(2026, 12, 23))
+        api = FakeWeeklyApi(now=jst_dt(2026, 12, 28, 9, 40))
+        api.weekly_state = weekly.empty_weekly_state(jst_dt(2026, 12, 1))
+        api.weekly_state["days"] = _make_counted_week(date(2026, 12, 21))
+        api.weekly_generation = 1
+        api.issues = [{"number": 1, "state": "open", "body": "<!-- ops-watch-marker: ops-watch:log_gap:2026-12-23T00:00:00Z -->"}]
+        api.state["issues"] = {"log_gap": {
+            "marker": "ops-watch:log_gap:2026-12-23T00:00:00Z", "number": 1, "startedAt": old,
+            "recoveredAt": old, "lastPostedAt": old, "pending": [],
+        }}
+        original = api.slack_weekly
+
+        def send_then_break(*args, **kwargs):
+            api.weekly_write_error = make_http_error(503)
+            return original(*args, **kwargs)
+
+        api.slack_weekly = send_then_break
+        self.assertEqual(api.run(), 200)
+        self.assertEqual((api.issue_comments, api.closed_issues), ([], []))
+
+        api.slack_weekly, api.weekly_write_error = original, None
+        api.advance(minutes=5)
+        self.assertEqual(api.run(), 200)
+        self.assertEqual(api.weekly_state["report"]["lastWeek"], "2026-12-21")
+        self.assertIn("再送。", api.weekly_slack_messages[1][2][0]["text"]["text"])
+        self.assertEqual((len(api.issue_comments), api.closed_issues), (1, [1]))
+
+    def test_時間切れで送信を始めなかったときは未送信として扱う(self):
+        def expired(deadline):
+            raise TimeoutError("weekly_deadline")
+
+        result = main.Api.slack_weekly(SimpleNamespace(_weekly_call_timeout=expired), "https://example.invalid", "x")
+        self.assertEqual(result, "failed")
+
+    def test_ほかの処理が60秒を超えてレポートを始められなくても未送信ならハートビートを止める(self):
+        api = FakeWeeklyApi(now=jst_dt(2026, 12, 28, 12, 5))
+        api.weekly_state = weekly.empty_weekly_state(jst_dt(2026, 12, 1))
+        api.weekly_generation = 1
+
+        def slow_check(url):
+            api.advance(seconds=70)
+            return True, None
+
+        api.check_site = slow_check
+        self.assertEqual(api.run(), 200)
+        self.assertEqual((api.pings, api.weekly_slack_messages), (0, []))
+
     def test_月曜12時を過ぎて未送信ならハートビートが止まり読めなければ停止する(self):
         mon = date(2026, 12, 21)
         api = FakeWeeklyApi(now=jst_dt(2026, 12, 28, 12, 5))
@@ -992,6 +1123,13 @@ class RecordModeAndHistoryTest(unittest.TestCase):
         intrusion_notices = [h for h in api.state["history"] if h["k"] == "notice" and h["n"] == "intrusion"]
         self.assertEqual(intrusion_notices, [])
 
+        # 試験の通知が自動停止の条件まで進んでも、記録の回数に入れない
+        for _ in range(36):
+            api.advance(minutes=5)
+            self.assertEqual(api.run(env_test), 200)
+        self.assertTrue(api.state.get("wouldStop"))
+        self.assertEqual([h for h in api.state["history"] if h["k"] == "would_stop"], [])
+
     def test_recordからonに切り替えてもBは再通知せず期限は再通知する(self):
         now = jst_dt(2026, 12, 28, 10, 0)
         ad_state = {
@@ -1020,6 +1158,7 @@ class RecordModeAndHistoryTest(unittest.TestCase):
         self.assertIn("0" * 32, migrated["sources"]["gcp_admin"]["notified"])
         self.assertIsNone(migrated["sources"]["gcp_admin"]["failing"])
         self.assertIsNone(migrated["tokens"]["github"]["expiryNotified"])
+        self.assertIsNone(migrated["tokens"]["github"]["checkedAt"])
 
         # simulate からの切り替えでは expiryNotified を引き継ぐ
         migrated_sim = prepare_account_detect_for_mode_switch(ad_state, from_mode="simulate")
@@ -1031,6 +1170,28 @@ class RecordModeAndHistoryTest(unittest.TestCase):
         self.assertEqual(api.run(BASE_ENV | {"WEEKLY_REPORT": "false"}), 200)
         self.assertEqual(api.state["history"], [])
         self.assertTrue(any("invalid_history" in l for l in api.logs))
+
+    def test_検知できないままモードを切り替えても2週間の記録が止まらない(self):
+        now = jst_dt(2026, 12, 20, 10)
+        api = FakeWeeklyApi(now=now)
+        api.state = {
+            "mode": "simulate",
+            "tokenCheckedAt": format_utc(now),
+            "history": [{"k": "gap_start", "at": format_utc(now - timedelta(hours=3)), "src": "gcp_admin"}],
+            "accountDetect": {
+                "sources": {"gcp_admin": {
+                    "enabledAt": format_utc(now - timedelta(days=1)), "coveredUntil": format_utc(now),
+                    "resumeFrom": None, "notified": {}, "recoveredAt": None,
+                    "failing": {"since": format_utc(now), "kind": "auth", "count": 2, "reason": "認証に失敗した（HTTP 401）", "notifiedAt": format_utc(now), "starved": False},
+                }},
+                "guardLost": {}, "tokens": {}, "savedAt": format_utc(now),
+            },
+        }
+        self.assertEqual(api.run(BASE_ENV | {"MODE": "record", "WEEKLY_REPORT": "false"}), 200)
+        ws = weekly.empty_weekly_state(jst_dt(2026, 12, 1))
+        ws["recordStartedAt"] = format_utc(now)
+        ws["days"] = _make_counted_week(date(2026, 12, 21))
+        self.assertEqual(weekly.compute_record_progress(ws, api.state["history"], jst_dt(2026, 12, 28, 8))["days"], 7)
 
     def test_検知できない時間が1時間未満の日は14日に数え1時間以上の日は数えない(self):
         mon = date(2026, 12, 21)
@@ -1138,9 +1299,20 @@ class IssueClosingTest(unittest.TestCase):
                 },
             }
         }
-        cands, keep = weekly.find_close_candidates(ops_state, [], now, recurring_outage=True)
+        ops_state["history"] = [
+            outage_history(jst_dt(2026, 12, 25, hour), minutes=20) for hour in (1, 5, 9)
+        ]
+        cands, keep = weekly.find_close_candidates(ops_state, [], now, open_numbers={1, 2, 3, 4, 5})
         self.assertEqual([c["number"] for c in cands], [1])
         self.assertEqual(keep, [4])
+
+        # 復旧から 24 時間たっていなくても、繰り返した週の Issue は閉じない対象に入れる
+        ops_state["issues"]["outage"]["recoveredAt"] = format_utc(now - timedelta(hours=2))
+        self.assertEqual(weekly.find_close_candidates(ops_state, [], now, open_numbers={1, 4})[1], [4])
+
+        # すでに閉じた Issue は候補に出さず、一覧を読めなければ次の週に回す
+        self.assertEqual(weekly.find_close_candidates(ops_state, [], now, open_numbers={4})[0], [])
+        self.assertEqual(weekly.find_close_candidates(ops_state, [], now, open_numbers=None)[0], [])
 
     def test_コメント後のクローズ失敗時に再実行で同じコメントを二重投稿しない(self):
         now = jst_dt(2026, 12, 28, 10, 0)

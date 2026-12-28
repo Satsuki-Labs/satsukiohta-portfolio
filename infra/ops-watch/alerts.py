@@ -20,6 +20,7 @@ from account_detect import (
     SERVICE_CONSOLE_LINK_LABELS,
     SOURCE_DISPLAY_NAMES,
     AccountDetectRunResult,
+    failing_account_sources,
     run_account_detect,
 )
 from issues import (
@@ -1154,12 +1155,13 @@ class AlertCoordinator:
         alert["ackedAt"] = ack_ts
         alert.pop("pendingDetails", None)
         alert.pop("pendingServiceLinks", None)
-        append_history(
-            self.watch.state,
-            "ack",
-            now,
-            cat=sorted({int(c) for c in alert["categories"]}),
-        )
+        if alert.get("testSource") != "test_alert":
+            append_history(
+                self.watch.state,
+                "ack",
+                now,
+                cat=sorted({int(c) for c in alert["categories"]}),
+            )
         queue_intrusion_issue_update(
             self.watch.state,
             alert,
@@ -1312,12 +1314,13 @@ class AlertCoordinator:
                 would_stop = w.state.setdefault("wouldStop", [])
                 would_stop.append(format_utc(now))
                 alert["stage"] = "would_stop"
-                append_history(
-                    w.state,
-                    "would_stop",
-                    now,
-                    cat=sorted({int(c) for c in alert["categories"]}),
-                )
+                if alert.get("testSource") != "test_alert":
+                    append_history(
+                        w.state,
+                        "would_stop",
+                        now,
+                        cat=sorted({int(c) for c in alert["categories"]}),
+                    )
                 w.log(f"INFO: would_stop issue={alert['issueKey']}")
                 queue_intrusion_issue_update(
                     w.state,
@@ -1843,24 +1846,14 @@ class AlertCoordinator:
             if has_log_loss_update:
                 self._apply_log_loss_update(now)
             if should_write_account_state and acct_res is not None and acct_res.new_state is not None:
-                prev_ad = w.state.get("accountDetect")
-                prev_sources = (
-                    prev_ad.get("sources")
-                    if isinstance(prev_ad, dict) and isinstance(prev_ad.get("sources"), dict)
-                    else {}
-                )
-                new_sources = (
-                    acct_res.new_state.get("sources")
-                    if isinstance(acct_res.new_state.get("sources"), dict)
-                    else {}
-                )
-                for src, src_st in new_sources.items():
-                    prev_st = prev_sources.get(src)
-                    prev_failing = isinstance(prev_st, dict) and isinstance(prev_st.get("failing"), dict)
-                    cur_failing = isinstance(src_st, dict) and isinstance(src_st.get("failing"), dict)
-                    if not prev_failing and cur_failing:
+                # 検知の対象から外したサービスも、そこで終わりにする。
+                prev_failing = failing_account_sources(w.state.get("accountDetect"))
+                cur_failing = failing_account_sources(acct_res.new_state)
+                for src in cur_failing:
+                    if src not in prev_failing:
                         append_history(w.state, "gap_start", now, src=src)
-                    elif prev_failing and not cur_failing:
+                for src in prev_failing:
+                    if src not in cur_failing:
                         append_history(w.state, "gap_end", now, src=src)
                 acct_res.new_state["savedAt"] = format_utc(now)
                 w.state["accountDetect"] = acct_res.new_state
@@ -1894,7 +1887,8 @@ class AlertCoordinator:
                         True,
                     ))
             elif self._clear_account_detect_state:
-                w.state.pop("accountDetect", None)
+                for src in failing_account_sources(w.state.pop("accountDetect", None)):
+                    append_history(w.state, "gap_end", now, src=src)
 
             if not w.save_state():
                 w.state = snapshot

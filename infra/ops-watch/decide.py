@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from account_detect import (
     AccountDetectConfig,
     parse_account_detect_env,
+    failing_account_sources,
     prepare_account_detect_for_mode_switch,
 )
 from alerts import (
@@ -729,6 +730,9 @@ class Watch:
                 if migrated is not None:
                     kept["accountDetect"] = migrated
             self.state = kept
+            # 切り替えで「検知できていない」の状態を消すので、履歴でもそこで終わりにする。
+            for src in failing_account_sources(data.get("accountDetect")):
+                append_history(self.state, "gap_end", self.now(), src=src)
             append_history(self.state, "mode", self.now(), mode=self.cfg.mode)
         else:
             self.state = deepcopy(data)

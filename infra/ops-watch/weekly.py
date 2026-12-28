@@ -36,6 +36,10 @@ from prod_detect import (
 
 WEEKLY_START_CUTOFF_SECONDS = 60
 WEEKLY_SEND_CUTOFF_SECONDS = 90
+# 送信の処理を始めるのに要る残り時間。
+WEEKLY_SEND_MIN_SECONDS = 15
+# ハートビートの前に状態を読むのは、実行の開始からここまで。
+WEEKLY_READ_CUTOFF_SECONDS = 100
 WEEKLY_BUDGET_SECONDS = 25
 WEEKLY_CALL_TIMEOUT_SECONDS = 10
 
@@ -193,10 +197,16 @@ _SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _DAILY_LINE_RE = re.compile(r"^\[(OK|要確認|NG)\] (.*)$")
 _COUNT_PREFIX_RE = re.compile(r"^(\d+) 件")
 _REMAINING_DAYS_RE = re.compile(r"残り (\d+) 日")
+# 失敗したときの action=cut_failed は数えない。
+_CUT_RE = re.compile(r"action=cut(?: |$)")
 _MARKER_RE = re.compile(r"<!-- ops-watch-marker: (ops-watch:[^\s>]+) -->")
 
 # 次に処理を行う時刻をバケット単位でメモリに保持し、不要な GCS 読み取りを避ける。
 _NEXT_ACTION_AT: dict[str, datetime] = {}
+
+
+class WeeklySaveError(RuntimeError):
+    """ops-weekly.json を保存できなかった。次の実行で読み直してやり直す。"""
 
 
 class WeeklyLogLimitError(RuntimeError):
@@ -726,14 +736,10 @@ def read_log_range_split(
     *,
     max_pages: int = LOG_MAX_PAGES_PER_RANGE,
     min_split: timedelta = MIN_LOG_SPLIT_DURATION,
-    on_entry: Any = None,
     deadline: datetime | None = None,
     now_fn: Any = None,
 ) -> list[dict[str, Any]]:
-    """[start, end) のログを 2 ページ上限で分割しながら読む。
-
-    on_entry を渡すと、各エントリの処理結果だけを溜めるか即座に破棄できる。
-    """
+    """[start, end) のログを 2 ページ上限で分割しながら読む。"""
     if start >= end:
         return []
     stack: list[tuple[datetime, datetime]] = [(start, end)]
@@ -753,12 +759,7 @@ def read_log_range_split(
             entries, next_token = fetch_page(seg_start, seg_end, page_token)
             if not isinstance(entries, list):
                 raise ValueError("log_entries_list")
-            if on_entry is None:
-                seg_items.extend(entries)
-            else:
-                for entry in entries:
-                    if isinstance(entry, dict):
-                        on_entry(entry)
+            seg_items.extend(entries)
             if not next_token:
                 exhausted = True
                 break
@@ -768,18 +769,12 @@ def read_log_range_split(
             half = (seg_end - seg_start) / 2
             if half < min_split:
                 raise WeeklyLogLimitError("weekly_log_split_limit")
-            if on_entry is not None:
-                # 集計済みの内容が重複しうるので、呼び出し側に巻き戻しを期待せず例外にするか
-                # 分割して読み直す前に呼び出し側へ渡せるようにするため、
-                # on_entry モードでは segment 単位の完了後に呼び出す。
-                raise WeeklyLogLimitError("weekly_log_split_required")
             mid = seg_start + half
             stack.append((mid, seg_end))
             stack.append((seg_start, mid))
             continue
 
-        if on_entry is None:
-            collected.extend(seg_items)
+        collected.extend(seg_items)
 
     return collected
 
@@ -817,28 +812,6 @@ def _read_account_log_split(
             raise exc.cause from exc
         collected.extend(entries)
     return collected
-
-
-def _read_log_segments_with_callback(
-    fetch_page: Any,
-    start: datetime,
-    end: datetime,
-    *,
-    max_pages: int = LOG_MAX_PAGES_PER_RANGE,
-    min_split: timedelta = MIN_LOG_SPLIT_DURATION,
-    deadline: datetime | None = None,
-    now_fn: Any = None,
-) -> list[dict[str, Any]]:
-    """各区間を読み切ってからエントリを返す（分割時に二重計上しない）。"""
-    return read_log_range_split(
-        fetch_page,
-        start,
-        end,
-        max_pages=max_pages,
-        min_split=min_split,
-        deadline=deadline,
-        now_fn=now_fn,
-    )
 
 
 # ---- 各ソースの日次集計 ----
@@ -1173,8 +1146,9 @@ def _count_account_source_day(
     else:
         raise ValueError(source)
 
-    weekly_count = sum(1 for c in cls_list if c.action == "weekly")
-    return {"weekly": weekly_count}
+    # API が境目の時刻を両側で返しても、二重に数えない。
+    keys = {c.key for c in cls_list if c.action == "weekly" and start <= c.occurred_at < end}
+    return {"weekly": len(keys)}
 
 
 def _count_guard_log_day(
@@ -1196,7 +1170,7 @@ def _count_guard_log_day(
             'AND resource.type="cloud_run_revision" '
             f'AND timestamp >= "{format_utc(s)}" '
             f'AND timestamp < "{format_utc(e)}" '
-            'AND ((resource.labels.service_name="egress-guard" AND textPayload:"action=cut") '
+            'AND ((resource.labels.service_name="egress-guard" AND textPayload=~"action=cut( |$)") '
             'OR (resource.labels.service_name="ops-watch" AND textPayload=~"^site="))'
         )
         return api.list_log_page_weekly(
@@ -1229,7 +1203,7 @@ def _count_guard_log_day(
         text = entry.get("textPayload")
         if not isinstance(text, str):
             continue
-        if svc == "egress-guard" and "action=cut" in text:
+        if svc == "egress-guard" and _CUT_RE.search(text):
             ins_id = entry.get("insertId")
             if isinstance(ins_id, str) and ins_id:
                 if ins_id in seen_cut_ids:
@@ -1323,6 +1297,7 @@ def _count_pulls_day(
     api: Any,
     *,
     date_str: str,
+    token: str | None,
     deadline: datetime,
 ) -> dict[str, Any]:
     start, end = day_bounds_utc(date_str)
@@ -1330,13 +1305,18 @@ def _count_pulls_day(
     finished = False
 
     for page in range(1, MAX_PULL_PAGES + 1):
-        items = api.list_closed_pulls_page(
-            cfg.release_repo,
-            page=page,
-            per_page=PULLS_PER_PAGE,
-            token=None,
-            deadline=deadline,
-        )
+        try:
+            items = api.list_closed_pulls_page(
+                cfg.release_repo, page=page, per_page=PULLS_PER_PAGE, token=token, deadline=deadline
+            )
+        except Exception as exc:
+            # トークンの対象に公開リポジトリが入っていないときは、トークンなしで読む。
+            if token is None or getattr(getattr(exc, "response", None), "status_code", None) not in (401, 403, 404):
+                raise
+            token = None
+            items = api.list_closed_pulls_page(
+                cfg.release_repo, page=page, per_page=PULLS_PER_PAGE, token=None, deadline=deadline
+            )
         if not isinstance(items, list):
             raise ValueError("pulls_list")
         reached_before_start = False
@@ -1412,6 +1392,8 @@ def compute_record_progress(
         day_start, day_end = day_bounds_utc(d_str)
         if day_start < record_started:
             continue
+        prev_guard = (days_map.get((date.fromisoformat(d_str) - timedelta(days=1)).isoformat()) or {}).get("guard_log") or {}
+        prev_last_run = (prev_guard.get("counts") or {}).get("lastRunAt")
         day_data = days_map[d_str]
         rec_entry: dict[str, Any] = {"date": d_str}
         for s_name in ("prod", "prod_status"):
@@ -1436,6 +1418,12 @@ def compute_record_progress(
             continue
         g_counts = guard_rec.get("counts") or {}
         if not g_counts.get("firstRunAt") or g_counts.get("maxGapSeconds", 999999) >= OPS_WATCH_GAP_THRESHOLD.total_seconds():
+            continue
+        # 前の日を後から数えたときのために、日をまたぐ間隔をここでも確かめる。
+        if (
+            isinstance(prev_last_run, str)
+            and parse_timestamp(g_counts["firstRunAt"]) - parse_timestamp(prev_last_run) >= OPS_WATCH_GAP_THRESHOLD
+        ):
             continue
         # 1 時間未満の失敗は、復旧後に続きから読み直しているので、検知できていた日とする。
         overlaps_gap = any(
@@ -1545,15 +1533,47 @@ def classify_open_issues(
     }
 
 
+def outage_events(history: Any) -> list[tuple[datetime, datetime, dict[str, Any]]]:
+    """履歴のサイト停止を (開始, 復旧, 記録) で返す。週には復旧した時刻で入れ、週をまたいでも 1 回だけ数える。"""
+    events: list[tuple[datetime, datetime, dict[str, Any]]] = []
+    for h in history if isinstance(history, list) else []:
+        if not isinstance(h, dict) or h.get("k") != "outage":
+            continue
+        try:
+            events.append((parse_timestamp(h["at"]), parse_timestamp(h["end"]), h))
+        except (KeyError, ValueError, TypeError):
+            continue
+    return events
+
+
+def recurring_outage_weeks(history: Any) -> list[tuple[datetime, datetime]]:
+    """サイト停止が 3 回以上あった週の [開始, 終了) を返す。"""
+    counts: dict[date, int] = {}
+    for _, end_dt, h in outage_events(history):
+        if h.get("cause") == "outage":
+            monday = week_start_for_date(end_dt.astimezone(JST).date())
+            counts[monday] = counts.get(monday, 0) + 1
+    weeks = []
+    for monday, cnt in counts.items():
+        if cnt >= RECURRING_OUTAGE_THRESHOLD:
+            week_start, _ = day_bounds_utc(monday.isoformat())
+            weeks.append((week_start, week_start + timedelta(days=7)))
+    return weeks
+
+
 def find_close_candidates(
     ops_state: dict[str, Any],
     keep_open: list[int],
     now: datetime,
     *,
-    recurring_outage: bool,
+    open_numbers: set[int] | None,
 ) -> tuple[list[dict[str, Any]], list[int]]:
-    """復旧から 24 時間たった自動クローズ候補と、keepOpen に足す outage 番号を返す。"""
+    """復旧から 24 時間たった自動クローズ候補と、keepOpen に足す outage 番号を返す。
+
+    open_numbers は開いている Issue の番号。一覧を読めなかったとき（None）は、候補を出さず次の週に回す。
+    """
     keep_set = set(keep_open)
+    recurring_weeks = recurring_outage_weeks(ops_state.get("history"))
     candidates: list[dict[str, Any]] = []
     new_keep_open: list[int] = []
     seen_nums: set[int] = set()
@@ -1565,20 +1585,24 @@ def find_close_candidates(
             return
         if marker.startswith("ops-watch:simulate:"):
             return
-        if not isinstance(recovered_raw, str):
+        if num in keep_set or (open_numbers is not None and num not in open_numbers):
             return
         try:
-            recovered_dt = parse_timestamp(recovered_raw)
+            recovered_dt = parse_timestamp(recovered_raw) if isinstance(recovered_raw, str) else None
+            started_dt = parse_timestamp(started_raw) if isinstance(started_raw, str) else recovered_dt
         except ValueError:
             return
-        if now - recovered_dt < ISSUE_CLOSE_AFTER:
-            return
-        seen_nums.add(num)
-        if num in keep_set:
-            return
-        if kind == "outage" and recurring_outage:
+        # 繰り返した週にかかった Issue は、続いている間や復旧の直後でも、閉じない対象に入れる。
+        if kind == "outage" and any(
+            (started_dt is None or started_dt < week_end) and (recovered_dt is None or recovered_dt >= week_start)
+            for week_start, week_end in recurring_weeks
+        ):
+            seen_nums.add(num)
             new_keep_open.append(num)
             return
+        if recovered_dt is None or now - recovered_dt < ISSUE_CLOSE_AFTER or open_numbers is None:
+            return
+        seen_nums.add(num)
         started_str = started_raw if isinstance(started_raw, str) else recovered_raw
         candidates.append({
             "number": num,
@@ -1912,10 +1936,26 @@ def build_weekly_report(
 
     history = ops_state.get("history") if isinstance(ops_state.get("history"), list) else []
 
-    outage_count = 0
-    outage_cause_count = 0
-    outage_minutes = 0
+    # 原因ごとの [回数, 分]。outage はサイト停止、guard は自動停止、manual は手動での停止。
+    outage_stats = {cause: [0, 0] for cause in ("outage", "guard", "manual")}
     outage_reset_count = 0
+    prev_outage_count = 0
+    prev_start_utc = week_start_utc - timedelta(days=7)
+    # 前の週から続いた停止や、翌週に復旧した停止も含めて、この週にサイトが止まっていたか。
+    outage_in_week = False
+    for h_at, end_dt, h in outage_events(history):
+        outage_in_week = outage_in_week or (h_at < week_end_utc and end_dt >= week_start_utc)
+        cause = h.get("cause")
+        if cause not in outage_stats:
+            continue
+        if week_start_utc <= end_dt < week_end_utc:
+            outage_stats[cause][0] += 1
+            outage_stats[cause][1] += max(0, int((end_dt - h_at).total_seconds() // 60))
+            if cause == "outage" and h.get("reset"):
+                outage_reset_count += 1
+        elif cause == "outage" and prev_start_utc <= end_dt < week_start_utc:
+            prev_outage_count += 1
+    outage_count, outage_minutes = outage_stats["outage"]
     ack_events: list[dict[str, Any]] = []
     for h in history:
         if not isinstance(h, dict):
@@ -1926,38 +1966,19 @@ def build_weekly_report(
             continue
         if not (week_start_utc <= h_at < week_end_utc):
             continue
-        if h.get("k") == "outage":
-            outage_count += 1
-            if h.get("cause") == "outage":
-                outage_cause_count += 1
-            try:
-                end_dt = parse_timestamp(h["end"])
-                outage_minutes += max(0, int((end_dt - h_at).total_seconds() // 60))
-            except (KeyError, ValueError, TypeError):
-                pass
-            if h.get("reset"):
-                outage_reset_count += 1
-        elif h.get("k") == "ack":
+        if h.get("k") == "ack":
             ack_events.append(h)
 
-    prev_start_utc = week_start_utc - timedelta(days=7)
-    prev_outage_count = 0
-    for h in history:
-        if not isinstance(h, dict) or h.get("k") != "outage":
-            continue
-        try:
-            h_at = parse_timestamp(h["at"])
-        except (KeyError, ValueError, TypeError):
-            continue
-        if prev_start_utc <= h_at < week_start_utc:
-            prev_outage_count += 1
-
-    recurring_outage = outage_cause_count >= RECURRING_OUTAGE_THRESHOLD
+    recurring_outage = outage_count >= RECURRING_OUTAGE_THRESHOLD
     close_candidates, new_keep_open = find_close_candidates(
         ops_state,
         weekly_state.get("keepOpen") or [],
         now,
-        recurring_outage=recurring_outage,
+        open_numbers=(
+            {i["number"] for i in open_issues if isinstance(i, dict) and _is_non_bool_int(i.get("number"))}
+            if open_issues is not None
+            else None
+        ),
     )
 
     # 最新の毎日の要約（月曜のものがあれば優先、なければ今週最後）
@@ -1968,6 +1989,13 @@ def build_weekly_report(
         latest_daily_date = str(monday_daily.get("date") or "")
     elif cur["dailySummaries"]:
         latest_daily_date, latest_daily = cur["dailySummaries"][-1]
+    else:
+        # VM が 1 週間止まっていても、期限の警告が消えないように、前の週までの要約を使う。
+        for d_str in sorted((d for d in days_map if d < monday.isoformat()), reverse=True):
+            daily = ((days_map[d_str].get("prod_status") or {}).get("counts") or {}).get("daily")
+            if isinstance(daily, dict):
+                latest_daily_date, latest_daily = d_str, daily
+                break
 
     # Issue 分類
     issue_info = classify_open_issues(open_issues, ops_state) if open_issues is not None else None
@@ -1987,8 +2015,8 @@ def build_weekly_report(
     # 続いている問題（ops-state.json）
     ongoing_labels: list[str] = []
     outage = ops_state.get("outage")
-    # 1 回だけの失敗は、サイト停止とはまだ判断していない。
-    ongoing_outage = isinstance(outage, dict) and outage.get("count", 0) >= 2
+    # 失敗を数えている途中と、手動で止めている間は入れない（decide.py の継続中の判定と同じ）。
+    ongoing_outage = isinstance(outage, dict) and outage.get("stage") in ("reset", "notified", "waiting", "guard")
     if ongoing_outage:
         ongoing_labels.append(ISSUE_KIND_LABELS["guard_stop" if outage.get("stage") == "guard" else "outage"])
     if ops_state.get("logGap") is not None:
@@ -2054,7 +2082,7 @@ def build_weekly_report(
         )
     if recurring_outage and not ongoing_outage:
         action_lines.append(
-            f"• 繰り返しているサイト停止（{outage_cause_count} 回）: Claude に調査を依頼してください"
+            f"• 繰り返しているサイト停止（{outage_count} 回）: Claude に調査を依頼してください"
         )
     if record_progress is not None and record_progress["days"] >= RECORD_TARGET_DAYS:
         action_lines.append(
@@ -2103,8 +2131,16 @@ def build_weekly_report(
     auto_lines: list[str] = []
     if outage_count > 0:
         note = "（リセットをしない状態での回数）" if cfg.record else ""
+        # 履歴は、レポートを有効にした日からそろっている。
+        enabled_raw = weekly_state.get("enabledAt")
+        prev_known = isinstance(enabled_raw, str) and parse_timestamp(enabled_raw) <= prev_start_utc
+        prev_text = f"前週 {prev_outage_count} 回" if prev_known else "前の週の記録なし"
         auto_lines.append(
-            f"• サイト停止: {outage_count} 回{note}（前週 {prev_outage_count} 回）、合計 {outage_minutes} 分（うち強制再起動で復旧 {outage_reset_count} 回）"
+            f"• サイト停止: {outage_count} 回{note}（{prev_text}）、合計 {outage_minutes} 分（うち強制再起動で復旧 {outage_reset_count} 回）"
+        )
+    if outage_stats["guard"][0] > 0:
+        auto_lines.append(
+            f"• {ISSUE_KIND_LABELS['guard_stop']}: {outage_stats['guard'][0]} 回、合計 {outage_stats['guard'][1]} 分"
         )
     if cur["guardCuts"] > 0:
         auto_lines.append(
@@ -2171,6 +2207,11 @@ def build_weekly_report(
             shown_acks.append(f"ほか {len(ack_events) - ACK_LIST_LIMIT} 件")
         own_lines.append(f"• 「自分の操作」としてクローズした通知: {len(ack_events)} 件（{'、'.join(shown_acks)}）")
 
+    if outage_stats["manual"][0] > 0:
+        own_lines.append(
+            f"• 手動での VM 停止: {outage_stats['manual'][0]} 回、合計 {outage_stats['manual'][1]} 分"
+        )
+
     p_info = cur["sources"].get("prod")
     pp_info = prev["sources"].get("prod")
     if p_info is not None and cur["logins"] > 0:
@@ -2221,7 +2262,7 @@ def build_weekly_report(
 
     gcp_names = [s for s in ("gcp_admin", "gcp_prod", "gcp_billing") if s in cur["sources"]]
     zero_checks = [
-        ("サイト停止", outage_count == 0),
+        ("サイト停止", is_complete("guard_log") and not outage_in_week and not isinstance(outage, dict)),
         ("ハニーポットの遮断", is_complete("guard_log") and cur["guardCuts"] == 0),
         ("ジョブの停止", is_complete("healthchecks") and cur["hcDown"] == 0),
         ("バックアップ失敗", vm_logs_complete and cur["backupFailed"] == 0),
@@ -2452,12 +2493,12 @@ def prefetch_for_heartbeat(watch: Any) -> None:
     if next_at is not None and now < next_at:
         return
 
-    deadline = min(
-        now + timedelta(seconds=WEEKLY_CALL_TIMEOUT_SECONDS),
-        watch.started + timedelta(seconds=WEEKLY_START_CUTOFF_SECONDS),
-    )
-    if now >= deadline:
+    # レポートを始めない時刻を過ぎていても、未送信に気づくために読む。
+    if now >= watch.started + timedelta(seconds=WEEKLY_READ_CUTOFF_SECONDS):
+        watch.log("WARN: weekly_state_read_skipped")
+        watch._weekly_load_failed = True
         return
+    deadline = now + timedelta(seconds=WEEKLY_CALL_TIMEOUT_SECONDS)
 
     try:
         raw, gen = watch.api.read_weekly_state(deadline=deadline)
@@ -2498,18 +2539,18 @@ def should_hold_heartbeat(watch: Any) -> bool:
     return now >= hold_jst
 
 
-def _save_weekly_state(watch: Any, state: dict[str, Any], generation: int, deadline: datetime) -> tuple[bool, int]:
+def _save_weekly_state(watch: Any, state: dict[str, Any], generation: int, deadline: datetime) -> int:
+    """状態を保存して新しい generation を返す。失敗したら、保存していない状態で続けないように例外にする。"""
     from decide import StateConflictError
 
     try:
-        new_gen = watch.api.write_weekly_state(state, generation, deadline=deadline)
-        return True, new_gen
-    except StateConflictError:
+        return watch.api.write_weekly_state(state, generation, deadline=deadline)
+    except StateConflictError as exc:
         watch.log("WARN: weekly_state_conflict")
-        return False, generation
+        raise WeeklySaveError from exc
     except Exception as exc:
         watch.log(f"WARN: write_weekly_state {type(exc).__name__}")
-        return False, generation
+        raise WeeklySaveError from exc
 
 
 def _fetch_open_issues(api: Any, token: str, deadline: datetime) -> list[dict[str, Any]] | None:
@@ -2655,19 +2696,6 @@ def _run_daily_counting(
             if isinstance(rec, dict) and rec.get("status") == "counted":
                 continue
 
-            # 25 日より前の単位はやり直さず「確認できなかった」にする。
-            if (today_jst - d).days > MAX_RETRY_AGE_DAYS:
-                if not isinstance(rec, dict) or rec.get("status") != "failed":
-                    day_data[src] = {
-                        "status": "failed",
-                        "firstFailedAt": format_utc(watch.now()),
-                        "retryAt": None,
-                    }
-                    ok, generation = _save_weekly_state(watch, state, generation, deadline)
-                    if not ok:
-                        return state, generation
-                continue
-
             if isinstance(rec, dict) and rec.get("status") == "failed":
                 retry_raw = rec.get("retryAt")
                 if retry_raw is None:
@@ -2677,9 +2705,7 @@ def _run_daily_counting(
                         first_failed = parse_timestamp(rec["firstFailedAt"])
                         if watch.now() - first_failed >= PROD_DAY_GIVEUP_AGE:
                             rec["retryAt"] = None
-                            ok, generation = _save_weekly_state(watch, state, generation, deadline)
-                            if not ok:
-                                return state, generation
+                            generation = _save_weekly_state(watch, state, generation, deadline)
                             continue
                         prod_blocked = True
                     continue
@@ -2752,6 +2778,7 @@ def _run_daily_counting(
                         cfg,
                         watch.api,
                         date_str=d_str,
+                        token=gh_token,
                         deadline=deadline,
                     )
                 else:
@@ -2779,16 +2806,12 @@ def _run_daily_counting(
                 }
                 if src == "prod" and not give_up:
                     prod_blocked = True
-                ok, generation = _save_weekly_state(watch, state, generation, save_deadline)
-                if not ok:
-                    return state, generation
+                generation = _save_weekly_state(watch, state, generation, save_deadline)
                 continue
 
             day_data[src] = {"status": "counted", "counts": counts}
             counted_in_this_run = True
-            ok, generation = _save_weekly_state(watch, state, generation, save_deadline)
-            if not ok:
-                return state, generation
+            generation = _save_weekly_state(watch, state, generation, save_deadline)
 
         d += timedelta(days=1)
 
@@ -2826,7 +2849,8 @@ def _maybe_send_report(
 ) -> tuple[dict[str, Any], int]:
     cfg = watch.cfg
     now = watch.now()
-    if now >= watch.started + timedelta(seconds=WEEKLY_SEND_CUTOFF_SECONDS):
+    # 残り時間が短いと、情報の欠けたレポートになる。集計を終えた次の実行で始めから使う。
+    if now + timedelta(seconds=WEEKLY_SEND_MIN_SECONDS) > deadline:
         return state, generation
 
     report = state["report"]
@@ -2872,9 +2896,7 @@ def _maybe_send_report(
 
     if is_past_monday and report.get("lateStartedAt") is None:
         report["lateStartedAt"] = format_utc(now)
-        ok, generation = _save_weekly_state(watch, state, generation, deadline)
-        if not ok:
-            return state, generation
+        generation = _save_weekly_state(watch, state, generation, deadline)
 
     # 7 日分が確定済みか
     days_map = state.get("days") or {}
@@ -2897,7 +2919,7 @@ def _maybe_send_report(
     existing_md = report.get("mondayDaily")
     if isinstance(existing_md, dict) and existing_md.get("week") == monday_date.isoformat():
         monday_summary = existing_md.get("summary")
-    elif is_monday and ready_at <= now < force_at and cfg.log_heartbeat_filter and now < deadline:
+    elif is_monday and ready_at <= now < force_at and cfg.log_heartbeat_filter:
         try:
             vm = watch.api.get_vm_weekly(deadline=deadline)
             vid = str(vm.get("id")) if isinstance(vm, dict) and vm.get("id") is not None else None
@@ -2918,9 +2940,7 @@ def _maybe_send_report(
                     "week": monday_date.isoformat(),
                     "summary": fetched_md,
                 }
-                ok, generation = _save_weekly_state(watch, state, generation, deadline)
-                if not ok:
-                    return state, generation
+                generation = _save_weekly_state(watch, state, generation, deadline)
 
     if is_monday and now < force_at:
         need_monday_daily = bool(cfg.log_heartbeat_filter)
@@ -2937,7 +2957,7 @@ def _maybe_send_report(
     # 送る直前の情報収集
     gh_token = notify_cfg.get("github_token")
     open_issues: list[dict[str, Any]] | None = None
-    if gh_token and now < deadline:
+    if gh_token:
         open_issues = _fetch_open_issues(watch.api, gh_token, deadline)
     if open_issues is None and is_monday and now < force_at:
         return state, generation
@@ -2957,7 +2977,7 @@ def _maybe_send_report(
         report["lastWeek"] = week_str
         report["sending"] = None
         report["lateStartedAt"] = None
-        _, generation = _save_weekly_state(watch, state, generation, save_deadline)
+        generation = _save_weekly_state(watch, state, generation, save_deadline)
         return state, generation
     attempt = 2 if is_resend else 1
     late_notice = bool(is_past_monday or (is_resend and sending.get("lateNotice")))
@@ -2990,10 +3010,7 @@ def _maybe_send_report(
         "lateNotice": late_notice,
         "missedWeeks": list(missed_weeks),
     }
-    ok, generation = _save_weekly_state(watch, state, generation, deadline)
-    if not ok:
-        report["sending"] = sending
-        return state, generation
+    generation = _save_weekly_state(watch, state, generation, deadline)
 
     result = watch.api.slack_weekly(
         notify_cfg["slack_webhook_url"],
@@ -3029,11 +3046,11 @@ def _maybe_send_report(
 
     if result == "ok":
         mark_sent()
-        _, generation = _save_weekly_state(watch, state, generation, save_deadline)
+        generation = _save_weekly_state(watch, state, generation, save_deadline)
     elif result == "failed":
         # 送り直しが失敗したときも、1 通目が届いているおそれは残るので、「再送」の扱いを続ける。
         report["sending"] = sending if is_resend else None
-        _, generation = _save_weekly_state(watch, state, generation, save_deadline)
+        generation = _save_weekly_state(watch, state, generation, save_deadline)
     # 結果がわからないときは「送信中」を残す。次の実行で、1 回目なら送り直し、2 回目なら終わりにする。
 
     return state, generation
@@ -3060,7 +3077,10 @@ def _process_closing_issues(
     issues = watch.state.get("issues")
     if isinstance(issues, dict):
         for rec in issues.values():
-            if isinstance(rec, dict) and rec.get("recoveredAt") is None:
+            if not isinstance(rec, dict):
+                continue
+            recovered_raw = rec.get("recoveredAt")
+            if recovered_raw is None or watch.now() - parse_timestamp(recovered_raw) < ISSUE_CLOSE_AFTER:
                 num = rec.get("number")
                 if _is_non_bool_int(num):
                     active_issue_nums.add(num)
@@ -3075,9 +3095,7 @@ def _process_closing_issues(
         # 24 時間以内に再発して同じ Issue が使われているなら、閉じずに外す。
         if num in active_issue_nums:
             closing.remove(item)
-            ok, generation = _save_weekly_state(watch, state, generation, deadline)
-            if not ok:
-                return state, generation
+            generation = _save_weekly_state(watch, state, generation, deadline)
             continue
 
         processed += 1
@@ -3092,9 +3110,7 @@ def _process_closing_issues(
 
         if isinstance(issue, dict) and issue.get("state") == "closed":
             closing.remove(item)
-            ok, generation = _save_weekly_state(watch, state, generation, deadline)
-            if not ok:
-                return state, generation
+            generation = _save_weekly_state(watch, state, generation, deadline)
             continue
 
         if not item.get("commented"):
@@ -3106,9 +3122,7 @@ def _process_closing_issues(
                 watch.log(f"WARN: weekly_comment_issue {type(exc).__name__}")
                 continue
             item["commented"] = True
-            ok, generation = _save_weekly_state(watch, state, generation, deadline)
-            if not ok:
-                return state, generation
+            generation = _save_weekly_state(watch, state, generation, deadline)
 
         try:
             watch.api.close_issue_weekly(token, num, deadline=deadline)
@@ -3117,11 +3131,21 @@ def _process_closing_issues(
             continue
 
         closing.remove(item)
-        ok, generation = _save_weekly_state(watch, state, generation, deadline)
-        if not ok:
-            return state, generation
+        generation = _save_weekly_state(watch, state, generation, deadline)
 
     return state, generation
+
+
+def _load_notify_quietly(watch: Any) -> dict[str, str | None] | None:
+    """通知の設定を返す。レポートの処理での失敗は、監視の結果（watch.healthy）に影響させない。"""
+    if watch.notify_cfg is None and not watch.notify_load_failed:
+        from decide import parse_notify
+
+        try:
+            watch.notify_cfg = parse_notify(watch.api.read_config())
+        except Exception as exc:
+            watch.log(f"WARN: weekly_read_config {type(exc).__name__}")
+    return watch.notify_cfg
 
 
 def maybe_run_weekly(watch: Any) -> None:
@@ -3148,7 +3172,7 @@ def maybe_run_weekly(watch: Any) -> None:
         meta_changed = False
         if watch.cfg.record:
             if state.get("recordStartedAt") is None:
-                state["recordStartedAt"] = format_utc(now)
+                state["recordStartedAt"] = format_utc(watch.started)
                 meta_changed = True
         elif state.get("recordStartedAt") is not None:
             state["recordStartedAt"] = None
@@ -3158,11 +3182,9 @@ def maybe_run_weekly(watch: Any) -> None:
         if len(state.get("days") or {}) != before_days:
             meta_changed = True
         if meta_changed:
-            ok, generation = _save_weekly_state(watch, state, generation, deadline)
-            if not ok:
-                return
+            generation = _save_weekly_state(watch, state, generation, deadline)
 
-        notify_cfg = watch.load_notify()
+        notify_cfg = _load_notify_quietly(watch)
         enabled_sources = enabled_sources_for_cfg(watch.cfg, notify_cfg)
 
         # 1. 前日までの集計
@@ -3175,7 +3197,11 @@ def maybe_run_weekly(watch: Any) -> None:
             deadline=deadline,
         )
 
-        # 2. レポート送信
+        # 2. レポート送信（集計とは別に 25 秒まで使う）
+        deadline = min(
+            watch.now() + timedelta(seconds=WEEKLY_BUDGET_SECONDS),
+            watch.started + timedelta(seconds=WEEKLY_SEND_CUTOFF_SECONDS),
+        )
         state, generation = _maybe_send_report(
             watch,
             state,
@@ -3197,5 +3223,8 @@ def maybe_run_weekly(watch: Any) -> None:
         _NEXT_ACTION_AT[watch.cfg.state_bucket] = _compute_next_action_at(
             watch.cfg, state, notify_cfg, watch.now()
         )
+    except WeeklySaveError:
+        # 理由は保存のときにログに書いている。_NEXT_ACTION_AT を変えないので、次の実行で読み直す。
+        return
     except Exception as exc:
         watch.log(f"ERROR: weekly {type(exc).__name__}")

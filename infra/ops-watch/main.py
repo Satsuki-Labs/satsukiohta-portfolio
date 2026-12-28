@@ -1337,7 +1337,10 @@ class Api:
         payload: dict[str, Any] = {"text": text}
         if blocks is not None:
             payload["blocks"] = blocks
-        timeout = self._weekly_call_timeout(deadline)
+        try:
+            timeout = self._weekly_call_timeout(deadline)
+        except TimeoutError:
+            return "failed"
         try:
             response = self.weekly_session.post(
                 url,
