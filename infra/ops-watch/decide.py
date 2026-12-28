@@ -9,13 +9,16 @@ from copy import deepcopy
 import calendar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import json
 import re
 from typing import Any
+import unicodedata
 from urllib.parse import urlsplit
 
 from account_detect import (
     AccountDetectConfig,
     parse_account_detect_env,
+    failing_account_sources,
     prepare_account_detect_for_mode_switch,
 )
 from alerts import (
@@ -35,6 +38,7 @@ from issues import (
     STOP_AUDIT_METHODS,
     STOPPED_STATUSES,
     TRANSITION_STATUSES,
+    append_history,
     format_jst,
     format_utc,
     is_valid_issue_kind,
@@ -42,10 +46,13 @@ from issues import (
     needs_new_issue,
     parse_timestamp,
     queue_issue_update,
+    retire_issue_record,
     sanitize_error_name,
     sanitize_vm_status,
     summarize_audit_operations,
     sync_issues,
+    validate_history,
+    validate_retired_issues,
 )
 from prod_detect import parse_known_logins
 
@@ -62,7 +69,7 @@ TOKEN_EXPIRY_WARN = timedelta(days=7)
 _ALLOWED_ERROR_TYPES = frozenset({"タイムアウト", "接続の失敗", "レスポンス形式が不正"})
 _HTTP_ERROR_RE = re.compile(r"^HTTP [1-5][0-9]{2}$")
 _VALID_STAGES = frozenset({"counting", "reset", "waiting", "notified", "guard", "manual"})
-_VALID_MODES = frozenset({"simulate", "on"})
+_VALID_MODES = frozenset({"simulate", "record", "on"})
 _PROJECT_RE = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
 _BUCKET_RE = r"[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]"
 _ZONE_RE = r"[a-z]+-[a-z]+[0-9]+-[a-z]"
@@ -70,6 +77,7 @@ _VM_NAME_RE = r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _REPO_RE = r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+"
 _EMAIL_RE = r"[^@\s]+@[^@\s]+\.[^@\s]+"
 _TEST_ALERT_RE = r"[A-Za-z0-9-]{1,32}"
+_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 
 class StateConflictError(Exception):
@@ -98,10 +106,48 @@ class Config:
     deploy_approver_id: int | None = None
     account_detect: AccountDetectConfig | None = field(default=None, repr=False)
     known_principals: frozenset[str] = field(default=frozenset(), repr=False)
+    weekly_report: bool = False
+    manual_expiries: tuple[tuple[str, str], ...] = ()
 
     @property
     def simulate(self) -> bool:
         return self.mode == "simulate"
+
+    @property
+    def record(self) -> bool:
+        return self.mode == "record"
+
+
+def parse_manual_expiries(raw: Any) -> tuple[tuple[str, str], ...]:
+    """環境変数 MANUAL_EXPIRIES の JSON を検証し、(名前, YYYY-MM-DD) のタプルを返す。"""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return ()
+    if not isinstance(raw, str):
+        raise ValueError("MANUAL_EXPIRIES")
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError("MANUAL_EXPIRIES") from exc
+    if not isinstance(data, list):
+        raise ValueError("MANUAL_EXPIRIES")
+    result: list[tuple[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict) or set(item.keys()) != {"name", "date"}:
+            raise ValueError("MANUAL_EXPIRIES")
+        name = item["name"]
+        date_str = item["date"]
+        if not isinstance(name, str) or not (1 <= len(name) <= 60) or name != name.strip():
+            raise ValueError("MANUAL_EXPIRIES")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F or unicodedata.category(ch).startswith("C") for ch in name):
+            raise ValueError("MANUAL_EXPIRIES")
+        if not isinstance(date_str, str) or not _DATE_RE.fullmatch(date_str):
+            raise ValueError("MANUAL_EXPIRIES")
+        try:
+            datetime.strptime(date_str, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("MANUAL_EXPIRIES") from exc
+        result.append((name, date_str))
+    return tuple(result)
 
 
 def parse_env(env) -> Config:
@@ -128,7 +174,7 @@ def parse_env(env) -> Config:
     if repo_part in (".", ".."):
         raise ValueError("ISSUE_REPO")
 
-    mode = required("MODE", r"simulate|on")
+    mode = required("MODE", r"simulate|record|on")
 
     button_url = env.get("BUTTON_URL")
     if not isinstance(button_url, str):
@@ -136,6 +182,18 @@ def parse_env(env) -> Config:
     button_url = button_url.strip()
     if button_url and not is_valid_https_url(button_url):
         raise ValueError("BUTTON_URL")
+
+    weekly_raw = env.get("WEEKLY_REPORT")
+    if weekly_raw is None:
+        weekly_report = False
+    elif weekly_raw in ("true", "false"):
+        weekly_report = weekly_raw == "true"
+    else:
+        raise ValueError("WEEKLY_REPORT")
+    if weekly_report and not button_url:
+        raise ValueError("WEEKLY_REPORT")
+
+    manual_expiries = parse_manual_expiries(env.get("MANUAL_EXPIRIES"))
 
     auto_stop_raw = env.get("AUTO_STOP")
     if auto_stop_raw not in ("true", "false"):
@@ -200,6 +258,8 @@ def parse_env(env) -> Config:
         deploy_approver_id=deploy_approver_id,
         account_detect=account_detect,
         known_principals=known_principals,
+        weekly_report=weekly_report,
+        manual_expiries=manual_expiries,
     )
 
 
@@ -221,7 +281,7 @@ def parse_notify(raw: Any) -> dict[str, str | None]:
         "healthcheck_url": raw["healthcheck_url"],
         "github_token": token.strip(),
     }
-    for opt_key in ("github_settings_token", "cloudflare_api_token"):
+    for opt_key in ("github_settings_token", "cloudflare_api_token", "healthchecks_api_key"):
         opt_val = raw.get(opt_key)
         if isinstance(opt_val, str) and opt_val.strip():
             result[opt_key] = opt_val.strip()
@@ -307,6 +367,10 @@ def validate_state(data: Any) -> None:
     if "tokenExpiryNotified" in data and data["tokenExpiryNotified"] is not None:
         if not isinstance(data["tokenExpiryNotified"], str):
             raise ValueError("tokenExpiryNotified")
+    if "tokenExpiresAt" in data and data["tokenExpiresAt"] is not None:
+        if not isinstance(data["tokenExpiresAt"], str):
+            raise ValueError("tokenExpiresAt")
+        parse_timestamp(data["tokenExpiresAt"])
     if "outage" in data and data["outage"] is not None:
         o = data["outage"]
         if not isinstance(o, dict):
@@ -320,6 +384,8 @@ def validate_state(data: Any) -> None:
         for key in ("resetAt", "notifiedAt"):
             if o.get(key) is not None:
                 parse_timestamp(o[key])
+        if "resetRequested" in o and not isinstance(o["resetRequested"], bool):
+            raise ValueError("outage.resetRequested")
         if o.get("waitReason") is not None and not isinstance(o["waitReason"], str):
             raise ValueError("outage.waitReason")
         pn = o.get("pendingNotification")
@@ -363,6 +429,10 @@ def validate_state(data: Any) -> None:
                 raise ValueError("issues.isTest")
             if "titleKind" in rec and rec["titleKind"] not in ISSUE_TITLES:
                 raise ValueError("issues.titleKind")
+    if "history" in data and data["history"] is not None:
+        validate_history(data["history"])
+    if "retiredIssues" in data and data["retiredIssues"] is not None:
+        validate_retired_issues(data["retiredIssues"])
     validate_alerts_state(data)
 
 
@@ -617,32 +687,73 @@ class Watch:
     def load_state(self) -> bool:
         try:
             data, generation = self.api.read_state()
+            original_data = deepcopy(data)
+            if isinstance(data, dict) and "history" in data and data["history"] is not None:
+                try:
+                    validate_history(data["history"])
+                except (ValueError, KeyError, TypeError):
+                    self.log("WARN: invalid_history")
+                    data = dict(data)
+                    data["history"] = []
             validate_state(data)
         except Exception as exc:
             self.error("read_state", exc)
             return False
 
         self.generation = generation
-        self.saved_state = deepcopy(data)
+        self.saved_state = original_data
 
-        if data.get("mode") is not None and data["mode"] != self.cfg.mode:
+        prev_mode = data.get("mode")
+        if prev_mode is not None and prev_mode != self.cfg.mode:
             # mode が変わったら引き継ぐべき項目だけ残し、alerts や buttonFlood・logLoss 等は捨てる。
             kept: dict[str, Any] = {}
-            for keep_key in ("lastResetAt", "testAlertHandled", "buttonStop", "wouldStop", "prodDetect"):
+            for keep_key in (
+                "lastResetAt",
+                "testAlertHandled",
+                "buttonStop",
+                "wouldStop",
+                "prodDetect",
+                "history",
+                "retiredIssues",
+            ):
                 if keep_key in data and data[keep_key] is not None:
                     kept[keep_key] = deepcopy(data[keep_key])
+            if isinstance(data.get("issues"), dict):
+                for kind, rec in data["issues"].items():
+                    if isinstance(rec, dict):
+                        retire_issue_record(kept, kind, rec, self.now())
             if "accountDetect" in data and data["accountDetect"] is not None:
-                migrated = prepare_account_detect_for_mode_switch(data["accountDetect"])
+                migrated = prepare_account_detect_for_mode_switch(
+                    data["accountDetect"],
+                    from_mode=prev_mode,
+                )
                 if migrated is not None:
                     kept["accountDetect"] = migrated
             self.state = kept
+            # 切り替えで「検知できていない」の状態を消すので、履歴でもそこで終わりにする。
+            for src in failing_account_sources(data.get("accountDetect")):
+                append_history(self.state, "gap_end", self.now(), src=src)
+            append_history(self.state, "mode", self.now(), mode=self.cfg.mode)
         else:
             self.state = deepcopy(data)
+            if prev_mode is None:
+                append_history(self.state, "mode", self.now(), mode=self.cfg.mode)
         return True
 
+    def _only_initial_mode_change(self) -> bool:
+        if self.saved_state:
+            return False
+        cur = _strip_mode(self.state)
+        if set(cur.keys()) != {"history"}:
+            return False
+        hist = cur["history"]
+        return isinstance(hist, list) and len(hist) == 1 and hist[0].get("k") == "mode"
+
     def save_state(self) -> bool:
-        # mode 以外の値が変わっていないときは書かない。
+        # mode 以外の値が変わっていないときは書かない（初回の mode 履歴だけのときも保留する）。
         if _strip_mode(self.state) == _strip_mode(self.saved_state):
+            return True
+        if self._only_initial_mode_change():
             return True
 
         to_write = deepcopy(self.state)
@@ -673,19 +784,38 @@ class Watch:
             self.error("read_config", exc)
             return None
 
-    def send_slack(self, text: str, blocks: list[dict[str, Any]] | None = None) -> bool:
+    def send_slack(
+        self,
+        text: str,
+        blocks: list[dict[str, Any]] | None = None,
+        *,
+        notice: str | None = None,
+        categories: list[int] | None = None,
+    ) -> bool:
         cfg = self.load_notify()
         if cfg is None:
             return False
-        try:
-            if blocks is None:
-                self.api.slack(cfg["slack_webhook_url"], text)
+        if not self.cfg.record:
+            try:
+                if blocks is None:
+                    self.api.slack(cfg["slack_webhook_url"], text)
+                else:
+                    self.api.slack(cfg["slack_webhook_url"], text, blocks=blocks)
+            except Exception as exc:
+                self.error("slack", exc)
+                return False
+        if notice is not None:
+            if notice == "intrusion":
+                append_history(
+                    self.state,
+                    "notice",
+                    self.now(),
+                    n=notice,
+                    cat=sorted({int(c) for c in (categories or [])}),
+                )
             else:
-                self.api.slack(cfg["slack_webhook_url"], text, blocks=blocks)
-            return True
-        except Exception as exc:
-            self.error("slack", exc)
-            return False
+                append_history(self.state, "notice", self.now(), n=notice)
+        return True
 
     def get_vm(self) -> tuple[dict[str, Any] | None, Exception | None]:
         if self._vm_fetched:
@@ -906,6 +1036,30 @@ class Watch:
         self.site_result = "ok"
         outage = self.state.get("outage")
         if outage is not None:
+            if outage.get("count", 0) >= 2:
+                stage = outage.get("stage")
+                wait_reason = outage.get("waitReason")
+                if stage == "guard" or (stage == "waiting" and wait_reason == "guard_stopping"):
+                    cause = "guard"
+                elif stage == "manual":
+                    cause = "manual"
+                else:
+                    cause = "outage"
+                if self.cfg.simulate or self.cfg.record:
+                    reset_done = False
+                elif "resetRequested" in outage:
+                    reset_done = bool(outage["resetRequested"])
+                else:
+                    reset_done = outage.get("resetAt") is not None
+                append_history(
+                    self.state,
+                    "outage",
+                    parse_timestamp(outage["firstFailedAt"]),
+                    now=self.now(),
+                    end=format_utc(self.now()),
+                    reset=reset_done,
+                    cause=cause,
+                )
             # 停止の後に VM を起動したときなど、段階が変わった後でも、続いている Issue のすべてに復旧を書く。
             issues = self.state.get("issues") or {}
             for kind in ("outage", "guard_stop"):
@@ -1209,17 +1363,21 @@ class Watch:
 
         # 途中で段階が waiting に変わっても、この障害でリセットしたことは resetAt に残る。
         if outage.get("resetAt") is not None:
+            if self.cfg.simulate:
+                event_msg = "テスト設定のためリセットせず、次の確認でも失敗しました。"
+                auto_msg = "通知（テスト設定）"
+            elif self.cfg.record:
+                event_msg = "記録だけの設定のためリセットせず、次の確認でも失敗しました。"
+                auto_msg = "通知（記録だけ）"
+            else:
+                event_msg = "リセット後の確認でもサイトが復旧していません。"
+                auto_msg = "通知（自動復旧せず）"
             self._schedule_outage_notify(
                 outage,
                 "reset_failed",
                 vm_status,
                 error_type,
-                (
-                    "リセット後の確認でもサイトが復旧していません。"
-                    if not self.cfg.simulate
-                    else "テスト設定のためリセットせず、次の確認でも失敗しました。",
-                    "通知（自動復旧せず）" if not self.cfg.simulate else "通知（テスト設定）",
-                ),
+                (event_msg, auto_msg),
             )
             return
 
@@ -1239,21 +1397,27 @@ class Watch:
                 )
                 return
 
-        # リセットを実行する（simulate ではリセットせず状態だけ進める）
+        # リセットを実行する（simulate と record ではリセットせず状態だけ進める）
         outage["stage"] = "reset"
         outage["resetAt"] = format_utc(now)
         outage.pop("waitReason", None)
 
-        if self.cfg.simulate:
-            self.action = "simulate_reset"
+        if self.cfg.simulate or self.cfg.record:
+            if self.cfg.simulate:
+                self.action = "simulate_reset"
+                auto_text = "リセットなし（テスト設定）"
+            else:
+                self.action = "record_reset"
+                auto_text = "リセットなし（記録だけ）"
             self._queued_issue_events.append((
                 "outage",
                 "サイトのヘルスチェックに 2 回続けて失敗しました。",
-                "リセットなし（テスト設定）",
+                auto_text,
                 False,
             ))
             return
 
+        outage["resetRequested"] = True
         self.state["lastResetAt"] = format_utc(now)
         # リセット要求の前に状態を必ず保存する。書けなければリセットしない。
         if not self.save_state():
@@ -1354,7 +1518,7 @@ class Watch:
                 reset_at=reset_at,
                 last_reset_at=last_reset_at,
             )
-            if self.send_slack(text):
+            if self.send_slack(text, notice="outage"):
                 del outage["pendingNotification"]
                 outage["notifiedAt"] = format_utc(now)
 
@@ -1368,7 +1532,7 @@ class Watch:
                 last_start_at=last_start,
                 issue_url=self._issue_url_for("log_gap"),
             )
-            if self.send_slack(text):
+            if self.send_slack(text, notice="log_gap"):
                 log_gap["notifiedAt"] = format_utc(now)
 
     def _process_issues_and_token(self) -> None:
@@ -1427,6 +1591,7 @@ class Watch:
                     auto_action=auto_action,
                     context={} if kind in ACCOUNT_ISSUE_KINDS else context,
                     recovered=recovered,
+                    record=self.cfg.record,
                 )
             self._queued_issue_events.clear()
 
@@ -1462,6 +1627,7 @@ class Watch:
                 save_state=self.save_state,
                 past_deadline=self.past_deadline,
                 on_error=self.error,
+                record=self.cfg.record,
             )
 
         if need_token_check:
@@ -1478,13 +1644,16 @@ class Watch:
                 return
 
             expires_at = parse_token_expiration(exp_header)
+            self.state["tokenExpiresAt"] = (
+                format_utc(expires_at) if expires_at is not None else None
+            )
             if expires_at is not None and expires_at - now < TOKEN_EXPIRY_WARN:
                 exp_key = format_utc(expires_at)
                 if self.state.get("tokenExpiryNotified") != exp_key:
                     text = format_token_expiry_slack(
                         self.cfg, now=now, expires_at=expires_at
                     )
-                    if not self.send_slack(text):
+                    if not self.send_slack(text, notice="token_expiry"):
                         # Slack 送信失敗時は tokenCheckedAt を更新せず、次の実行で再通知する。
                         return
                     self.state["tokenExpiryNotified"] = exp_key
@@ -1493,6 +1662,11 @@ class Watch:
     def _send_ping(self) -> None:
         if not self.healthy:
             return
+        if self.cfg.weekly_report:
+            import weekly
+
+            if weekly.should_hold_heartbeat(self):
+                return
         cfg = self.load_notify()
         if cfg is None:
             return
@@ -1552,8 +1726,18 @@ class Watch:
         # 11. 状態を保存する（GitHub 後）
         self.save_state()
 
-        # 12. ハートビート
+        # 12. ハートビート（週次レポートが有効なら、判定用に先に状態を読む）
+        if self.cfg.weekly_report:
+            import weekly
+
+            weekly.prefetch_for_heartbeat(self)
         self._send_ping()
+
+        # 13. 週次レポート（例外は内部で捕捉し、戻り値に影響させない）
+        if self.cfg.weekly_report:
+            import weekly
+
+            weekly.maybe_run_weekly(self)
 
         self._log_summary()
         return 200 if self.healthy else 500

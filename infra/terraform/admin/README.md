@@ -5,7 +5,7 @@ Google Cloud の管理用プロジェクトに、予算と 4 つの Cloud Run fu
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 - `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
-- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠落を検知します。`ops_account_detect` で有効にしたサービスについては、アカウントの権限や重要な設定の変更、検知の欠落、停止用サービスアカウント・カスタムロールの権限の削除も検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
+- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠落を検知します。`ops_account_detect` で有効にしたサービスについては、アカウントの権限や重要な設定の変更、検知の欠落、停止用サービスアカウント・カスタムロールの権限の削除も検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。`ops_weekly_report = true` のときは、毎週月曜の朝に前の 1 週間の件数と対応が必要な項目を Slack に送ります。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`record`（リセット・自動停止・Slack への通知をせず、履歴と Issue に記録する）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
 - `ops-button` は Slack のボタン操作（Interactivity）を受け取る HTTPS 関数です。Slack の署名・タイムスタンプ・許可されたユーザー ID を検証し、本番 VM の停止要求または「自分の操作」の記録を行います。動作は `ops_button` で `off`（リソースを作らない。既定）、`simulate`（検証・記録・テスト返信のみ）、`on`（本番 VM を停止）から選びます。設定用バケットの `ops-button.json` と、状態用バケットの `ops-button-state.json` を使います。
 
 請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL・Signing Secret・ユーザー ID、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
@@ -121,7 +121,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 2. Healthchecks.io にチェック `ops-watch`（Period 5 分、Grace 30 分）、GitHub に fine-grained personal access token（対象は監視用リポジトリのみ、権限は Issues の読み書きのみ、期限 366 日）、Slack に `ops-watch` 用の Webhook URL を作成します。
 3. `terraform.tfvars` に `ops_watch = "simulate"` を足し、`terraform plan` で意図しない変更がないこと（`billing-guard` や既存の `egress-guard` に不要な差分がないこと）を確認してから `terraform apply` を実行します。
 4. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、設定用バケットに `ops-notify.json` を配置します。同じコマンドの中で、状態用バケットに `ops-state.json` がなければ `{}` を置きます。値は履歴やローカルファイルに残しません。
-   - このコマンドは `ops-notify.json` を `slack_webhook_url`・`healthcheck_url`・`github_token` の 3 項目だけで上書きします。すでに `github_settings_token` や `cloudflare_api_token` を追加している状態で再実行すると、それらの項目が消えます。既存の `ops-notify.json` のトークンだけを追加・更新するときは、「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」を使ってください。
+   - このコマンドは `ops-notify.json` を `slack_webhook_url`・`healthcheck_url`・`github_token` の 3 項目だけで上書きします。すでに `github_settings_token`、`cloudflare_api_token`、`healthchecks_api_key` を追加している状態で再実行すると、それらの項目が消えます。既存の `ops-notify.json` のトークンだけを追加・更新するときは、「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」を使ってください。
 
 ```powershell
 & {
@@ -289,17 +289,17 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 既存の `ops-notify.json` から指定した 1 項目だけを追加・更新・削除する PowerShell コマンドです。設定用バケットの現在の内容を変数に読み込み、指定した項目だけを書き換えてアップロードするため、ほかの項目（`slack_webhook_url` や `healthcheck_url`、別のトークン）はそのまま残ります。値は画面、コマンド履歴、ローカルファイルに出力しません。
 
-受け付ける項目名は `github_token`、`github_settings_token`、`cloudflare_api_token` の 3 つだけです。値の入力を空にして Enter を押すと、その項目を削除します（`github_token` は `ops-watch` の動作に必須のため、通常は削除しません）。`infra/terraform/admin/` で実行します。
+受け付ける項目名は `github_token`、`github_settings_token`、`cloudflare_api_token`、`healthchecks_api_key` の 4 つだけです。値の入力を空にして Enter を押すと、その項目を削除します（`github_token` は `ops-watch` の動作に必須のため、通常は削除しません）。`infra/terraform/admin/` で実行します。
 
 ```powershell
 & {
   $ErrorActionPreference = "Stop"
   $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "設定用バケット名を取得できません" }
-  $allowedKeys = @("github_token", "github_settings_token", "cloudflare_api_token")
-  $key = (Read-Host "更新する項目名（github_token / github_settings_token / cloudflare_api_token）").Trim()
+  $allowedKeys = @("github_token", "github_settings_token", "cloudflare_api_token", "healthchecks_api_key")
+  $key = (Read-Host "更新する項目名（github_token / github_settings_token / cloudflare_api_token / healthchecks_api_key）").Trim()
   if ($allowedKeys -cnotcontains $key) {
-    throw "項目名は github_token、github_settings_token、cloudflare_api_token のいずれかを指定してください"
+    throw "項目名は github_token、github_settings_token、cloudflare_api_token、healthchecks_api_key のいずれかを指定してください"
   }
   $secretInput = Read-Host "$key の値（空で Enter を押すと項目を削除）" -AsSecureString
   $value = [Net.NetworkCredential]::new("", $secretInput).Password.Trim()
@@ -509,6 +509,85 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 ### まとめて無効に戻す方法
 
 - `terraform.tfvars` で `ops_account_detect = {}`（または該当サービスを `false`）にして `plan` / `apply` します。`ops-watch` の外からの監視、ログの途絶や本番 VM の操作の検知、`ops-button` などのほかの機能はそのまま動作を続けます。
+
+## 週 1 回のレポート（`ops_weekly_report`）を有効にする手順
+
+`ops_weekly_report` は既定で `false` になっており、無効の間は `ops-weekly.json` の読み書きやレポートの送信を行いません。有効にできるのは `ops_button` が `"off"` 以外のときだけです。有効にすると、状態用バケットの `ops-weekly.json` への読み書き権限（`roles/storage.objectUser`）が追加されます（`ops_account_detect.gcp` が `false` の場合は、管理用プロジェクトのログ読み取りの割り当ても追加されます）。
+
+### 有効にする手順
+
+1. `ops-watch`、`ops-button`、本番 VM からのログ送信、`ops_prod_detect` と、使用する `ops_account_detect` のデプロイと確認が完了していることを確認します（有効にしていない項目は、レポートに「無効な項目」として載ります）。`ops-watch` の最新のコードは、`ops_weekly_report = false` のまま先に `apply` して反映しておきます（未反映の変更があると、次の `plan` に環境変数と IAM 割り当て以外の差分としてソースコードの zip オブジェクトも表示されます）。
+2. Healthchecks.io の、チェックがあるプロジェクトの設定画面で読み取り専用の API キーを作成し、パスワードマネージャーに保存します（作成できない場合は、手順 3 のキー登録を行わずに進みます）。
+3. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、状態用バケットに `ops-weekly.json` がなければ `{}` で作成します（すでにある場合は変更しません）。`ops-watch` にはバケットの一覧権限がないため、`ops_weekly_report = true` を適用する前にファイルがないと読み取りが 403 になり、ハートビートが止まります。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "状態用バケット名を取得できません" }
+  $stateFile = "gs://$stateBucket/ops-weekly.json"
+  # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
+  $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
+  if ($LASTEXITCODE -eq 0) {
+    "ops-weekly.json は既に存在するため変更しません"
+  } elseif ($lsOutput -match "matched no objects") {
+    "{}" | gcloud storage cp - $stateFile
+    if ($LASTEXITCODE -ne 0) { throw "ops-weekly.json を初期化できません" }
+    "ops-weekly.json を {} で作成しました"
+  } else {
+    throw "ops-weekly.json の存在確認に失敗しました: $lsOutput"
+  }
+}
+```
+
+   手順 2 で API キーを作成した場合は、上の「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」を実行し、項目名に `healthchecks_api_key` を指定して登録します。関数は設定ファイルをメモリに 1 時間キャッシュするため、反映まで最大 1 時間かかります。
+4. 自動では読み取れない期限を確認し、`terraform.tfvars.example` の書式を参考に `terraform.tfvars` の `ops_manual_expiries` に設定します（対象はハニーポットの受け渡し用バケットの書き込み URL、Terraform の Cloudflare の API トークンと R2 のアクセスキー、本番 VM の Cloudflare の API トークン、ドメイン。トークン類は管理画面で確認し期限がなければ書かず、ドメインは自動更新が有効なら書きません）。秘密の値は書きません。
+5. `terraform.tfvars` に `ops_weekly_report = true` を追加します（`ops_watch` は変更しません）。`terraform plan` で、追加されるのが `google_storage_bucket_iam_member.ops_watch_weekly_state` 1 件（`ops_account_detect.gcp` が `false` の場合は `google_project_iam_member.ops_watch_read_admin_logs` も 1 件）、変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
+6. 最初の 14 日分の集計に数時間かかるため、有効化は日曜までに済ませ、次を確認します。
+   - 関数のログにエラーがなく、ハートビートが続いていること。
+   - 最初の 14 日分を集計している間、実行時間が 130 秒、メモリが 256MB に収まっていること。
+   - 次の月曜の 7:30〜9:30 にレポートが 1 通届き（`ops_watch = "simulate"` のときは先頭に【テスト】が付きます）、件数がログの件数と一致すること。
+
+### `ops_manual_expiries` を変更する手順
+
+- 期限を追加・更新・削除するときは、手元の `terraform.tfvars` の `ops_manual_expiries` を書き換えて `plan` / `apply` します。日付を過ぎた項目は更新するまで「期限切れ」としてレポートに載り続けます。
+- 登録をすべてやめる場合は、`ops_manual_expiries = []` に戻して `plan` / `apply` します。
+
+### 戻し方
+
+- `terraform.tfvars` で `ops_weekly_report = false` に戻して `plan` / `apply` します。ほかの監視はそのまま動作を続けます。
+- `ops-weekly.json` と `healthchecks_api_key` を削除するのは、必ず `ops_weekly_report = false` を `apply` した後にします（先に `ops-weekly.json` を消すと `ops-watch` のハートビートが止まります）。不要であれば状態用バケットの `ops-weekly.json` を削除し、上の「[`ops-notify.json` のトークンを追加・更新するコマンド](#ops-notifyjson-のトークンを追加更新するコマンド)」で `healthchecks_api_key` を空入力で削除してから、Healthchecks.io 側のキーを削除します。
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "状態用バケット名を取得できません" }
+  gcloud storage rm "gs://$stateBucket/ops-weekly.json"
+  if ($LASTEXITCODE -ne 0) { throw "ops-weekly.json を削除できません" }
+  "ops-weekly.json を削除しました"
+}
+```
+
+## 記録だけの状態（`ops_watch = "record"`）を使う手順
+
+`ops_watch = "record"` は、Slack への通知を送らずに履歴に記録だけを行うモードです。Issue は題名に `[ops-watch / 記録だけ]` を付けて作成され、本番 VM のリセットと自動停止は行いません（`ops_auto_stop` は `ops_watch = "on"` のときだけ `true` にできます）。週 1 回のレポートとハートビートは `"on"` と同じく動作します。
+
+- `"record"` の間はサイトが止まっても自動リセットせず、Slack にも通知しません。外部の監視サービスなど、別の通知でサイトの停止に気づける状態で使います。
+
+### 記録を開始する手順
+
+1. `ops_weekly_report`、`ops_prod_detect` と、`ops_account_detect` の `gcp`・`github`・`cloudflare`・`tailscale` がすべて有効であることを確認します（1 つでも無効だと、14 日間の記録を数えられません）。
+2. `terraform.tfvars` で `ops_watch = "record"` に変更し、`plan` / `apply` します。ここから 2 週間の記録が始まります。
+3. 最初の月曜のレポートで、数えられた日が 7 日あることを確認します。欠けた日があれば原因を調べます。
+4. 14 日分たまったら、記録された通知の一覧から自分の操作だったものを分け、通知の回数が多すぎないかを確認して、「記録だけ」の Issue を閉じます。
+5. 問題がなければ、`terraform.tfvars` で `ops_watch = "on"` に変更して `plan` / `apply` します。
+
+- `ops_watch` の値を変えると、続いている問題の Issue は新しく作り直されます（見覚えのない変更・ログインは作り直しません）。Slack への通知は、`"on"` に変えたときに 1 回届き、`"record"` に変えたときは届きません。変更前の Issue のうち、自動で閉じられずに残ったものは手動で閉じます。
+
+### 戻し方
+
+- `"record"` をやめるときは、`terraform.tfvars` で `ops_watch = "simulate"` に戻して `plan` / `apply` します（`"on"` に切り替えた後に戻す場合は、`ops_auto_stop = false` と `ops_watch = "record"` にします）。
 
 ## 本番の VM で作業する前と後（ops-watch の一時停止と再開）
 

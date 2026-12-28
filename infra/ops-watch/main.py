@@ -9,6 +9,7 @@ import os
 import re
 import time
 from typing import Any
+from urllib.parse import quote
 
 import functions_framework
 from google.api_core import exceptions
@@ -17,6 +18,7 @@ from google.auth.transport.requests import AuthorizedSession
 from google.cloud import storage
 from google.cloud.storage.retry import DEFAULT_RETRY
 import requests
+from urllib3.exceptions import NewConnectionError, SSLError
 
 from account_detect import (
     CALL_TIMEOUT_SECONDS,
@@ -50,6 +52,7 @@ _CONFIG_CACHE_TTL_SECONDS = 3600
 _MAX_LOG_PAGES = 10
 _MAX_ISSUE_PAGES = 10
 _ISSUES_PER_PAGE = 100
+_WEEKLY_CALL_TIMEOUT_SECONDS = 10.0
 _TAILSCALE_TOKEN_MARGIN_SECONDS = 300.0
 _LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
@@ -135,6 +138,21 @@ class Api:
         if remaining <= 0:
             raise AccountDetectDeadlineError("account_detect_deadline")
         return _split_timeout(min(CALL_TIMEOUT_SECONDS, remaining))
+
+    def _weekly_timeout_seconds(self, deadline: datetime | None) -> float:
+        if deadline is None:
+            return _WEEKLY_CALL_TIMEOUT_SECONDS
+        remaining = (deadline - self._now()).total_seconds()
+        if remaining <= 0:
+            raise TimeoutError("weekly_deadline")
+        return max(0.01, min(_WEEKLY_CALL_TIMEOUT_SECONDS, remaining))
+
+    def _weekly_call_timeout(self, deadline: datetime | None) -> tuple[float, float]:
+        return _split_timeout(self._weekly_timeout_seconds(deadline))
+
+    @cached_property
+    def weekly_session(self) -> requests.Session:
+        return requests.Session()
 
     def _gcp_request(
         self,
@@ -1018,6 +1036,329 @@ class Api:
         if not isinstance(data, dict) or not isinstance(data.get("logs"), list):
             raise ValueError("tailscale_logs_response")
         return data["logs"]
+
+    # ---- 週次レポート向け（リトライなし・締め切り付き） ----
+
+    def get_vm_weekly(self, *, deadline: datetime | None = None) -> dict[str, Any]:
+        """VM の ID と状態をリトライなしで取得する。"""
+        timeout = self._weekly_call_timeout(deadline)
+        return self._gcp_request(
+            "GET",
+            self.instance_url,
+            params={"fields": "id,status,lastStartTimestamp"},
+            retry=False,
+            timeout=timeout,
+            deadline=deadline,
+        ).json()
+
+    def list_log_page_weekly(
+        self,
+        resource_name: str,
+        filter_expr: str,
+        *,
+        page_size: int = 1000,
+        page_token: str | None = None,
+        order_by: str = "timestamp asc",
+        deadline: datetime | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Cloud Logging の 1 ページを取得し、(entries, nextPageToken) を返す。"""
+        url = "https://logging.googleapis.com/v2/entries:list"
+        body: dict[str, Any] = {
+            "resourceNames": [resource_name],
+            "filter": filter_expr,
+            "orderBy": order_by,
+            "pageSize": page_size,
+        }
+        if page_token is not None:
+            body["pageToken"] = page_token
+        timeout = self._weekly_call_timeout(deadline)
+        response = self.session.request(
+            "POST",
+            url,
+            json=body,
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        page = response.json()
+        if not isinstance(page, dict):
+            raise ValueError("log_entries_response")
+        entries = page.get("entries", [])
+        if not isinstance(entries, list):
+            raise ValueError("log_entries_list")
+        next_token = page.get("nextPageToken")
+        if next_token is not None and not isinstance(next_token, str):
+            raise ValueError("log_next_page_token")
+        return entries, (next_token or None)
+
+    def read_weekly_state(
+        self,
+        name: str = "ops-weekly.json",
+        *,
+        deadline: datetime | None = None,
+    ) -> tuple[dict[str, Any] | None, int]:
+        """ops-weekly.json をリトライなしで読む。JSON が壊れていれば中身は None。"""
+        timeout = self._weekly_timeout_seconds(deadline)
+        blob = self.storage.bucket(self.cfg.state_bucket).blob(name)
+        try:
+            content = blob.download_as_bytes(timeout=timeout, retry=None)
+        except exceptions.NotFound:
+            return {}, 0
+        try:
+            data = json.loads(content)
+        except ValueError:
+            # 壊れた中身は読み取りの失敗と区別し、呼び出し側で初期化できるように None を返す。
+            data = None
+        return data, int(blob.generation)
+
+    def write_weekly_state(
+        self,
+        state: dict[str, Any],
+        generation: int,
+        name: str = "ops-weekly.json",
+        *,
+        deadline: datetime | None = None,
+    ) -> int:
+        """ops-weekly.json を世代一致条件付き・リトライなしで書く。"""
+        timeout = self._weekly_timeout_seconds(deadline)
+        blob = self.storage.bucket(self.cfg.state_bucket).blob(name)
+        try:
+            blob.upload_from_string(
+                json.dumps(state, ensure_ascii=False),
+                content_type="application/json",
+                if_generation_match=generation,
+                timeout=timeout,
+                retry=None,
+            )
+        except exceptions.PreconditionFailed as exc:
+            raise StateConflictError from exc
+        return int(blob.generation)
+
+    def read_month_state_weekly(
+        self,
+        *,
+        deadline: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """month-state.json をリトライなしで読む。"""
+        timeout = self._weekly_timeout_seconds(deadline)
+        blob = self.storage.bucket(self.cfg.state_bucket).blob("month-state.json")
+        try:
+            content = blob.download_as_text(encoding="utf-8", timeout=timeout, retry=None)
+        except exceptions.NotFound:
+            return None
+        return json.loads(content)
+
+    def list_healthchecks(
+        self,
+        api_key: str,
+        *,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Healthchecks.io のチェック一覧を取得する。"""
+        timeout = self._weekly_call_timeout(deadline)
+        response = self.weekly_session.get(
+            "https://healthchecks.io/api/v3/checks/",
+            headers={"X-Api-Key": api_key, "User-Agent": _USER_AGENT},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("checks"), list):
+            raise ValueError("healthchecks_response")
+        return data["checks"]
+
+    def list_healthcheck_flips(
+        self,
+        api_key: str,
+        unique_key: str,
+        start: datetime,
+        end: datetime,
+        *,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Healthchecks.io のチェック 1 件の停止・復旧履歴を取得する。"""
+        timeout = self._weekly_call_timeout(deadline)
+        encoded = quote(unique_key, safe="")
+        response = self.weekly_session.get(
+            f"https://healthchecks.io/api/v3/checks/{encoded}/flips/",
+            params={"start": int(start.timestamp()), "end": int(end.timestamp())},
+            headers={"X-Api-Key": api_key, "User-Agent": _USER_AGENT},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        # 公式ドキュメントの例は配列、公開されているソースは {"flips": [...]} なので、両方を受け付ける。
+        data = response.json()
+        flips = data.get("flips") if isinstance(data, dict) else data
+        if not isinstance(flips, list):
+            raise ValueError("healthcheck_flips_response")
+        return flips
+
+    def list_closed_pulls_page(
+        self,
+        repo: str,
+        *,
+        page: int = 1,
+        per_page: int = 100,
+        token: str | None = None,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """公開リポジトリの閉じた PR 一覧を 1 ページ取得する。"""
+        timeout = self._weekly_call_timeout(deadline)
+        url = f"https://api.github.com/repos/{repo}/pulls"
+        response = self.weekly_session.get(
+            url,
+            headers=self._github_headers(token),
+            params={
+                "state": "closed",
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": per_page,
+                "page": page,
+            },
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        data = response.json()
+        if not isinstance(data, list):
+            raise ValueError("pulls_response")
+        return data
+
+    def list_open_issues_page(
+        self,
+        token: str,
+        *,
+        page: int = 1,
+        per_page: int = 100,
+        deadline: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """監視用リポジトリの開いている Issue 一覧を 1 ページ取得する。"""
+        timeout = self._weekly_call_timeout(deadline)
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
+        response = self.weekly_session.get(
+            url,
+            headers=self._github_headers(token),
+            params={
+                "state": "open",
+                "sort": "created",
+                "direction": "asc",
+                "per_page": per_page,
+                "page": page,
+            },
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        data = response.json()
+        if not isinstance(data, list):
+            raise ValueError("issues_response")
+        return data
+
+    def get_issue_weekly(
+        self,
+        token: str,
+        number: int,
+        *,
+        deadline: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Issue 1 件の状態をリトライなしで取得する。"""
+        timeout = self._weekly_call_timeout(deadline)
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues/{number}"
+        response = self.weekly_session.get(
+            url,
+            headers=self._github_headers(token),
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("issue_response")
+        return data
+
+    def create_comment_weekly(
+        self,
+        token: str,
+        number: int,
+        body: str,
+        *,
+        deadline: datetime | None = None,
+    ) -> None:
+        """Issue にコメントをリトライなしで投稿する。"""
+        timeout = self._weekly_call_timeout(deadline)
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues/{number}/comments"
+        response = self.weekly_session.post(
+            url,
+            headers=self._github_headers(token),
+            json={"body": body},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+
+    def close_issue_weekly(
+        self,
+        token: str,
+        number: int,
+        *,
+        deadline: datetime | None = None,
+    ) -> None:
+        """Issue をリトライなしで閉じる。"""
+        timeout = self._weekly_call_timeout(deadline)
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues/{number}"
+        response = self.weekly_session.patch(
+            url,
+            headers=self._github_headers(token),
+            json={"state": "closed", "state_reason": "completed"},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(response=response)
+
+    def slack_weekly(
+        self,
+        url: str,
+        text: str,
+        blocks: list[dict[str, Any]] | None = None,
+        *,
+        deadline: datetime | None = None,
+    ) -> str:
+        """Slack に送信し、'ok'・'failed'（未送信が確実）・'unknown'（結果不明）を返す。"""
+        payload: dict[str, Any] = {"text": text}
+        if blocks is not None:
+            payload["blocks"] = blocks
+        try:
+            timeout = self._weekly_call_timeout(deadline)
+        except TimeoutError:
+            return "failed"
+        try:
+            response = self.weekly_session.post(
+                url,
+                json=payload,
+                timeout=timeout,
+                allow_redirects=False,
+            )
+        except requests.ConnectTimeout:
+            return "failed"
+        except requests.ConnectionError as exc:
+            # 接続を確立できなかったときだけ未送信と判断する。送信後の切断も ConnectionError になるため。
+            reason = getattr(exc.args[0] if exc.args else None, "reason", None)
+            return "failed" if isinstance(reason, (NewConnectionError, SSLError)) else "unknown"
+        except Exception:
+            return "unknown"
+        if response.status_code != 200 or response.text.strip() != "ok":
+            return "failed"
+        return "ok"
 
 
 @functions_framework.http

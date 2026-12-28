@@ -20,11 +20,13 @@ from account_detect import (
     SERVICE_CONSOLE_LINK_LABELS,
     SOURCE_DISPLAY_NAMES,
     AccountDetectRunResult,
+    failing_account_sources,
     run_account_detect,
 )
 from issues import (
     JST,
     STOPPED_STATUSES,
+    append_history,
     format_jst,
     format_utc,
     marker_comment,
@@ -891,14 +893,18 @@ def format_intrusion_issue_body(
     stopped_at: datetime | None = None,
     acked_at: datetime | None = None,
     marker: str | None = None,
+    record: bool = False,
 ) -> str:
     """見覚えのない変更・ログイン用の Issue 本文を生成する。説明や通知 ID は含めない。"""
     lines: list[str] = []
-    if simulate:
+    if is_test_alert:
+        lines.append("試験用の入力（ops_test_alert）によるテスト記録です。")
+        lines.append("")
+    elif simulate:
         lines.append("テスト設定（simulate）による記録です。prod の VM の自動停止は行いません。")
         lines.append("")
-    elif is_test_alert:
-        lines.append("試験用の入力（ops_test_alert）によるテスト記録です。")
+    elif record:
+        lines.append("記録だけの設定による記録です。Slack への通知、prod の VM のリセットと自動停止は行っていません。")
         lines.append("")
 
     lines.append(f"- 時刻: {format_jst(now)}")
@@ -932,6 +938,7 @@ def queue_intrusion_issue_update(
     simulate: bool,
     event_summary: str,
     close: bool = False,
+    record: bool = False,
 ) -> None:
     issue_key = alert["issueKey"]
     is_test = simulate or alert.get("testSource") == "test_alert"
@@ -941,7 +948,12 @@ def queue_intrusion_issue_update(
     issues = state.setdefault("issues", {})
     rec = issues.get(issue_key)
     if rec is None:
-        mode_part = "simulate:" if is_test else ""
+        if is_test:
+            mode_part = "simulate:"
+        elif record:
+            mode_part = "record:"
+        else:
+            mode_part = ""
         rec = {
             "marker": f"ops-watch:{mode_part}{issue_key}:{format_utc(now)}",
             "number": None,
@@ -983,6 +995,7 @@ def queue_intrusion_issue_update(
         ),
         acked_at=parse_timestamp(alert["ackedAt"]) if alert.get("ackedAt") else None,
         marker=rec["marker"] if needs_marker else None,
+        record=record,
     )
     rec.setdefault("pending", []).append(body)
     if close:
@@ -1142,6 +1155,13 @@ class AlertCoordinator:
         alert["ackedAt"] = ack_ts
         alert.pop("pendingDetails", None)
         alert.pop("pendingServiceLinks", None)
+        if alert.get("testSource") != "test_alert":
+            append_history(
+                self.watch.state,
+                "ack",
+                now,
+                cat=sorted({int(c) for c in alert["categories"]}),
+            )
         queue_intrusion_issue_update(
             self.watch.state,
             alert,
@@ -1149,6 +1169,7 @@ class AlertCoordinator:
             simulate=self.watch.cfg.simulate,
             event_summary="「自分の操作」が押されたため、Issue を閉じます。",
             close=True,
+            record=self.watch.cfg.record,
         )
 
     def _attempt_auto_stop(self, alert_id: str, alert: dict[str, Any], *, is_retry: bool) -> None:
@@ -1191,6 +1212,7 @@ class AlertCoordinator:
                     now=now,
                     simulate=w.cfg.simulate,
                     event_summary="返事がなかったため prod の VM の停止を要求しましたが、失敗しました。次の実行でやり直します。",
+                    record=w.cfg.record,
                 )
             return
 
@@ -1202,6 +1224,7 @@ class AlertCoordinator:
                 now=now,
                 simulate=w.cfg.simulate,
                 event_summary="返事がなかったため、prod の VM の停止を要求しました。",
+                record=w.cfg.record,
             )
         # やり直したときは、止まっていないことの通知か、停止を確認した通知を送るので、ここでは送らない。
         if not is_retry:
@@ -1260,6 +1283,7 @@ class AlertCoordinator:
                         now=now,
                         simulate=w.cfg.simulate,
                         event_summary="確認時点で prod の VM が停止していたため、自動停止の待機を終了しました。",
+                        record=w.cfg.record,
                     )
                     return
                 if last_start is not None and last_start > first_at:
@@ -1270,6 +1294,7 @@ class AlertCoordinator:
                         now=now,
                         simulate=w.cfg.simulate,
                         event_summary="初回通知より後に prod の VM が起動していたため、自動停止の待機を終了しました。",
+                        record=w.cfg.record,
                     )
                     return
 
@@ -1289,6 +1314,13 @@ class AlertCoordinator:
                 would_stop = w.state.setdefault("wouldStop", [])
                 would_stop.append(format_utc(now))
                 alert["stage"] = "would_stop"
+                if alert.get("testSource") != "test_alert":
+                    append_history(
+                        w.state,
+                        "would_stop",
+                        now,
+                        cat=sorted({int(c) for c in alert["categories"]}),
+                    )
                 w.log(f"INFO: would_stop issue={alert['issueKey']}")
                 queue_intrusion_issue_update(
                     w.state,
@@ -1296,6 +1328,7 @@ class AlertCoordinator:
                     now=now,
                     simulate=w.cfg.simulate,
                     event_summary="返事がありませんでした。自動停止が有効であれば、この時点で prod の VM を停止していました。",
+                    record=w.cfg.record,
                 )
                 return
 
@@ -1313,12 +1346,14 @@ class AlertCoordinator:
                     alert["stage"] = "stopped"
                     alert["stoppedAt"] = format_utc(now)
                     alert["pendingStoppedStatus"] = sanitize_vm_status(vm_status)
+                    append_history(w.state, "vm_stop", now, by="auto")
                     queue_intrusion_issue_update(
                         w.state,
                         alert,
                         now=now,
                         simulate=w.cfg.simulate,
                         event_summary="自動停止により prod の VM が停止したことを確認しました。",
+                        record=w.cfg.record,
                     )
                     self._pending_alert_sends.append({"kind": "auto_stopped", "alertId": alert_id})
                     return
@@ -1330,6 +1365,7 @@ class AlertCoordinator:
                         now=now,
                         simulate=w.cfg.simulate,
                         event_summary="停止要求より後に prod の VM が起動していたため、停止確認を終了しました。",
+                        record=w.cfg.record,
                     )
                     return
 
@@ -1341,6 +1377,7 @@ class AlertCoordinator:
                     now=now,
                     simulate=w.cfg.simulate,
                     event_summary="自動停止が無効にされたため、停止の要求をやめました。prod の VM が停止したことは確認できていません。",
+                    record=w.cfg.record,
                 )
                 return
 
@@ -1443,6 +1480,7 @@ class AlertCoordinator:
             if vm_status in STOPPED_STATUSES:
                 bs["status"] = "stopped"
                 bs["pendingStoppedStatus"] = sanitize_vm_status(vm_status)
+                append_history(w.state, "vm_stop", now, by="button")
                 self._pending_alert_sends.append({"kind": "button_stopped"})
                 return
             if last_start is not None and last_start > stop_at:
@@ -1808,6 +1846,15 @@ class AlertCoordinator:
             if has_log_loss_update:
                 self._apply_log_loss_update(now)
             if should_write_account_state and acct_res is not None and acct_res.new_state is not None:
+                # 検知の対象から外したサービスも、そこで終わりにする。
+                prev_failing = failing_account_sources(w.state.get("accountDetect"))
+                cur_failing = failing_account_sources(acct_res.new_state)
+                for src in cur_failing:
+                    if src not in prev_failing:
+                        append_history(w.state, "gap_start", now, src=src)
+                for src in prev_failing:
+                    if src not in cur_failing:
+                        append_history(w.state, "gap_end", now, src=src)
                 acct_res.new_state["savedAt"] = format_utc(now)
                 w.state["accountDetect"] = acct_res.new_state
                 if acct_res.gap_suppressed_sources:
@@ -1840,7 +1887,8 @@ class AlertCoordinator:
                         True,
                     ))
             elif self._clear_account_detect_state:
-                w.state.pop("accountDetect", None)
+                for src in failing_account_sources(w.state.pop("accountDetect", None)):
+                    append_history(w.state, "gap_end", now, src=src)
 
             if not w.save_state():
                 w.state = snapshot
@@ -1890,7 +1938,7 @@ class AlertCoordinator:
                 count=flood["count"],
                 issue_url=w._issue_url_for("button_flood"),
             )
-            if w.send_slack(text):
+            if w.send_slack(text, notice="button_flood"):
                 flood["notifiedAt"] = format_utc(now)
 
         loss = w.state.get("logLoss")
@@ -1903,7 +1951,7 @@ class AlertCoordinator:
                     loss_summary=summary_text,
                     issue_url=w._issue_url_for("log_loss"),
                 )
-                if w.send_slack(text):
+                if w.send_slack(text, notice="log_loss"):
                     loss["notifiedAt"] = format_utc(now)
 
         # 4. アカウント変更検知の E 通知（検知できていない・権限が外された・トークン期限）
@@ -1939,7 +1987,7 @@ class AlertCoordinator:
                     service_reasons=service_reasons,
                     issue_url=w._issue_url_for("account_gap"),
                 )
-                if w.send_slack(text):
+                if w.send_slack(text, notice="account_gap"):
                     now_str = format_utc(now)
                     for src in valid_sources:
                         sources[src]["failing"]["notifiedAt"] = now_str
@@ -1972,7 +2020,7 @@ class AlertCoordinator:
                     detected_at=now,
                     issue_url=w._issue_url_for("guard_permission"),
                 )
-                if w.send_slack(text):
+                if w.send_slack(text, notice="guard_permission"):
                     now_str = format_utc(now)
                     for u_key in valid_keys:
                         guard_lost[u_key]["notifiedAt"] = now_str
@@ -1996,8 +2044,11 @@ class AlertCoordinator:
                     token_kind=tok_kind,
                     expires_at=exp_dt,
                 )
-                if w.send_slack(text):
-                    rec = tokens.setdefault(tok_kind, {"checkedAt": None, "expiryNotified": None})
+                if w.send_slack(text, notice="token_expiry"):
+                    rec = tokens.setdefault(
+                        tok_kind,
+                        {"checkedAt": None, "expiryNotified": None, "expiresAt": None},
+                    )
                     rec["expiryNotified"] = format_utc(exp_dt)
                     rec["checkedAt"] = format_utc(now)
 
@@ -2027,7 +2078,13 @@ class AlertCoordinator:
             service_links=service_links,
             issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"]),
         )
-        if w.send_slack(first_line, blocks=blocks):
+        is_test_alert = alert.get("testSource") == "test_alert"
+        if w.send_slack(
+            first_line,
+            blocks=blocks,
+            notice=None if is_test_alert else "intrusion",
+            categories=None if is_test_alert else sorted({int(c) for c in alert["categories"]}),
+        ):
             alert["firstNotifiedAt"] = format_utc(now)
             alert["stage"] = "waiting_second" if alert["stopEligible"] else "notified_only"
             alert.pop("pendingDetails", None)
@@ -2038,6 +2095,7 @@ class AlertCoordinator:
                 now=now,
                 simulate=w.cfg.simulate,
                 event_summary="1 通目の通知を送信しました。",
+                record=w.cfg.record,
             )
 
     def _send_second_notification(self, alert_id: str, now: datetime) -> None:
@@ -2065,6 +2123,7 @@ class AlertCoordinator:
                 now=now,
                 simulate=w.cfg.simulate,
                 event_summary="返事がないため 2 通目の通知を送信しました。",
+                record=w.cfg.record,
             )
 
     def _send_stop_requested(self, alert_id: str, now: datetime) -> None:
