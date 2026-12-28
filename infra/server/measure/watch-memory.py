@@ -200,7 +200,11 @@ def main() -> int:
             if sleep_for > 0:
                 time.sleep(sleep_for)
             take_sample(is_initial=False)
-            next_tick = max(next_tick + 1.0, time.monotonic())
+            next_tick += 1.0
+            # 読み取りに 1 秒以上かかったときも、続けて読まずに 1 秒待つ。
+            now_mono = time.monotonic()
+            if next_tick <= now_mono:
+                next_tick = now_mono + 1.0
     except KeyboardInterrupt:
         interrupted = True
 

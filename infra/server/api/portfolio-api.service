@@ -6,7 +6,7 @@
 Description=Portfolio API
 # ネットワークと PostgreSQL の起動後に開始する（DB 停止時も 503 を返し続けるため Requires= は書かない）。
 After=network.target postgresql@16-main.service
-# 起動できない状態が続いても failed にしない（制限があると、メモリの不足が 24 秒続いただけで failed になり、原因がなくなっても復旧しなかったため）。
+# 起動できない状態が続いても failed にしない（制限があると、メモリの上限による強制終了が 24 秒続いただけで failed になり、原因がなくなっても復旧しなかったため）。
 StartLimitIntervalSec=0
 
 [Service]

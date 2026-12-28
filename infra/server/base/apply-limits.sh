@@ -162,7 +162,10 @@ restore_prev() {
 }
 
 cleanup() {
-  trap '' INT TERM HUP
+  local rc=$?
+  # SSH の切断で表示に失敗しても、復元を最後まで続ける。
+  set +e
+  trap '' INT TERM HUP PIPE
   if [[ "${need_restore}" -eq 1 ]]; then
     echo "設定ファイルを実行前の状態に戻します。" >&2
     restore_prev
@@ -170,15 +173,19 @@ cleanup() {
   if [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]]; then
     rm -rf -- "${tmp_dir}" || true
   fi
+  if [[ "${rc}" -ne 0 ]]; then
+    exit 1
+  fi
 }
 
 on_signal() {
-  echo "Error: 中断シグナルを受けたため終了します。" >&2
+  trap '' PIPE
+  echo "Error: 中断シグナルを受けたため終了します。" >&2 || true
   exit 1
 }
 
 trap cleanup EXIT
-trap on_signal INT TERM HUP
+trap on_signal INT TERM HUP PIPE
 
 ok_count=0
 ng_count=0

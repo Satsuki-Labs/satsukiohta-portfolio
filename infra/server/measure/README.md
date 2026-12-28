@@ -42,7 +42,7 @@ sudo journalctl -k --since "-1 hour" --no-pager | grep "Killed process"
 8 つのユニット（`portfolio-daily@auto` と Nginx を含む）の `MemoryMax`、`MemorySwapMax`、`MemoryHigh` を表示します。
 
 ```bash
-systemctl show -p Id,MemoryMax,MemorySwapMax,MemoryHigh \
+systemctl show -p Id,LoadState,MemoryMax,MemorySwapMax,MemoryHigh \
   nginx.service \
   portfolio-api.service \
   portfolio-backup.service \
@@ -66,7 +66,7 @@ systemctl show -p Id,MemoryMax,MemorySwapMax,MemoryHigh \
 | `portfolio-deploy.service` | `100663296`（96M） | `0` | `infinity` |
 | `portfolio-metrics.service` | `100663296`（96M） | `0` | `infinity` |
 
-`portfolio-log-ship.service` は、まだ配置していない VM では表示されません。
+まだ配置していないユニットは、`LoadState=not-found` と表示され、上限は `infinity` になります。
 
 ## 判断の基準
 
@@ -74,8 +74,8 @@ systemctl show -p Id,MemoryMax,MemorySwapMax,MemoryHigh \
 
 ### 参考（検証用の VM での計測値）
 
-検証用の VM（使えるメモリ 895MB）での参考値は次のとおりです。本番の VM では測っていません。
+検証用の VM（`MemTotal` が 895MB）での参考値は次のとおりです。本番の VM では測っていません。
 
-- ふだんの状態：508MB
+- ふだんの状態：474〜508MB
 - すべてのジョブと負荷を重ねた状態：395MB
-- さらに `apt` の入れ直しを重ねた状態：327MB
+- さらに `apt` によるパッケージの再インストールを重ねた状態：327MB
