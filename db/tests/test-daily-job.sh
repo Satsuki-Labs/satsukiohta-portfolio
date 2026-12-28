@@ -319,7 +319,7 @@ BEGIN
       ('SELECT started_run_id FROM daily_job_runs', '42501'),
       ('SELECT job_version FROM daily_job_runs', '42501'),
       ('INSERT INTO daily_job_runs DEFAULT VALUES', '42501'),
-      ('UPDATE daily_job_runs SET task = task', '42501'),
+      ('SELECT NOT has_any_column_privilege(''daily_job_runs'', ''UPDATE'')', '00000'),
       ('DELETE FROM daily_job_runs', '42501')
     ) AS s(statement, state)
     ORDER BY test_no, step_no

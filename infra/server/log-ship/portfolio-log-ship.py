@@ -242,7 +242,7 @@ def _redact_ip(match):
     text = match.group(0)
     if _is_valid_ip_or_network(text):
         return "[伏せ字]"
-    if text[-1] in (":", ".") and not text.endswith("::"):
+    if text[-1] in (":", "."):
         trimmed = text[:-1]
         if _is_valid_ip_or_network(trimmed):
             return f"[伏せ字]{text[-1]}"

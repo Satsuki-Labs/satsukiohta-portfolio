@@ -809,7 +809,7 @@ class LogShipTest(unittest.TestCase):
                     "portfolio-health: [NG] Cloudflare の IP アドレスの一覧: "
                     "2026-12-28 07:20:00 1.2.3 3 件 "
                     "2001:db8:a::/48, 2001:db8:b::1, 10.0.0.1, 10.0.0.0/24 "
-                    "2001:db8::1. 2001:db8::2: tail"
+                    "2001:db8::1. 2001:db8::2: 2001:db8:d::: tail"
                 ),
             ),
             self.make_entry(

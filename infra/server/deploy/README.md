@@ -10,7 +10,7 @@
 | `releases/manual-…/` | デプロイジョブの導入前に、以前の `apply-api.sh` で配置したバージョン。デプロイジョブは削除しない |
 | `current` | 使用中のバージョンを指すシンボリックリンク。Nginx は `current/site/` のページを配信する |
 | `assets/_astro/` | CSS など、ファイル名に内容のハッシュが付くファイル。残っているバージョンの `site/_astro/` のファイルをまとめて置き、Nginx が `/_astro/` で配信する |
-| `deploy-state.json` | 進行中のデプロイの状態。`target` は適用するバージョン、`previous` は戻り先、`manual` は手動のロールバックなら `true`、`failure_logged` は定期実行が `<対象>: failed` をログに出し終えていれば `true`（省略時は `false` として扱う）。デプロイが終わると削除する |
+| `deploy-state.json` | 進行中のデプロイの状態。主な項目として、`target` は適用するバージョン、`previous` は戻り先、`manual` は手動のロールバックなら `true`、`failure_logged` は定期実行が `<対象>: failed` をログに出し終えていれば `true`（省略時は `false` として扱う）。デプロイが終わると削除する |
 | `notified-id` | Slack への通知を処理し終えた `deploys` の `deploy_id` |
 
 ## 処理の流れ

@@ -159,8 +159,8 @@ class ImportStatusTest(unittest.TestCase):
         self.assertEqual(level, "ng")
         self.assertIn("前日に、日次ジョブが取り込みを始めた記録がない", desc)
 
-    def test_all_succeeded_is_ok_and_same_timestamp_prefers_end_event(self):
-        """対象日をすべて前日に取り込めば ok。同じ時刻なら started より終了の行を優先する。"""
+    def test_all_succeeded_is_ok(self):
+        """対象日をすべて前日に取り込めば ok。"""
         d2 = TODAY - timedelta(days=2)
         d3 = TODAY - timedelta(days=3)
         self.write_env({"KERNEL_LOG_START_DATE": d3.isoformat()})
@@ -168,6 +168,16 @@ class ImportStatusTest(unittest.TestCase):
         self.insert_run("kernel_log", d3, same_ts, "succeeded", same_ts)
         self.insert_run("kernel_log", d2, same_ts, "succeeded", same_ts)
         self.assertEqual(self.run_check(), ("ok", "前日の実行で、対象の日をすべて取り込んだ"))
+
+    def test_same_timestamp_prefers_end_event(self):
+        """started と終了の行が同じ時刻なら、終了の行の理由を出す。"""
+        d2 = TODAY - timedelta(days=2)
+        self.write_env({"KERNEL_LOG_START_DATE": d2.isoformat()})
+        same_ts = jst_iso(TODAY - timedelta(days=1), 7)
+        self.insert_run("kernel_log", d2, same_ts, "failed", same_ts, "log_error")
+        level, desc = self.run_check()
+        self.assertEqual(level, "warn")
+        self.assertIn(f"kernel_log {d2.isoformat()} log_error", desc)
 
     def test_failed_yesterday_even_if_succeeded_this_morning_is_warn(self):
         """今朝の実行で取り込めた日も、前日に失敗していれば warn。"""

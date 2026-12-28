@@ -124,7 +124,7 @@ bounds AS (
 scoped AS (
   SELECT r.task, r.target_date, r.event, r.occurred_at, r.failure_reason, b.today_start
   FROM daily_job_runs r, bounds b
-  WHERE r.target_date >= DATE '{min_start_str}'
+  WHERE r.target_date >= GREATEST(DATE '{min_start_str}', b.today - {max(limit for _, _, limit in TASKS)})
     AND r.target_date <= b.max_date
     AND r.task IN ({task_literals})
     AND r.occurred_at <= b.ref_now
