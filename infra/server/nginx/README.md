@@ -182,7 +182,6 @@ Nginx が強制終了するとソケットのファイルが残り、次の起�
 ## 未実装の項目
 
 - Astro の出力に合わせた CSP の詳細調整（フロントエンドの導入時）
-- `nginx.service` のメモリ上限（`MemoryHigh`・`MemoryMax`）（アプリ導入後のメモリ測定後）
 - `satsukiohta.dev` 本番ドメインの DNS 切り替えと `check.satsukiohta.dev` の削除（サイト公開時）
 
 ## 戻し方

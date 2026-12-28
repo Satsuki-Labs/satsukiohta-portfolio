@@ -6,10 +6,8 @@
 Description=Portfolio API
 # ネットワークと PostgreSQL の起動後に開始する（DB 停止時も 503 を返し続けるため Requires= は書かない）。
 After=network.target postgresql@16-main.service
-# 再起動回数を数える時間窓を 60 秒にする。
-StartLimitIntervalSec=60
-# 60 秒以内の起動失敗を 5 回までに制限し、無限の再起動ループを防ぐ。
-StartLimitBurst=5
+# 起動できない状態が続いても failed にしない（制限があると、メモリの不足が 24 秒続いただけで failed になり、原因がなくなっても復旧しなかったため）。
+StartLimitIntervalSec=0
 
 [Service]
 # execve() の成功をもってサービス起動とみなす（ソケットの待ち受けの完了は待たない）。
@@ -22,8 +20,10 @@ Group=portfolio_api
 ExecStart=/opt/portfolio/current/bin/portfolio-api
 # 異常終了したときだけ自動で再起動する。
 Restart=on-failure
-# 再起動までの待ち時間を 2 秒にする。
+# 再起動までの待ち時間を 2 秒から始め、4 段階で最長 30 秒まで延ばす。
 RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
 # SIGTERM 後のグレースフルシャットダウン（10 秒）に余裕を持たせて 15 秒で強制終了する。
 TimeoutStopSec=15
 # ソケットと訪問者数の保存先を /run に作成し、API の停止後も集計を引き継ぐ。
@@ -35,10 +35,10 @@ RuntimeDirectoryMode=0755
 # Go ランタイムのソフトメモリ上限。検証用 VM での計測から決めた。
 # 訪問者のハッシュを上限の 10 万個まで入れたとき、保存先の tmpfs の分を含めたピークが約 17MiB だった。
 Environment=GOMEMLIMIT=32MiB
-# これを超えると、カーネルがメモリの回収を強める。
-MemoryHigh=48M
 # これを超えると、このサービスだけが OOM で止まる。ほかのプロセスに波及させない。
 MemoryMax=64M
+# MemoryMax= はスワップ（zram）に移した分を数えず、zram も VM のメモリを使うため。
+MemorySwapMax=0
 # execve 等による新たな特権の獲得を禁止する。
 NoNewPrivileges=yes
 # 書き込み先を /run/portfolio-api、/run/portfolio-visits と PrivateTmp の /tmp・/var/tmp に限定する。

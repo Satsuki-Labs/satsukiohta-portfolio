@@ -24,8 +24,9 @@ SyslogLevel=warning
 # ルートディスクに空きがなくても、通知のスクリプトが一時ファイルを作れるようにする。
 Environment=TMPDIR=/run/portfolio-metrics
 Environment=GOMEMLIMIT=32MiB
-MemoryHigh=64M
 MemoryMax=96M
+# MemoryMax= はスワップ（zram）に移した分を数えず、zram も VM のメモリを使うため。
+MemorySwapMax=0
 # RuntimeDirectory と専用の一時領域だけに書き込みを許す。
 NoNewPrivileges=yes
 ProtectSystem=strict

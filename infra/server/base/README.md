@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）の初期設定手順
 
-本番の VM（`portfolio-web`）の初期設定（sshd、zram）と確認を行うスクリプトと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はここには書きません。
+本番の VM（`portfolio-web`）の初期設定（sshd、zram、journald、`tailscaled` の OOM 保護）と確認を行うスクリプトと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はここには書きません。
 
 すべての確認・設定スクリプトは、誤実行を防ぐため最初に `hostname -s` が `portfolio-web` であることを確認し、異なる場合は何もせずに終了します（起動時に systemd から呼ばれる `portfolio-zram.sh` を除く。配置時に `setup-zram.sh` が確認します）。
 
@@ -12,6 +12,9 @@
 - `check-ipv6-reach.sh`：外部 IPv6 だけでの各接続先・時刻同期・Tailscale netcheck の読み取り専用確認
 - `setup-sshd.sh`：sshd の設定（`/etc/ssh/sshd_config.d/10-portfolio.conf`）を自動ロールバック付きで適用
 - `setup-zram.sh`・`portfolio-zram.sh`・`portfolio-zram.service`：zram スワップ用スクリプトと systemd ユニットの配置・有効化
+- `portfolio-journald.conf`：journald の保持期間とサイズ上限の設定（`/etc/systemd/journald.conf.d/portfolio.conf` に配置。`SystemMaxUse=1G`、`MaxRetentionSec=90day`、`MaxFileSec=1week`）
+- `portfolio-tailscaled-oom.conf`：`tailscaled.service` の OOM 保護 drop-in（`/etc/systemd/system/tailscaled.service.d/portfolio-oom.conf` に配置。`OOMScoreAdjust=-900`）
+- `apply-limits.sh`：上記の 2 つの設定ファイルを適用または削除（`--remove`）するスクリプト。`tailscaled` は再起動せず、`choom` で動いているプロセスに反映する
 
 ## 実行手順
 
@@ -104,6 +107,19 @@ sudo ~/server/base/check-first-boot.sh
 3. `serial_port_enable` を `false` に戻して Terraform を `plan`・`apply` する。
 4. 閉じたあとに、Tailscale 経由で新しく SSH ログインできることをもう一度確認する（メタデータの `ssh-keys` を削除した際に、Google のエージェントが `authorized_keys` から初期設定の鍵まで消していないことを確認するため）。
 
+### 8. journald と `tailscaled` の OOM 保護の適用（`apply-limits.sh`）
+
+`sudo` で実行します。配置後に失敗したときや中断されたときは、2 つのファイルを実行前の状態に戻し、`daemon-reload`・journald の再起動・`choom` を行います。適用すると、重要なファイルの監視（`file-watch`）が `tailscaled` の drop-in の追加を Slack に通知します。
+
+```bash
+sudo bash ~/server/base/apply-limits.sh
+```
+
+次を確認します。
+
+- 最後の行が `NG: 0` であること（journald の 3 項目の最後の値、journald の稼働と書き込み確認、`tailscaled` の `OOMScoreAdjust` と `/proc/<MainPID>/oom_score_adj` が `-900`、`tailscaled` の `MainPID` が実行前と同じ）
+- 新しい SSH 接続ができること
+
 ## 自動ロールバック（`lib/rollback.sh`）の使い方と注意点
 
 `sshd` やファイアウォールの設定を変更するときに、ロックアウトされても自動で元の設定に戻すための仕組みです。
@@ -117,3 +133,4 @@ sudo ~/server/base/check-first-boot.sh
 
 - **sshd**：確定前なら 10 分待つと自動で戻ります。確定後に戻す場合は `/etc/ssh/sshd_config.d/10-portfolio.conf` を削除して `sudo systemctl restart ssh.service` を実行します。
 - **zram**：`sudo systemctl disable --now portfolio-zram.service` を実行します。
+- **journald と `tailscaled` の OOM 保護**：`sudo bash ~/server/base/apply-limits.sh --remove` を実行します（2 つのファイルと空になったディレクトリを削除し、`daemon-reload`・journald の再起動・`choom` を行います。`tailscaled` が動いていない場合は `choom` とその確認を省きます）。

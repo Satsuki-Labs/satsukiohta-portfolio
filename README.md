@@ -32,7 +32,7 @@ infra/
 └── server/
     ├── api/         # API サーバーの systemd ユニットと反映スクリプト
     ├── backup/      # DB のバックアップ（暗号化して Oracle の Object Storage に送る）とリストア
-    ├── base/        # VM の初期設定（sshd、zram）
+    ├── base/        # VM の初期設定（sshd、zram、journald、メモリ不足時の tailscaled の保護）
     ├── daily/       # 日次ジョブの systemd ユニット、タイマー、適用スクリプト
     ├── deploy/      # デプロイジョブの配置、定期実行、手動ロールバック
     ├── file-watch/  # 重要なファイルの変更の監視（1 分ごとの走査と Slack への通知）

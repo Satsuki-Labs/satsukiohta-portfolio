@@ -183,9 +183,12 @@ sudo bash ~/server/api/apply-api.sh
 sudo ~/server/nginx/apply-nginx.sh --verify-client on
 ```
 
-### 3. ログを確認する（VM）
+### 3. ログと稼働状態を確認する（VM）
+
+再起動の待ち時間は 2 秒から始まり、4 段階で最長 30 秒まで延びます。再起動の回数は制限していないため、起動できない状態が続いても `failed` になりません。異常が続くときは、状態とログを次のコマンドで確認します。
 
 ```bash
+systemctl status portfolio-api.service
 journalctl -u portfolio-api.service -n 50 --no-pager
 ```
 

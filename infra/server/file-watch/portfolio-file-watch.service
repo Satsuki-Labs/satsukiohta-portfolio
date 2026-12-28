@@ -22,6 +22,8 @@ LoadCredential=slack-relay-key
 LogLevelMax=notice
 SyslogLevel=warning
 MemoryMax=64M
+# MemoryMax= はスワップ（zram）に移した分を数えず、zram も VM のメモリを使うため。
+MemorySwapMax=0
 # StateDirectory と専用の一時領域だけに書き込みを許す。
 NoNewPrivileges=yes
 ProtectSystem=strict
