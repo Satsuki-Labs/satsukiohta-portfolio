@@ -300,8 +300,19 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
 
    ```bash
    sudo -u postgres psql -X -d portfolio -c '\dp'
-   sudo bash ~/db/migrate.sh
    ```
+
+   - DB だけを戻すとき：デプロイジョブは新しいリリースがなければマイグレーションを適用しないため、使用中のバージョンの `db/migrations/` を指定して適用します（`releases/` の最大の番号のディレクトリは使いません。ロールバックしたリリースのマイグレーションを適用してしまうことがあるためです）。使用中のバージョンに `db/migrations/` がなければ、そのバージョンの commit（`/opt/portfolio/current/VERSION`）をチェックアウトし、その `db/` を VM にコピーして `sudo bash ~/db/migrate.sh` を実行します。
+
+     ```bash
+     sudo /usr/local/sbin/portfolio-migrate.sh --dir /opt/portfolio/current/db/migrations
+     ```
+
+   - 再構築のとき：公開中のリリースの commit（[`latest.json`](https://satsuki-labs.github.io/satsukiohta-portfolio/latest.json) の `commit`）をチェックアウトし、その `db/` を VM にコピーして適用します。`main` には、公開を承認していないマイグレーションが入っていることがあるためです。
+
+     ```bash
+     sudo bash ~/db/migrate.sh
+     ```
 
 7. DB だけを戻したときは、[デプロイの README の「DB だけを復元した場合」](../deploy/README.md#db-だけを復元した場合)に従って、デプロイの記録を合わせます。
 8. サービスとタイマーを再開します。再構築のときは、代わりに、API などのサービスを各 README の手順で適用し、最後に[バックアップのジョブを適用](#適用)します。

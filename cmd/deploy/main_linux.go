@@ -19,9 +19,10 @@ import (
 
 type config struct {
 	baseURL, root, socket, nginxSocket, dsn                            string
-	systemctl, notify, ping                                            string
+	systemctl, notify, ping, migrate                                   string
 	requestTimeout, healthTimeout, interval, probeTimeout, lockTimeout time.Duration
 	transport                                                          *http.Transport
+	now                                                                func() time.Time
 }
 
 func defaults() config {
@@ -34,12 +35,14 @@ func defaults() config {
 		systemctl:      "/usr/bin/systemctl",
 		notify:         "/usr/local/sbin/portfolio-notify.sh",
 		ping:           "/usr/local/sbin/portfolio-ping.sh",
+		migrate:        "/usr/local/sbin/portfolio-migrate.sh",
 		requestTimeout: 120 * time.Second,
 		healthTimeout:  30 * time.Second,
 		interval:       time.Second,
 		probeTimeout:   3 * time.Second,
 		lockTimeout:    60 * time.Second,
 		transport:      &http.Transport{DisableCompression: true},
+		now:            time.Now,
 	}
 }
 
@@ -66,10 +69,11 @@ func runWithSignals(parent context.Context, cfg config, args []string) error {
 
 type job struct {
 	config
-	db       *pgx.Conn
-	state    *deployState
-	notified int64
-	manual   bool
+	db             *pgx.Conn
+	state          *deployState
+	notified       int64
+	manual         bool
+	migrationAlert *migrationAlert
 	// 起動を試して失敗した場合だけ通知する。配置の失敗とは区別する。
 	unavailable bool
 	// 切り替え前に中断し、使用中のバージョンも応答しないときは、通知せずにハートビートだけを止める。
@@ -175,6 +179,10 @@ func (j *job) update(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	target := fmt.Sprintf("%d-%s", latest.Release, latest.Commit)
+	if err := j.cleanupOtherStaged(target, latest.Release); err != nil {
+		return err
+	}
 	versions, err := j.versions()
 	if err != nil {
 		return err
@@ -184,26 +192,36 @@ func (j *job) update(ctx context.Context) error {
 			return nil
 		}
 	}
-	var migration int64
-	if err := j.db.QueryRow(ctx, "SELECT COALESCE(max(migration_number),0) FROM schema_migrations").Scan(&migration); err != nil {
-		return err
-	}
-	if migration < *latest.Migration {
-		return fmt.Errorf("マイグレーション %04d〜%04d が未適用です", migration+1, *latest.Migration)
-	}
-	tmp, err := os.MkdirTemp(j.releasePath(""), ".tmp-")
+	workDir, isStaged, cleanupTmp, err := j.prepareRelease(ctx, latest, target)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
-	if err := j.download(ctx, latest, tmp); err != nil {
+	defer cleanupTmp()
+
+	migration, err := j.currentMigration(ctx)
+	if err != nil {
 		return err
 	}
-	if info, err := os.Stat(filepath.Join(tmp, "site", "index.html")); err != nil {
-		return fmt.Errorf("アーカイブのページを確認できません: %w", err)
-	} else if !info.Mode().IsRegular() {
-		return errors.New("アーカイブの site/index.html が通常ファイルではありません")
+	if migration >= *latest.Migration {
+		if err := j.clearMigrationState(); err != nil {
+			return err
+		}
+	} else {
+		if !isStaged {
+			workDir, err = j.stageRelease(ctx, workDir, target)
+			if err != nil {
+				return err
+			}
+		}
+		migDir := filepath.Join(workDir, "db", "migrations")
+		info, err := os.Lstat(migDir)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("未適用のマイグレーションがありますが、アーカイブに db/migrations/ がありません（適用済み: %04d、必要: %04d）", migration, *latest.Migration)
+		}
+		if err := j.runMigration(ctx, target, latest, migDir, migration); err != nil {
+			return err
+		}
 	}
-	_, err = j.apply(ctx, fmt.Sprintf("%d-%s", latest.Release, latest.Commit), tmp)
+	_, err = j.apply(ctx, target, workDir)
 	return err
 }

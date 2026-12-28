@@ -77,10 +77,12 @@ sudo ~/server/postgres/apply-postgres.sh
 
 ### 4. ロール・DB・テーブルを作成する（VM）
 
-`db/migrate.sh` を `--step` 付きで実行し、各 SQL の内容とテーブル・権限の変化を画面で確認しながら適用します。詳細は [`../../../db/README.md`](../../../db/README.md) を参照してください。
+`db/migrate.sh` を `--step` 付きで実行し、各 SQL の内容とテーブル・権限の変化を画面で確認しながら適用します。ロールと DB の設定だけを反映するとき（新しいロールを追加した場合など）は、`--roles` を付けて実行します。詳細は [`../../../db/README.md`](../../../db/README.md) を参照してください。
 
 ```bash
 sudo ~/db/migrate.sh --step
+# ロールだけを反映するとき:
+sudo ~/db/migrate.sh --roles
 ```
 
 ## 未実装の項目

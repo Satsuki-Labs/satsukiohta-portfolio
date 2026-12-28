@@ -5,7 +5,7 @@
 ## ファイル一覧
 
 - `roles.sql`：下記のロールと DB `portfolio` を作成し、DB 接続権限を設定する SQL（何度実行しても同じ結果になる）
-- `migrate.sh`：`roles.sql` の適用と、未適用のマイグレーションを 1 つずつ単一トランザクションで適用するスクリプト
+- `migrate.sh`：`roles.sql` の適用と、未適用のマイグレーションを `portfolio_migrate` ロールで 1 つずつ単一トランザクションで適用するスクリプト
 - `migrations/0001_create_schema_migrations.sql`：適用履歴テーブル `schema_migrations` の作成
 - `migrations/0002_create_deploys.sql`：デプロイ履歴テーブル `deploys`（カラムと主キー）の作成
 - `migrations/0003_add_deploys_constraints.sql`：`deploys` の制約（CHECK・外部キー・UNIQUE）の追加
@@ -37,6 +37,7 @@
 - `tests/test-cloudflare.sh`：Cloudflare の統計のテーブルの制約と権限を検証するテスト（6 項目、本番では実行しない）
 - `tests/test-defense-availability.sh`：防御レイヤーの取得可否期間のテーブルの制約と権限を検証するテスト（3 項目、本番では実行しない）
 - `tests/test-honeypot.sh`：ハニーポットの確定値と参照テーブルの制約と権限を検証するテスト（6 項目、本番では実行しない）
+- `tests/test-migrate.sh`：`migrate.sh` の適用、危険な SQL の拒否、ロック待ちタイムアウトと再開、`portfolio_deploy` による `--dir` 実行を検証するテスト（6 項目、本番では実行しない）
 
 ## ロール
 
@@ -49,31 +50,40 @@
 | `portfolio_daily` | 日次集計のための使用率の参照と保存期間を過ぎた行の削除、応答時間の参照・追加・削除、日次ジョブの履歴・ダウンと復旧・使用率と死活監視の確定値の参照・追加、処理時間ごとのリクエスト数、本番のサーバーと Cloudflare でのブロック数、Cloudflare のステータスコード別の件数、ハニーポットの確定値の追加 |
 | `portfolio_health` | root で動く日次ヘルスチェックからの訪問者数と、日次ジョブの履歴の 5 カラムの参照 |
 | `portfolio_backup` | [毎日のバックアップ](../infra/server/backup/README.md)での全テーブルの参照 |
+| `portfolio_migrate` | マイグレーションの適用専用。通常時はテーブルの権限を持たず（`INHERIT FALSE`）、`SET ROLE portfolio_owner`（`SET TRUE`）で適用する。Linux ユーザー `portfolio_deploy`（デプロイジョブ）と `postgres`（手動適用と CI）から接続できる |
 
-DB `portfolio` では `PUBLIC` の権限をすべて外し、処理用ロールには `CONNECT` だけを付与します。例外は `portfolio_backup` で、テーブルを増やしたときの付与漏れでバックアップが失敗しないよう、定義済みロールの `pg_read_all_data` も付与します。処理用ロールは通常のテーブルも一時テーブルも作成できません。
+DB `portfolio` では `PUBLIC` の権限をすべて外し、処理用ロールには `CONNECT` だけを付与します。例外は `portfolio_backup`（テーブルを増やしたときの付与漏れを防ぐため定義済みロール `pg_read_all_data` を付与）と `portfolio_migrate`（`portfolio_owner` への `SET ROLE` のみ許可）です。処理用ロールは通常のテーブルも一時テーブルも作成できません。
 
 ## マイグレーションのルール
 
 - **番号とファイル名**：`0001` から抜けなく続く 4 桁の番号を使い、`4桁の番号_英語の小文字と数字とアンダースコア.sql` の形にします（例：`0001_create_schema_migrations.sql`）。
-- **適用済みファイルは書き換えない**：一度適用した SQL ファイルは後から変更しません。修正や追加が必要なときは、新しい番号のファイルを追加します。
-- **トランザクションとロールの切り替えを SQL に書かない**：各 SQL ファイルには `BEGIN`・`COMMIT`・`SET ROLE` を書きません。`migrate.sh` が 1 ファイルごとに `--single-transaction` と `SET ROLE portfolio_owner` で実行し、同じトランザクション内で `schema_migrations` に記録します。途中で失敗した番号は何も残りません。
-- **ロック待ちは 5 秒まで**：マイグレーションがロックを待つ間、同じテーブルを使う API も待たされます。5 秒以内にロックを取得できない場合、その番号をロールバックして停止します。再実行するとその番号から再開します。
+- **適用済みファイルは書き換えない**：一度本番環境に適用した SQL ファイルは後から変更しません。修正や追加が必要なときは、新しい番号のファイルを追加します。
+- **適用に失敗したファイルの直し方**：適用に失敗したファイルはロールバックされ本番環境に適用されていないので、書き換えて新しいリリースにします。
+- **新しいロールが要るとき**：新しいロールや認証の設定は自動では反映されません。新しいロールを使うマイグレーションは、GitHub Pages への公開を承認する前に、VM で `sudo ~/server/postgres/apply-postgres.sh` と `sudo ~/db/migrate.sh --roles` を実行します。忘れると `role "…" does not exist` で適用に失敗し、DB は何も変わりません。
+- **トランザクションとロールの切り替えを SQL に書かない**：各 SQL ファイルには `BEGIN`・`COMMIT`・`ROLLBACK`・`SET ROLE`・`RESET ROLE` や `psql` のメタコマンド（`\!` など）を書きません。`migrate.sh` が `portfolio_migrate` で接続し、`SET LOCAL ROLE portfolio_owner` のもとで PL/pgSQL の `EXECUTE` により 1 ファイル 1 トランザクションで実行して `schema_migrations` に記録します。途中で失敗した番号は何も残りません。
+- **ロック待ちは 5 秒まで、実行時間は 60 秒まで**：マイグレーションがロックを待つ間、同じテーブルを使う API も待たされます。5 秒以内にロックを取得できない場合（`lock_timeout = '5s'`）や、実行時間が 60 秒を超えた場合（`statement_timeout = '60s'`）は、その番号をロールバックして停止します。再実行するとその番号から再開します。
 - **後方互換な変更を先に適用する**：テーブルやカラムの追加など、前のバージョンのプログラムでもそのまま動く変更だけを先に適用します。カラムやテーブルの削除・名前変更は、それを参照しないバージョンのプログラムが本番で安定して動いていることを確認してから、別の番号で適用します。
 
 ## `migrate.sh` の使い方
 
-VM 上で `sudo` を付けて実行します。最初に次の 3 点を確認し、異常があれば `roles.sql` の適用も含めて何も変更せずに終了します。
+`--dir` なしの呼び出しは VM 上で `sudo`（root）で実行します。`--dir` を指定した呼び出しは root または `portfolio_deploy` で実行できます。どの呼び出しでも最初に `hostname -s` が `portfolio-web` であることを確認します。`--roles` 以外では、ファイル名の形式（シンボリックリンク不可）・番号の連続性・DB 側の `public.schema_migrations` との整合も確認し、異常があれば何も変更せずに終了します。
 
-- `hostname -s` が `portfolio-web` であること
-- ファイル名の形式が正しく、番号が連続していること
-- DB 側の `public.schema_migrations` と整合していること（適用済みの番号が `0001` から抜けなく続き、対応するファイルが存在してファイル名が一致すること。DB `portfolio` や `schema_migrations` がまだない場合は、適用済みなしとして扱う）
-
-確認のあと（`--status` 以外のとき）、`roles.sql` を適用してから、未適用のマイグレーションを順に適用します。
-
-- 未適用の番号をすべて適用する：
+- 未適用の番号をすべて適用する（`roles.sql` を適用してから、隣の `migrations/` の未適用分を適用）：
 
 ```bash
 sudo ~/db/migrate.sh
+```
+
+- `roles.sql` だけを適用する（`migrations/` と適用履歴は確かめない）：
+
+```bash
+sudo ~/db/migrate.sh --roles
+```
+
+- 指定したディレクトリの未適用分だけを適用する（`roles.sql` は適用しない。`--status`・`--show`・`--step` と組み合わせ可能）：
+
+```bash
+sudo /usr/local/sbin/portfolio-migrate.sh --dir /opt/portfolio/current/db/migrations
 ```
 
 - 何も変更せず、適用済みと未適用の番号だけを確認する：
@@ -101,7 +111,7 @@ sudo ~/db/migrate.sh --step
 1. `db/roles.sql`：`DO` ブロック内にロール作成を追加し、`GRANT CONNECT ON DATABASE portfolio` に対象ロールを追加します。
 2. `infra/server/postgres/pg_ident.conf`：map `portfolio` に「Linux ユーザー名 → DB ロール名」の対応行を 1 行追加します。
 
-変更後、VM で `sudo ~/server/postgres/apply-postgres.sh` と `sudo ~/db/migrate.sh` を順に実行して反映します。
+変更後、VM で `sudo ~/server/postgres/apply-postgres.sh` と `sudo ~/db/migrate.sh --roles` を順に実行して反映します。
 
 ## `deploys` テーブルの設計
 
@@ -125,6 +135,7 @@ sudo bash ~/db/tests/test-availability.sh
 sudo bash ~/db/tests/test-cloudflare.sh
 sudo bash ~/db/tests/test-defense-availability.sh
 sudo bash ~/db/tests/test-honeypot.sh
+sudo bash ~/db/tests/test-migrate.sh
 ```
 
-すべての項目が `[OK]` で、順に `OK: 16 / NG: 0`、`OK: 15 / NG: 0`、`OK: 18 / NG: 0`、`OK: 12 / NG: 0`、`OK: 6 / NG: 0`、`OK: 3 / NG: 0`、`OK: 6 / NG: 0` となることを確認します。
+すべての項目が `[OK]` で、順に `OK: 16 / NG: 0`、`OK: 15 / NG: 0`、`OK: 18 / NG: 0`、`OK: 12 / NG: 0`、`OK: 6 / NG: 0`、`OK: 3 / NG: 0`、`OK: 6 / NG: 0`、`OK: 6 / NG: 0` となることを確認します。`test-migrate.sh` はテスト用のクラスターを作成し、終わったら削除します。

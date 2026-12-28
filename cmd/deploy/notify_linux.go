@@ -15,6 +15,11 @@ type result struct {
 
 func (j *job) sendNotifications(ctx context.Context) error {
 	err := j.sendResults(ctx)
+	if j.migrationAlert != nil {
+		if e := j.sendMigrationAlert(ctx, j.migrationAlert); e != nil {
+			err = errors.Join(err, e)
+		}
+	}
 	if !j.unavailable || j.state == nil || j.state.Alerted {
 		return err
 	}
