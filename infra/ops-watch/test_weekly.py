@@ -849,7 +849,18 @@ class WeeklyReportContentTest(unittest.TestCase):
         days = _make_counted_week(date(2026, 12, 14), daily_summary=daily) | _make_counted_week(date(2026, 12, 21), has_hb=False)
         text = self._report_text(date(2026, 12, 21), jst_dt(2026, 12, 28, 7, 30), {"history": []}, days)
         self.assertIn("Origin CA の証明書（期限 1/9、残り 12 日）", text)
-        self.assertIn("最後は 12/20", text)
+        self.assertIn("最新は 12/20 分", text)
+
+    def test_週の途中で解消したNGも載せる(self):
+        def daily(level: str) -> dict:
+            return {"health": {"ok": 1, "warn": 0, "ng": 0, "lines": [{"level": level, "name": "更新の失敗"}]}}
+
+        days = _make_counted_week(date(2026, 12, 21), daily_summary=daily("OK"))
+        for d_str in ("2026-12-22", "2026-12-23"):
+            days[d_str]["prod_status"]["counts"]["daily"] = daily("NG")
+        text = self._report_text(date(2026, 12, 21), jst_dt(2026, 12, 28, 7, 30), {"history": []}, days)
+        self.assertIn("解消した NG: 更新の失敗（7 日中 2 日）", text)
+        self.assertNotIn("対応が必要な項目", text)
 
     def test_遮断に失敗したログは遮断の回数に入れない(self):
         at = jst_dt(2026, 12, 27, 12)

@@ -2146,7 +2146,7 @@ def build_weekly_report(
         prev_known = isinstance(enabled_raw, str) and parse_timestamp(enabled_raw) <= prev_start_utc
         prev_text = f"前週 {prev_outage_count} 回" if prev_known else "前の週の記録なし"
         auto_lines.append(
-            f"• サイト停止: {outage_count} 回{note}（{prev_text}）、合計 {outage_minutes} 分（うち強制再起動で復旧 {outage_reset_count} 回）"
+            f"• サイト停止: {outage_count} 回{note}（{prev_text}）、合計 {outage_minutes} 分（うち強制再起動の後に復旧 {outage_reset_count} 回）"
         )
     if outage_stats["guard"][0] > 0:
         auto_lines.append(
@@ -2194,11 +2194,11 @@ def build_weekly_report(
         for item in close_candidates[:ISSUE_LIST_LIMIT]:
             label = ISSUE_KIND_LABELS.get(item["kind"], item["kind"])
             at_text = _format_short_jst(parse_timestamp(item["startedAt"]))
-            shown_close.append(f"{format_issue_link(cfg.issue_repo, item['number'])} {label}（{at_text}）")
+            shown_close.append(f"{format_issue_link(cfg.issue_repo, item['number'])} {label}、{at_text} 発生")
         if len(close_candidates) > ISSUE_LIST_LIMIT:
             shown_close.append(f"ほか {len(close_candidates) - ISSUE_LIST_LIMIT} 件")
         auto_lines.append(
-            f"• 復旧したためクローズする Issue: {len(close_candidates)} 件（{'、'.join(shown_close)}）"
+            f"• 復旧したためクローズする Issue: {len(close_candidates)} 件（{' / '.join(shown_close)}）"
         )
 
     # 自分の操作
@@ -2370,6 +2370,18 @@ def build_weekly_report(
                     seen_today.add(nm)
                 if _is_non_bool_int(entry.get("count")):
                     st["count"] = entry["count"]
+    # 週の途中で NG になり、最後の要約までに直ったもの（残っているものは「対応が必要な項目」に載る）
+    resolved_ng: dict[str, int] = {}
+    for _, daily in cur["dailySummaries"]:
+        names = {e.get("name", "一覧にない項目") for e in (daily.get("health") or {}).get("lines") or [] if e.get("level") == "NG"}
+        for nm in names - set(ng_items):
+            resolved_ng[nm] = resolved_ng.get(nm, 0) + 1
+    if resolved_ng:
+        shown_ng = [f"{nm}（7 日中 {cnt} 日）" for nm, cnt in sorted(resolved_ng.items(), key=lambda kv: (-kv[1], kv[0]))]
+        if len(shown_ng) > WARN_LIST_LIMIT:
+            shown_ng = shown_ng[:WARN_LIST_LIMIT] + [f"ほか {len(resolved_ng) - WARN_LIST_LIMIT} 件"]
+        status_lines.append(f"• 解消した NG: {'、'.join(shown_ng)}")
+
     if warn_stats:
         w_parts = []
         items_sorted = sorted(warn_stats.items(), key=lambda kv: (-kv[1]["days"], kv[0]))
@@ -2385,7 +2397,7 @@ def build_weekly_report(
         if summary_days == 7:
             status_lines.append("• 日次サマリー: 7 日分すべて届いています")
         else:
-            extra = f"（最後は {_format_short_date(date.fromisoformat(latest_daily_date))}）" if latest_daily_date else ""
+            extra = f"（最新は {_format_short_date(date.fromisoformat(latest_daily_date))} 分）" if latest_daily_date else ""
             status_lines.append(f"• 日次サマリー: 7 日中 {summary_days} 日分が届いています{extra}")
         if cur["noHeartbeatDates"]:
             missed_hb = "・".join(_format_short_date(date.fromisoformat(d)) for d in cur["noHeartbeatDates"])
