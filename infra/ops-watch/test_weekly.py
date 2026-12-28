@@ -862,6 +862,26 @@ class WeeklyReportContentTest(unittest.TestCase):
         self.assertIn("解消した NG: 更新の失敗（7 日中 2 日）", text)
         self.assertNotIn("対応が必要な項目", text)
 
+    def test_要約にヘルスチェックと期限の確認が入らない日は残っている問題を解消したと書かない(self):
+        mon = date(2026, 12, 21)
+        days = _make_counted_week(mon, daily_summary={
+            "health": {"ok": 0, "warn": 0, "ng": 7, "lines": [{"level": "NG", "name": "更新の失敗"}]},
+            "cert_check": {"ok": 1, "warn": 0, "ng": 0, "lines": [{"level": "OK", "name": "Origin CA の証明書", "days": 5}]},
+        })
+        days["2026-12-27"]["prod_status"]["counts"]["daily"] = {"missing": ["health", "cert_check"]}
+        text = self._report_text(mon, jst_dt(2026, 12, 28, 7, 30), {"history": []}, days)
+        self.assertIn("日次サマリーの NG（12/26）: 更新の失敗", text)
+        self.assertIn("Origin CA の証明書（期限 12/31、残り 3 日）", text)
+        self.assertIn("日次ヘルスチェック: 12/27 分が確認できませんでした", text)
+        self.assertNotIn("解消した NG", text)
+
+        # 抜けた日の前後で 7 日続いたら、続いているものとして数える
+        records = [
+            {"date": f"2026-12-{d}", "prod_status": {"daily": {"missing": ["health"]} if d == 24 else days["2026-12-21"]["prod_status"]["counts"]["daily"]}}
+            for d in range(20, 28)
+        ]
+        self.assertEqual(weekly.evaluate_unimplemented_conditions(records)["upgrade_failed"], ["2026-12-27"])
+
     def test_遮断に失敗したログは遮断の回数に入れない(self):
         at = jst_dt(2026, 12, 27, 12)
         entries = [

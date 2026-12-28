@@ -694,40 +694,38 @@ def evaluate_unimplemented_conditions(day_records: list[dict[str, Any]]) -> dict
             # 要約がない日は日数にも継続判定の区切りにも使わない。
             continue
 
-        health_lines = (daily.get("health") or {}).get("lines") or []
-        by_name: dict[str, list[str]] = {}
-        for item in health_lines:
-            if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("level"), str):
-                by_name.setdefault(item["name"], []).append(item["level"])
+        # 要約に入らなかった確認は、要約がない日と同じに扱う。
+        if isinstance(daily.get("health"), dict):
+            by_name: dict[str, list[str]] = {}
+            for item in daily["health"].get("lines") or []:
+                if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("level"), str):
+                    by_name.setdefault(item["name"], []).append(item["level"])
 
-        update_streak("upgrade_failed", "NG" in by_name.get("更新の失敗", []), 7, d_str)
-        reboot_levels = by_name.get("再起動待ち", [])
-        update_streak(
-            "reboot_pending",
-            ("要確認" in reboot_levels or "NG" in reboot_levels),
-            7,
-            d_str,
-        )
-        cf_levels = by_name.get("Cloudflare の IP アドレスの一覧", [])
-        update_instant("cf_ip_mismatch", "NG" in cf_levels, d_str)
-        update_streak("cf_ip_fetch_failed", "要確認" in cf_levels, 7, d_str)
-        update_instant("file_watch_ng", "NG" in by_name.get("重要なファイルの変更の監視", []), d_str)
+            update_streak("upgrade_failed", "NG" in by_name.get("更新の失敗", []), 7, d_str)
+            reboot_levels = by_name.get("再起動待ち", [])
+            update_streak(
+                "reboot_pending",
+                ("要確認" in reboot_levels or "NG" in reboot_levels),
+                7,
+                d_str,
+            )
+            cf_levels = by_name.get("Cloudflare の IP アドレスの一覧", [])
+            update_instant("cf_ip_mismatch", "NG" in cf_levels, d_str)
+            update_streak("cf_ip_fetch_failed", "要確認" in cf_levels, 7, d_str)
+            update_instant("file_watch_ng", "NG" in by_name.get("重要なファイルの変更の監視", []), d_str)
 
-        cert_lines = (daily.get("cert_check") or {}).get("lines") or []
-        has_urgent_expiry = any(
-            isinstance(item, dict)
-            and _is_non_bool_int(item.get("days"))
-            and item["days"] < 7
-            for item in cert_lines
-        )
-        update_instant("expiry_under_7d", has_urgent_expiry, d_str)
+        if isinstance(daily.get("cert_check"), dict):
+            has_urgent_expiry = any(
+                isinstance(item, dict)
+                and _is_non_bool_int(item.get("days"))
+                and item["days"] < 7
+                for item in daily["cert_check"].get("lines") or []
+            )
+            update_instant("expiry_under_7d", has_urgent_expiry, d_str)
 
         disk = daily.get("disk_used_percent")
-        update_instant(
-            "disk_over_90",
-            isinstance(disk, (int, float)) and not isinstance(disk, bool) and disk > 90,
-            d_str,
-        )
+        if isinstance(disk, (int, float)) and not isinstance(disk, bool):
+            update_instant("disk_over_90", disk > 90, d_str)
 
     return triggered
 
@@ -1987,21 +1985,19 @@ def build_weekly_report(
         ),
     )
 
-    # 最新の毎日の要約（月曜のものがあれば優先、なければ今週最後）
-    latest_daily: dict[str, Any] | None = None
-    latest_daily_date = ""
+    # 毎日の要約を新しい順に並べる。VM が 1 週間止まっていても期限の警告が消えないように、前の週までの要約も使う。
+    dailies: list[tuple[str, dict[str, Any]]] = []
     if isinstance(monday_daily, dict):
-        latest_daily = monday_daily
-        latest_daily_date = str(monday_daily.get("date") or "")
-    elif cur["dailySummaries"]:
-        latest_daily_date, latest_daily = cur["dailySummaries"][-1]
-    else:
-        # VM が 1 週間止まっていても、期限の警告が消えないように、前の週までの要約を使う。
-        for d_str in sorted((d for d in days_map if d < monday.isoformat()), reverse=True):
-            daily = ((days_map[d_str].get("prod_status") or {}).get("counts") or {}).get("daily")
-            if isinstance(daily, dict):
-                latest_daily_date, latest_daily = d_str, daily
-                break
+        dailies.append((str(monday_daily.get("date") or ""), monday_daily))
+    dailies += reversed(cur["dailySummaries"])
+    for d_str in sorted((d for d in days_map if d < monday.isoformat()), reverse=True):
+        daily = ((days_map[d_str].get("prod_status") or {}).get("counts") or {}).get("daily")
+        if isinstance(daily, dict):
+            dailies.append((d_str, daily))
+    latest_daily_date = dailies[0][0] if dailies else ""
+    # 要約に一部の確認が入らない日があるので、確認ごとに、それが入っている最新の要約を使う。
+    health_date, latest_health = next(((d, x) for d, x in dailies if isinstance(x.get("health"), dict)), ("", None))
+    cert_date, latest_cert = next(((d, x) for d, x in dailies if isinstance(x.get("cert_check"), dict)), ("", None))
 
     # Issue 分類
     issue_info = classify_open_issues(open_issues, ops_state) if open_issues is not None else None
@@ -2015,6 +2011,11 @@ def build_weekly_report(
             unreadable_lines.append(
                 f"• {SOURCE_DISPLAY_NAMES[src]}: {short_dates} 分が確認できませんでした"
             )
+    for key, label in (("health", "日次ヘルスチェック"), ("cert_check", "証明書と URL の期限の確認")):
+        missing_dates = sorted(d for d, x in dailies if d >= monday.isoformat() and key in (x.get("missing") or []))
+        if missing_dates:
+            short_dates = "・".join(_format_short_date(date.fromisoformat(d)) for d in missing_dates)
+            unreadable_lines.append(f"• {label}: {short_dates} 分が確認できませんでした")
     if open_issues is None:
         unreadable_lines.append("• オープン中の Issue: 一覧を確認できませんでした")
     if thresholds_failed:
@@ -2039,15 +2040,18 @@ def build_weekly_report(
             ongoing_labels.append("止める仕組みの権限削除")
 
     # 期限（残り 30 日以下）
-    expiries = _collect_expiries(cfg, ops_state, latest_daily, latest_daily_date, now)
+    expiries = _collect_expiries(cfg, ops_state, latest_cert, cert_date, now)
 
     # 最後の毎日の要約に残っている NG
     ng_items: list[str] = []
-    if isinstance(latest_daily, dict):
-        for entry in (latest_daily.get("health") or {}).get("lines") or []:
+    ng_date = ""
+    if latest_health is not None:
+        for entry in latest_health["health"].get("lines") or []:
             if entry.get("level") == "NG":
                 ng_items.append(entry.get("name", "一覧にない項目"))
-        for entry in (latest_daily.get("cert_check") or {}).get("lines") or []:
+        ng_date = health_date if ng_items else ""
+    if latest_cert is not None:
+        for entry in latest_cert["cert_check"].get("lines") or []:
             # 残り日数がわかるものは、期限の一覧で数えている。
             if entry.get("level") == "NG" and not _is_non_bool_int(entry.get("days")):
                 ng_items.append(entry.get("name", "証明書か URL（名前を判定できないもの）"))
@@ -2085,7 +2089,7 @@ def build_weekly_report(
     if ng_items:
         unique_ng = list(dict.fromkeys(ng_items))
         action_lines.append(
-            f"• 日次サマリーの NG（{latest_daily_date}）: {'、'.join(unique_ng[:10])}"
+            f"• 日次サマリーの NG（{_format_short_date(date.fromisoformat(ng_date or cert_date))}）: {'、'.join(unique_ng[:10])}"
             + (f" ほか {len(unique_ng) - 10} 件" if len(unique_ng) > 10 else "")
         )
     # 続いているサイト停止は、上の「続いている問題」で数えている。自動停止とは別の問題なので、両方載せる。
@@ -3219,6 +3223,9 @@ def maybe_run_weekly(watch: Any) -> None:
             generation = _save_weekly_state(watch, state, generation, deadline)
 
         notify_cfg = _load_notify_quietly(watch)
+        if notify_cfg is None:
+            # 設定を読めないと、数える項目とトークンが決まらない。次の実行でやり直す。
+            return
         enabled_sources = enabled_sources_for_cfg(watch.cfg, notify_cfg)
 
         # 1. 前日までの集計
