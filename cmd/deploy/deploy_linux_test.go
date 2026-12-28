@@ -296,13 +296,23 @@ func Test必要なマイグレーションが適用済みのときだけ切り�
 	f.mu.Unlock()
 	f.runError()
 	f.checkEvents("")
-	f.checkVersions()
+	f.checkDeployedVersions()
+	f.checkStaged(1, true)
 	f.checkSent(0, 0)
+	if got := f.backupStartCount(); got != 0 {
+		t.Fatalf("db/migrations/ がないのにバックアップが実行されました: %d 回", got)
+	}
+	// 再試行してもアーカイブを取り直さない。
+	f.runError()
+	if got := f.downloadCount(); got != 1 {
+		t.Fatalf("ダウンロード回数=%d、期待=1", got)
+	}
 	f.mu.Lock()
 	*f.latestJSON.Migration = applied
 	f.mu.Unlock()
 	f.runOK()
 	f.checkCurrent(1)
+	f.checkStaged(1, false)
 	f.checkSent(1, 1)
 }
 
@@ -645,5 +655,191 @@ func Test状態ファイルは6項目とfailure_logged付き7項目を読める(
 		if _, err := parseState([]byte(raw)); err == nil {
 			t.Fatalf("不正な状態ファイルを受け入れました: %s", raw)
 		}
+	}
+}
+
+func Test未適用があるリリースでバックアップを1回取り適用して切り替わる(t *testing.T) {
+	f := setup(t)
+	f.dropLater("deploy_mig_apply_ok")
+	next := f.baseMigration + 1
+	f.publishWithMigrations(1, map[int64]string{
+		next: "CREATE TABLE deploy_mig_apply_ok (id int);\n",
+	})
+	buf := captureLog(t)
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkEvents("started,succeeded")
+	f.checkSent(1, 1)
+	f.checkStaged(1, false)
+	if got := f.backupStartCount(); got != 1 {
+		t.Fatalf("バックアップ回数=%d、期待=1", got)
+	}
+	if got := f.maxMigration(); got != next {
+		t.Fatalf("適用済み最大番号=%d、期待=%d", got, next)
+	}
+	if !f.tableExists("deploy_mig_apply_ok") {
+		t.Fatal("マイグレーションで作成したテーブルがありません")
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "migration-state.json")); !os.IsNotExist(err) {
+		t.Fatal("適用後に migration-state.json が残っています")
+	}
+	if !strings.Contains(buf.String(), fmt.Sprintf("マイグレーション %04d を適用しました", next)) {
+		t.Fatalf("適用ログが出ていません:\n%s", buf.String())
+	}
+}
+
+func Test未適用がないリリースではバックアップを取らない(t *testing.T) {
+	f := setup(t)
+	f.publishWithMigrations(1, nil)
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkEvents("started,succeeded")
+	f.checkSent(1, 1)
+	if got := f.backupStartCount(); got != 0 {
+		t.Fatalf("バックアップ回数=%d、期待=0", got)
+	}
+}
+
+func Testバックアップに失敗すると適用せず6時間待機し手動成功で次の実行で進む(t *testing.T) {
+	f := setup(t)
+	f.dropLater("deploy_mig_backup_retry")
+	next := f.baseMigration + 1
+	f.publishWithMigrations(1, map[int64]string{
+		next: "CREATE TABLE deploy_mig_backup_retry (id int);\n",
+	})
+	f.setBackupMode("fail")
+	f.runError()
+	f.checkEvents("")
+	f.checkDeployedVersions()
+	f.checkStaged(1, true)
+	f.checkSent(0, 0)
+	if got := f.backupStartCount(); got != 1 {
+		t.Fatalf("1 回目のバックアップ回数=%d、期待=1", got)
+	}
+	if got := f.maxMigration(); got != f.baseMigration {
+		t.Fatalf("バックアップ失敗なのにマイグレーションが進みました: %d", got)
+	}
+
+	// 失敗の表示を消しただけなら、成功とはみなさない。
+	f.resetFailedBackup()
+	f.runError()
+	if got := f.maxMigration(); got != f.baseMigration {
+		t.Fatalf("reset-failed の後にマイグレーションが進みました: %d", got)
+	}
+
+	// 6 時間未満のやり直しではバックアップを開始せず、Slack にも送らない。
+	f.advance(2 * time.Hour)
+	f.runError()
+	f.checkSent(0, 0)
+	if got := f.backupStartCount(); got != 1 {
+		t.Fatalf("6 時間以内の再実行でバックアップが開始されました: %d", got)
+	}
+	if got := f.downloadCount(); got != 1 {
+		t.Fatalf("ダウンロード回数=%d、期待=1", got)
+	}
+
+	// 人が手動でバックアップを成功させると、6 時間経過前でも次の実行で進む。
+	f.advance(1 * time.Hour)
+	f.recordManualBackupSuccess()
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkEvents("started,succeeded")
+	f.checkSent(1, 1)
+	if got := f.backupStartCount(); got != 1 {
+		t.Fatalf("手動バックアップ成功後に追加のバックアップが開始されました: %d", got)
+	}
+	if got := f.maxMigration(); got != next {
+		t.Fatalf("適用済み最大番号=%d、期待=%d", got, next)
+	}
+}
+
+func Test2つ目のマイグレーションに失敗してもやり直しで重複せず直したリリースで続きから進む(t *testing.T) {
+	f := setup(t)
+	f.dropLater("deploy_mig_step1", "deploy_mig_step2")
+	f.deploy(1)
+
+	n1 := f.baseMigration + 1
+	n2 := f.baseMigration + 2
+	f.publishWithMigrations(2, map[int64]string{
+		n1: "CREATE TABLE deploy_mig_step1 (id int);\n",
+		n2: "CREATE TABLE deploy_mig_step2_bad (id int);\nINVALID SQL SYNTAX;\n",
+	})
+
+	// 1 回目: ダウンロード 1 回、バックアップ 1 回、1 つ目だけ適用され 2 つ目で失敗、Slack なし。
+	f.runError()
+	f.checkCurrent(1)
+	f.checkEvents("started,succeeded")
+	f.checkSent(1, 1)
+	if got := f.maxMigration(); got != n1 {
+		t.Fatalf("1 回目後の最大番号=%d、期待=%d", got, n1)
+	}
+
+	// 2 回目: 同じ失敗が 2 回続いたので Slack に 1 通送る。ダウンロードとバックアップは増えない。
+	f.advance(5 * time.Minute)
+	f.runError()
+	f.checkCurrent(1)
+	f.checkSent(2, 1)
+
+	// 3 回目: ダウンロード・バックアップ・Slack はどれも増えない。
+	f.advance(5 * time.Minute)
+	f.runError()
+	f.checkCurrent(1)
+	f.checkSent(2, 1)
+	if got := f.backupStartCount(); got != 1 {
+		t.Fatalf("3 回連続失敗でのバックアップ回数=%d、期待=1", got)
+	}
+	// リリース 1 のダウンロード 1 回 + リリース 2 のダウンロード 1 回 = 計 2 回。
+	if got := f.downloadCount(); got != 2 {
+		t.Fatalf("3 回連続失敗でのダウンロード回数=%d、期待=2", got)
+	}
+	msgs, err := os.ReadFile(filepath.Join(f.root, "messages"))
+	must(t, err)
+	if !strings.Contains(string(msgs), "マイグレーションを適用できませんでした") ||
+		!strings.Contains(string(msgs), "#2 "+f.sha(2)[:7]) {
+		t.Fatalf("マイグレーション失敗の Slack 通知が期待と異なります:\n%s", string(msgs))
+	}
+
+	// 2 つ目を直したリリース 3 を公開すると、新しいバックアップを取って 2 つ目から続きが適用され切り替わる。
+	f.advance(5 * time.Minute)
+	f.publishWithMigrations(3, map[int64]string{
+		n1: "CREATE TABLE deploy_mig_step1 (id int);\n",
+		n2: "CREATE TABLE deploy_mig_step2 (id int);\n",
+	})
+	f.runOK()
+	f.checkCurrent(3)
+	f.checkEvents("started,succeeded,started,succeeded")
+	f.checkSent(3, 2)
+	f.checkStaged(2, false)
+	f.checkStaged(3, false)
+	if got := f.backupStartCount(); got != 2 {
+		t.Fatalf("修正リリース適用後のバックアップ回数=%d、期待=2", got)
+	}
+	if got := f.maxMigration(); got != n2 {
+		t.Fatalf("修正リリース適用後の最大番号=%d、期待=%d", got, n2)
+	}
+	if !f.tableExists("deploy_mig_step2") {
+		t.Fatal("修正した 2 つ目のテーブルが作成されていません")
+	}
+}
+
+func Test適用の後の起動確認に失敗するとプログラムだけが戻り適用した番号は残る(t *testing.T) {
+	f := setup(t)
+	f.dropLater("deploy_mig_rollback_keep")
+	f.deploy(1)
+
+	next := f.baseMigration + 1
+	f.failHealth(2)
+	f.publishWithMigrations(2, map[int64]string{
+		next: "CREATE TABLE deploy_mig_rollback_keep (id int);\n",
+	})
+	f.runOK()
+	f.checkCurrent(1)
+	f.checkEvents("started,succeeded,started,rolled_back")
+	f.checkSent(2, 2)
+	if got := f.maxMigration(); got != next {
+		t.Fatalf("ロールバック後の適用済み最大番号=%d、期待=%d", got, next)
+	}
+	if !f.tableExists("deploy_mig_rollback_keep") {
+		t.Fatal("適用したテーブルが消えています")
 	}
 }

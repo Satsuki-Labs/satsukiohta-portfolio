@@ -78,6 +78,10 @@ jobs:
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_metrics
           sudo adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin portfolio_daily
 
+      - name: Run migration script tests
+        run: |
+          sudo bash db/tests/test-migrate.sh
+
       - name: Run API integration tests
         run: |
           # テストデータの追加と削除に使う管理用の接続は、このステップの間だけ許可する。
@@ -107,8 +111,16 @@ jobs:
       - name: Run deploy integration tests
         run: |
           go test -c -o /tmp/deploy.test ./cmd/deploy/
+          rm -rf /tmp/portfolio-test-db
+          cp -R db /tmp/portfolio-test-db
+          chmod -R a+rX /tmp/portfolio-test-db
+          chmod 0755 /tmp/portfolio-test-db/migrate.sh
           cd /tmp
-          sudo -u portfolio_deploy env PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' /tmp/deploy.test -test.v
+          sudo -u portfolio_deploy env \
+            PORTFOLIO_TEST_DSN='host=/var/run/postgresql dbname=portfolio' \
+            PORTFOLIO_TEST_DB_DIR='/tmp/portfolio-test-db' \
+            /tmp/deploy.test -test.v
+          rm -rf /tmp/portfolio-test-db
 
       - name: Run metrics integration tests
         run: |
@@ -148,3 +160,4 @@ jobs:
         run: |
           bash infra/release/test-build.sh
           bash infra/release/test-make-site.sh
+          bash infra/release/test-migration-summary.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 現在の commit の実行ファイルとサイトの静的ファイルを、再現可能な tar.gz にまとめる。
+# 現在の commit の実行ファイル、マイグレーションの SQL、サイトの静的ファイルを、再現可能な tar.gz にまとめる。
 # 標準出力にはアーカイブのパスだけを出す。
 # 使い方: bash infra/release/build.sh dist
 set -euo pipefail
@@ -75,6 +75,24 @@ cp -R -- "${repo_root}/web/dist" "${tmp_dir}/site"
 find "${tmp_dir}/site" -type d -exec chmod 0755 {} +
 find "${tmp_dir}/site" -type f -exec chmod 0644 {} +
 
+mkdir -p -- "${tmp_dir}/db/migrations"
+shopt -s nullglob
+migration_files=("${repo_root}/db/migrations/"*.sql)
+shopt -u nullglob
+if (( ${#migration_files[@]} == 0 )); then
+  echo "db/migrations/*.sql が見つかりませんでした。" >&2
+  exit 1
+fi
+for sql_file in "${migration_files[@]}"; do
+  if [[ -L "$sql_file" || ! -f "$sql_file" ]]; then
+    echo "db/migrations/ に通常ファイル以外の .sql があります: ${sql_file}" >&2
+    exit 1
+  fi
+done
+cp -- "${migration_files[@]}" "${tmp_dir}/db/migrations/"
+chmod 0755 -- "${tmp_dir}/db" "${tmp_dir}/db/migrations"
+chmod 0644 -- "${tmp_dir}/db/migrations/"*.sql
+
 printf '%s\n' "$sha" > "${tmp_dir}/VERSION"
 chmod 0755 -- "${tmp_dir}/bin"
 chmod 0644 -- "${tmp_dir}/VERSION"
@@ -91,6 +109,6 @@ tar \
   --numeric-owner \
   --format=gnu \
   -C "$tmp_dir" \
-  -cf - VERSION bin site | gzip -n -9 > "$archive_path"
+  -cf - VERSION bin db site | gzip -n -9 > "$archive_path"
 
 printf '%s\n' "$archive_path"

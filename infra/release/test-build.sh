@@ -67,11 +67,28 @@ else
   record_fail "$label1" "2 つのアーカイブのバイト列が一致しない"
 fi
 
-# 2. アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-daily、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA
+# 2. アーカイブの中身は VERSION、bin/、db/migrations/*.sql、site/ だけで、VERSION は今の commit の SHA
 cases=$((cases + 1))
-label2="アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-daily、bin/portfolio-metrics、site/ だけで、VERSION は今の commit の SHA"
+label2="アーカイブの中身は VERSION、bin/portfolio-api、bin/portfolio-daily、bin/portfolio-metrics、db/migrations/*.sql、site/ だけで、VERSION は今の commit の SHA"
 entries=$(tar -tzf "$archive1" | sed '/^site\/./d')
-expected_entries=$(printf 'VERSION\nbin/\nbin/portfolio-api\nbin/portfolio-daily\nbin/portfolio-metrics\nsite/')
+
+shopt -s nullglob
+repo_sql_files=("${repo_root}/db/migrations/"*.sql)
+shopt -u nullglob
+expected_lines=(
+  'VERSION'
+  'bin/'
+  'bin/portfolio-api'
+  'bin/portfolio-daily'
+  'bin/portfolio-metrics'
+  'db/'
+  'db/migrations/'
+)
+for sql_file in "${repo_sql_files[@]}"; do
+  expected_lines+=("db/migrations/${sql_file##*/}")
+done
+expected_lines+=('site/')
+expected_entries=$(printf '%s\n' "${expected_lines[@]}")
 
 tar_verbose=$(tar -tvzf "$archive1")
 detail_lines=()
@@ -80,31 +97,25 @@ while IFS= read -r line; do
 done <<< "$tar_verbose"
 
 perm_ok=1
-if (( ${#detail_lines[@]} < 6 )); then
+if (( ${#detail_lines[@]} < ${#expected_lines[@]} )); then
   perm_ok=0
 else
-  read -r mode0 _ _ _ _ name0 <<< "${detail_lines[0]}"
-  read -r mode1 _ _ _ _ name1 <<< "${detail_lines[1]}"
-  read -r mode2 _ _ _ _ name2 <<< "${detail_lines[2]}"
-  read -r mode3 _ _ _ _ name3 <<< "${detail_lines[3]}"
-  read -r mode4 _ _ _ _ name4 <<< "${detail_lines[4]}"
-  if [[ $mode0 != '-rw-r--r--' || $name0 != 'VERSION' ]]; then
-    perm_ok=0
-  fi
-  if [[ $mode1 != 'drwxr-xr-x' || $name1 != 'bin/' ]]; then
-    perm_ok=0
-  fi
-  if [[ $mode2 != '-rwxr-xr-x' || $name2 != 'bin/portfolio-api' ]]; then
-    perm_ok=0
-  fi
-  if [[ $mode3 != '-rwxr-xr-x' || $name3 != 'bin/portfolio-daily' ]]; then
-    perm_ok=0
-  fi
-  if [[ $mode4 != '-rwxr-xr-x' || $name4 != 'bin/portfolio-metrics' ]]; then
-    perm_ok=0
-  fi
+  for idx in "${!expected_lines[@]}"; do
+    read -r mode _ _ _ _ name <<< "${detail_lines[$idx]}"
+    want_name="${expected_lines[$idx]}"
+    case "$want_name" in
+      VERSION|db/migrations/*.sql) want_mode='-rw-r--r--' ;;
+      bin/|db/|db/migrations/|site/) want_mode='drwxr-xr-x' ;;
+      bin/*) want_mode='-rwxr-xr-x' ;;
+      *) perm_ok=0; break ;;
+    esac
+    if [[ $mode != "$want_mode" || $name != "$want_name" ]]; then
+      perm_ok=0
+      break
+    fi
+  done
   # site/ のファイル名はページの変更で変わるため、種類と権限だけを確かめる。
-  for line in "${detail_lines[@]:5}"; do
+  for line in "${detail_lines[@]:${#expected_lines[@]}}"; do
     if [[ $line != '-rw-r--r-- '* && ! ( $line == 'drwxr-xr-x '* && $line == */ ) ]]; then
       perm_ok=0
     fi
