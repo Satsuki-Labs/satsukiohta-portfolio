@@ -516,29 +516,6 @@ run_apt_with_retry() {
   done
 }
 
-# 自動ロールバックタイマーの残り時間の表示文字列を返す。
-describe_rollback_remaining() {
-  local timer="$1" next_us next_epoch now_us rem_sec left_line
-  next_us="$(systemctl show -p NextElapseUSecRealtime --value "${timer}" 2>/dev/null || true)"
-  if [[ -n "${next_us}" && "${next_us}" != "n/a" ]]; then
-    if next_epoch="$(LC_ALL=C date -d "${next_us}" +%s 2>/dev/null)"; then
-      now_us="$(date +%s)"
-      rem_sec=$((next_epoch - now_us))
-      if (( rem_sec < 0 )); then
-        rem_sec=0
-      fi
-      printf '残り約 %d 分 %d 秒' "$((rem_sec / 60))" "$((rem_sec % 60))"
-      return 0
-    fi
-  fi
-  left_line="$(systemctl list-timers --no-legend --no-pager "${timer}" 2>/dev/null | head -n 1 || true)"
-  if [[ -n "${left_line}" ]]; then
-    printf '%s' "${left_line}"
-  else
-    printf '不明（最大 10 分）'
-  fi
-}
-
 # sshd と firewall の適用・確定を扱う。
 # 返り値ではなくグローバル変数 rollback_step_state に confirmed / applied / waiting を入れる。
 rollback_step_state=""
@@ -586,9 +563,8 @@ run_rollback_step() {
       rm -f -- "${applied_file}"
     fi
   elif systemctl is-active --quiet "${timer}" || is_unit_running "${service}"; then
-    printf 'Error: %s の適用記録がない状態でロールバックタイマー（%s）が動いています（%s）。\n' \
-      "${name}" "${timer}" "$(describe_rollback_remaining "${timer}")" >&2
-    echo "タイマーが動いて設定が元に戻るのを待ってから、もう一度実行してください。" >&2
+    printf 'Error: 前回の %s の適用が確認を通らず、自動ロールバック（%s）を待っています。\n' "${name}" "${timer}" >&2
+    echo "最長 10 分で設定が元に戻ります。戻ってから、もう一度実行してください。" >&2
     return 1
   fi
 
@@ -631,6 +607,12 @@ step_limits() {
 }
 
 step_firewall() {
+  # 起動の直後は時刻合わせが終わっておらず、適用の後の到達確認が NG になる。
+  local wait_i
+  for (( wait_i = 0; wait_i < 24; wait_i++ )); do
+    [[ "$(timedatectl show -p NTPSynchronized --value)" != "yes" ]] || break
+    sleep 5
+  done
   run_rollback_step "firewall" "${SERVER_DIR}/firewall/apply-firewall.sh"
 }
 
