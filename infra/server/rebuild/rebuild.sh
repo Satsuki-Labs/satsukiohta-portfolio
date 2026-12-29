@@ -51,6 +51,8 @@ LOG_FILE="/var/log/portfolio-rebuild.log"
 LOCK_FILE="/run/portfolio-rebuild.lock"
 UNIT_BASE="portfolio-rebuild"
 UNIT_NAME="${UNIT_BASE}.service"
+# パッケージの更新の後に needrestart が構築の本体を再起動しないようにする設定。構築が終わったら消す。
+NEEDRESTART_CONF="/etc/needrestart/conf.d/portfolio-rebuild.conf"
 
 # 手順の一覧（順番を変えない）。
 STEP_NAMES=(
@@ -383,6 +385,10 @@ run_controller() {
     log_offset="$(stat -c %s "${LOG_FILE}")"
     printf '%s\n' "${log_offset}" > "${LOG_OFFSET_FILE}"
     chmod 0600 "${LOG_OFFSET_FILE}"
+
+    if [[ -d "${NEEDRESTART_CONF%/*}" ]]; then
+      printf '%s\n' '$nrconf{override_rc}{qr(^portfolio-rebuild\.service$)} = 0;' > "${NEEDRESTART_CONF}"
+    fi
 
     # 前の回が 0 以外で終わるとユニットが failed で残り起動できないためリセットする。
     systemctl reset-failed "${UNIT_NAME}" 2>/dev/null || true
@@ -1231,6 +1237,8 @@ run_worker() {
     fi
   done
 
+  rm -f -- "${NEEDRESTART_CONF}"
+  sync
   TZ=Asia/Tokyo date '+%Y-%m-%dT%H:%M:%S+09:00' > "${COMPLETED_FILE}"
   chmod 0600 "${COMPLETED_FILE}"
 
