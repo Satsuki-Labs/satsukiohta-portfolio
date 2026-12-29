@@ -1031,13 +1031,20 @@ step_updates() {
 }
 
 step_os_upgrade() {
-  local svc result
+  local svc props state=""
   for svc in apt-daily.service apt-daily-upgrade.service; do
-    echo "${svc} を実行しています..."
-    systemctl start "${svc}"
-    result="$(systemctl show -p Result --value "${svc}" 2>/dev/null || true)"
-    if [[ "${result}" != "success" ]]; then
-      echo "Error: ${svc} が成功しませんでした (Result=${result:-不明})。" >&2
+    echo "${svc} を実行しています（数分かかることがあります）..."
+    # 更新で D-Bus や systemd が入れ替わると接続が切れ、処理が続いていても start が失敗を返す。
+    # start の終了コードでは判断せず、ユニットが止まるのを待ってから結果を調べる。
+    systemctl start "${svc}" || true
+    while true; do
+      state="$(systemctl show -p ActiveState --value "${svc}" 2>/dev/null || true)"
+      [[ -z "${state}" || "${state}" == "activating" || "${state}" == "deactivating" ]] || break
+      sleep 5
+    done
+    props="$(systemctl show -p Result -p ExecMainExitTimestampMonotonic "${svc}")"
+    if ! grep -qx 'Result=success' <<< "${props}" || grep -qx 'ExecMainExitTimestampMonotonic=0' <<< "${props}"; then
+      echo "Error: ${svc} が成功しませんでした（${props//$'\n'/、}）。journalctl -u ${svc} で確認してください。" >&2
       return 1
     fi
     echo "[OK] ${svc} が完了しました。"
