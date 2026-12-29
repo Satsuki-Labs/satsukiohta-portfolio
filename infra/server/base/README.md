@@ -2,6 +2,8 @@
 
 本番の VM（`portfolio-web`）の初期設定（sshd、zram、journald、`tailscaled` の OOM 保護）と確認を行うスクリプトと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はここには書きません。
 
+空の VM の構築は [`infra/server/rebuild/README.md`](../rebuild/README.md) のとおりに行います。
+
 すべての確認・設定スクリプトは、誤実行を防ぐため最初に `hostname -s` が `portfolio-web` であることを確認し、異なる場合は何もせずに終了します（起動時に systemd から呼ばれる `portfolio-zram.sh` を除く。配置時に `setup-zram.sh` が確認します）。
 
 ## ファイル一覧

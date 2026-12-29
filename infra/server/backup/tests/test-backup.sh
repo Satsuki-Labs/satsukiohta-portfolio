@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# バックアップ、リストア、URL の期限の監視の決まり（10 項目）を、本物の PostgreSQL と age で検証するテスト。
+# バックアップ、リストア、URL の期限の監視の決まり（11 項目）を、本物の PostgreSQL と age で検証するテスト。
 # 注意: 手元の検証用 VM で実行する。本番 VM では動かさないこと。sudo で実行する。
 # テスト用のクラスターを 2 つ作成し、終わったら削除する。既存のクラスター（16/main）は使わない。
 # /etc/portfolio と /etc/systemd/system は、このテストだけに見えるマウントで置き換え、実物を変更しない。
@@ -419,11 +419,61 @@ test_missing_expiry_file() {
   fi
 }
 
+test_decrypt_recipient_out() {
+  local rc=0 out_dir="${work}/recipient-test"
+  mkdir -p "${out_dir}" || return
+
+  # 成功時：復号結果と公開鍵の両方が期待どおりに作られる。
+  printf '%s\n' "${secret_key}" \
+    | bash "${BACKUP_DIR}/decrypt-backup.sh" --recipient-out "${out_dir}/ok.txt" "${good}" \
+      > "${out_dir}/plain.dump" 2> "${out_dir}/ok.err" || rc=$?
+  [[ "${rc}" -eq 0 ]] || { fail "復号が失敗した (exit=${rc})"; return; }
+  cmp -s /etc/portfolio/backup-recipient.txt "${out_dir}/ok.txt" || { fail "書き出した公開鍵が一致しない"; return; }
+  if grep -q 'AGE-SECRET-KEY-' "${out_dir}/ok.txt" "${out_dir}/ok.err"; then
+    fail "公開鍵ファイルまたはエラー出力に秘密鍵が含まれる"
+    return
+  fi
+  [[ -s "${out_dir}/plain.dump" ]] || { fail "復号結果が空"; return; }
+
+  # 復号失敗時：途中の公開鍵ファイルを残さない。
+  rc=0
+  printf '%s\n' "${secret_key}" \
+    | bash "${BACKUP_DIR}/decrypt-backup.sh" --recipient-out "${out_dir}/fail.txt" "${work}/other-key.age" \
+      > "${out_dir}/fail.dump" 2> "${out_dir}/fail.err" || rc=$?
+  [[ "${rc}" -ne 0 ]] || { fail "別の鍵のファイルで成功した"; return; }
+  [[ ! -e "${out_dir}/fail.txt" ]] || { fail "復号失敗時に公開鍵ファイルが残った"; return; }
+  if compgen -G "${out_dir}/.recipient.tmp.*" >/dev/null; then
+    fail "復号失敗時に一時ファイルが残った"
+    return
+  fi
+
+  # 公開鍵を作れないとき：復号を始めずに失敗する。
+  rc=0
+  printf '%s\n' "${secret_key}" \
+    | bash "${BACKUP_DIR}/decrypt-backup.sh" --recipient-out "${out_dir}/missing/no.txt" "${good}" \
+      > "${out_dir}/no.dump" 2> "${out_dir}/no.err" || rc=$?
+  [[ "${rc}" -ne 0 ]] || { fail "出力先ディレクトリがないのに成功した"; return; }
+  [[ ! -s "${out_dir}/no.dump" ]] || { fail "公開鍵を作れないのに復号の出力があった"; return; }
+
+  # age-keygen -y が失敗するときも、復号を始めずに失敗する。
+  mkdir -p "${out_dir}/badbin" || return
+  printf '#!/bin/sh\nexit 1\n' > "${out_dir}/badbin/age-keygen" || return
+  chmod 0755 "${out_dir}/badbin/age-keygen" || return
+  rc=0
+  printf '%s\n' "${secret_key}" \
+    | PATH="${out_dir}/badbin:${PATH}" bash "${BACKUP_DIR}/decrypt-backup.sh" --recipient-out "${out_dir}/badkg.txt" "${good}" \
+      > "${out_dir}/badkg.dump" 2> "${out_dir}/badkg.err" || rc=$?
+  [[ "${rc}" -ne 0 ]] || { fail "age-keygen が失敗したのに成功した"; return; }
+  [[ ! -e "${out_dir}/badkg.txt" ]] || { fail "age-keygen 失敗時に公開鍵ファイルが残った"; return; }
+  [[ ! -s "${out_dir}/badkg.dump" ]] || { fail "age-keygen 失敗時に復号の出力があった"; return; }
+}
+
 echo
 echo "=== バックアップとリストアのテスト（3 分ほどかかる） ==="
 run_test "送ったファイルを復号して空のクラスターに戻すと、件数と権限が元と一致する" test_round_trip
 run_test "テーブルがある DB には、リストアしない" test_keep_existing_tables
 run_test "途中で切れたファイルと、別の鍵で暗号化したファイルは、リストアが失敗し、テーブルが残らない" test_broken_files
+run_test "--recipient-out は復号に成功したときだけ公開鍵を書き、失敗や作成不可のときは残さない" test_decrypt_recipient_out
 run_test "500 の後にリトライするときは、前と違う名前を使う" test_retry_with_new_name
 run_test "403 と 401 では、リトライせずに失敗で終わる" test_no_retry_when_denied
 run_test "失敗したときの出力とログに、URL が含まれない" test_no_url_in_output
@@ -435,6 +485,6 @@ run_test "期限のファイルがないとき、適用する前なら証明書�
 echo
 echo "=== 確認結果 ==="
 printf 'OK: %d / NG: %d\n' "${ok_count}" "${ng_count}"
-if (( ng_count > 0 || ok_count != 10 )); then
+if (( ng_count > 0 || ok_count != 11 )); then
   exit 1
 fi

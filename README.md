@@ -40,6 +40,7 @@ infra/
     ├── metrics/     # 使用率の取得の systemd ユニット、タイマー、適用スクリプト
     ├── nginx/       # Nginx（Origin CA の証明書、mTLS、証明書の有効期限の監視）
     ├── postgres/    # PostgreSQL 16（Unix ソケット・peer 認証・メモリ設定）
+    ├── rebuild/     # 空の VM を決まった順番で構築するコマンドとバンドル作成スクリプト
     ├── updates/     # セキュリティ更新、再起動、日次ヘルスチェック
     ├── notify/      # Slack への通知と死活監視（Healthchecks.io）
     ├── measure/     # メモリ測定用のスクリプト
