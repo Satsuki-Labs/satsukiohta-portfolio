@@ -523,6 +523,26 @@ run_apt_with_retry() {
   done
 }
 
+# ユニットが止まるまで待つ。
+wait_unit_stopped() {
+  while is_unit_running "$1"; do
+    sleep 2
+  done
+}
+
+# 起動の直後は時刻合わせが終わっておらず、適用の後の到達確認が NG になるので、先に待つ。
+wait_time_sync() {
+  local wait_i
+  for (( wait_i = 0; wait_i < 24; wait_i++ )); do
+    if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)" == "yes" ]]; then
+      return 0
+    fi
+    sleep 5
+  done
+  echo "Error: 2 分待っても時刻合わせが終わりません。timedatectl timesync-status で確認してください。" >&2
+  return 1
+}
+
 # sshd と firewall の適用・確定を扱う。
 # 返り値ではなくグローバル変数 rollback_step_state に confirmed / applied / waiting を入れる。
 rollback_step_state=""
@@ -531,7 +551,7 @@ run_rollback_step() {
   local timer="portfolio-rollback-${name}.timer"
   local service="portfolio-rollback-${name}.service"
   local applied_file="${APPLIED_DIR}/${name}"
-  local cur_boot_id saved_boot_id saved_uptime ssh_cs applied_cs confirm_rc wait_i applied_uptime
+  local cur_boot_id saved_boot_id saved_uptime ssh_cs applied_cs confirm_rc applied_uptime
 
   rollback_step_state="applied"
   cur_boot_id="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id)"
@@ -553,13 +573,6 @@ run_rollback_step() {
         fi
         echo "Warning: ${name} の確定に失敗しました (exit=${confirm_rc})。記録を消して適用し直します。" >&2
         rm -f -- "${applied_file}"
-        # 直前にタイマーが発火した直後であれば、ロールバック完了を待つ。
-        for (( wait_i = 0; wait_i < 30; wait_i++ )); do
-          if ! is_unit_running "${service}"; then
-            break
-          fi
-          sleep 1
-        done
       else
         echo "${name} は適用済みですが、適用後に新しく開いた SSH 接続ではないため確定しません。"
         rollback_step_state="waiting"
@@ -575,6 +588,9 @@ run_rollback_step() {
     return 1
   fi
 
+  # タイマーが動いた直後なら、設定が元に戻り終わるのを待つ。
+  wait_unit_stopped "${service}"
+  wait_time_sync
   bash "${script_path}"
   sync
 
@@ -614,12 +630,6 @@ step_limits() {
 }
 
 step_firewall() {
-  # 起動の直後は時刻合わせが終わっておらず、適用の後の到達確認が NG になる。
-  local wait_i
-  for (( wait_i = 0; wait_i < 24; wait_i++ )); do
-    [[ "$(timedatectl show -p NTPSynchronized --value)" != "yes" ]] || break
-    sleep 5
-  done
   run_rollback_step "firewall" "${SERVER_DIR}/firewall/apply-firewall.sh"
 }
 
@@ -1038,19 +1048,18 @@ step_updates() {
 }
 
 step_os_upgrade() {
-  local svc props state=""
+  local svc prev_id props
   for svc in apt-daily.service apt-daily-upgrade.service; do
+    # タイマーで動いている途中なら、終わるのを待ってから、もう 1 回動かす。
+    wait_unit_stopped "${svc}"
+    prev_id="$(systemctl show -p InvocationID "${svc}")"
     echo "${svc} を実行しています（数分かかることがあります）..."
     # 更新で D-Bus や systemd が入れ替わると接続が切れ、処理が続いていても start が失敗を返す。
-    # start の終了コードでは判断せず、ユニットが止まるのを待ってから結果を調べる。
+    # start の終了コードでは判断せず、ユニットが止まるのを待って、今回の実行の結果を調べる。
     systemctl start "${svc}" || true
-    while true; do
-      state="$(systemctl show -p ActiveState --value "${svc}" 2>/dev/null || true)"
-      [[ -z "${state}" || "${state}" == "activating" || "${state}" == "deactivating" ]] || break
-      sleep 5
-    done
-    props="$(systemctl show -p Result -p ExecMainExitTimestampMonotonic "${svc}")"
-    if ! grep -qx 'Result=success' <<< "${props}" || grep -qx 'ExecMainExitTimestampMonotonic=0' <<< "${props}"; then
+    wait_unit_stopped "${svc}"
+    props="$(systemctl show -p Result -p InvocationID "${svc}")"
+    if ! grep -qx 'Result=success' <<< "${props}" || grep -qxF "${prev_id}" <<< "${props}" || grep -qx 'InvocationID=' <<< "${props}"; then
       echo "Error: ${svc} が成功しませんでした（${props//$'\n'/、}）。journalctl -u ${svc} で確認してください。" >&2
       return 1
     fi
