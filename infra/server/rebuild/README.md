@@ -2,8 +2,6 @@
 
 空の Ubuntu 24.04 の本番 VM（`portfolio-web`）に、`infra/server/` の適用スクリプトと `db/migrate.sh` を決まった順番で実行し、配信を再開できる状態まで構築するコマンドです。個々の設定処理は書き写さず、各ディレクトリの適用スクリプトをそのまま呼び出します。
 
-IP アドレス、秘密の値、プロジェクト ID、メールアドレスなどの値はここには書きません。
-
 ## いつ使うか
 
 **空の VM の初期構築・再構築のときにだけ使います。**
@@ -159,31 +157,15 @@ PostgreSQL の適用と Origin CA 秘密鍵・CSR の作成が終わった時点
 ## 途中で失敗・SSH 切断・VM 再起動したとき
 
 - **手順の途中で失敗したとき**：失敗した手順名、終了コード、参照する README を表示して終了コード `1` で止まります。原因を直してから `sudo bash ~/server/rebuild/rebuild.sh` をもう一度実行すると、終わった手順を飛ばして失敗した手順から再開します。
-  - `sshd` や `firewall` の適用途中で失敗してロールバックタイマーだけが残っている場合は、残り時間とともに案内が出ます。タイマーが動いて設定が元に戻るのを待ってから再実行してください。
+  - `sshd` や `firewall` の適用途中で失敗してロールバックタイマーだけが残っている場合は、その案内が出ます。最長 10 分で設定が元に戻るので、待ってから再実行してください。
 - **SSH が切断されたとき**：本体は systemd の一時的なユニット（`portfolio-rebuild.service`）の中で動き続けます。SSH で再接続して同じコマンドを実行すると、新しく起動せず、動いている本体のログをその回の先頭から表示します。
 - **VM が再起動したとき**：終わった手順の記録は `/var/lib/portfolio-rebuild/done/` に残っています。再起動後に同じコマンドを実行すると、途中だった手順からやり直します（`apt-get` は事前に `dpkg --configure -a` を実行します）。
 
 ## しくみ
 
-### 状態のファイルとログ
-
-- 状態ディレクトリ：`/var/lib/portfolio-rebuild/`（`root:root 0700`）。ほかの変更より前に作成します。
-  - `started`：構築を始めた日（日本時間 `YYYY-MM-DD`）。`daily.env` のログ取り込み開始日の検証に使います。
-  - `done/<手順名>`：完了した手順の記録。
-  - `applied/<名前>`：`sshd`・`firewall` を適用したときの起動 ID（`/proc/sys/kernel/random/boot_id`）と稼働秒数（`/proc/uptime`）。
-  - `durations/<手順名>`：手順ごとの所要秒数。
-  - `origin.csr`：Origin CA 証明書用の CSR。
-  - `skipped-log-ship`：`log-ship` を未適用として飛ばした記録。
-  - `log-offset`：その回の実行開始時点でのログファイルのバイト位置。
-  - `exit`：本体の終了コード。
-  - `completed`：構築完了の記録。
-- ログファイル：`/var/log/portfolio-rebuild.log`（`root:root 0600`）。実行ごとの標準出力・標準エラー出力を追記します。
-- 排他ロック：`/run/portfolio-rebuild.lock`（`flock`）。表示役が起動・重複確認を行う間だけ保持します。
-
-### 実行と接続の確認
-
-- 利用者が実行した側（表示役）は、`systemd-run --unit=portfolio-rebuild` で本体（`rebuild.sh --worker`）を起動し、`/var/log/portfolio-rebuild.log` を `log-offset` から最後まで表示して、本体の終了コード（`exit` ファイル。なければ `1`）で終了します。
-- 接続の確認では、表示役が自分の祖先プロセスから接続ごとの `sshd` を探し、`/proc/<PID>/stat` と `getconf CLK_TCK` から接続プロセスの開始時刻（起動後の秒数、小数第 2 位）を求めて本体へ渡します。`applied/<名前>` の起動 ID が一致し、ロールバックタイマーが稼働中で、接続開始時刻が適用時刻より後のときだけ `lib/confirm-change.sh` を実行して確定します。
+- `rebuild.sh` は、本体を systemd の一時的なユニット（`portfolio-rebuild.service`）として起動し、自分はログを表示するだけです。ログは `/var/log/portfolio-rebuild.log` に残ります。
+- 進み具合は `/var/lib/portfolio-rebuild/` に記録します。強制的に再起動しても、設定が書き込まれないまま「済み」になることがないように、記録の前に `sync` を実行します。
+- `sshd` と `firewall` は、適用より後に始まった SSH 接続から実行されたときだけ確定します。接続の開始時刻は、`sshd` のプロセスの開始時刻で調べます。
 
 ## テスト
 
