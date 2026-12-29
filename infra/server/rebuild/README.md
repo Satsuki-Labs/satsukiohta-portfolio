@@ -31,7 +31,7 @@
 リポジトリのルートで、追跡しているファイルに未コミットの変更がないことを確認してから実行します。`main` の最新をチェックアウトし、`git fetch` で公開中のリリースの commit を手元に取得しておきます。
 
 ```bash
-bash infra/server/rebuild/make-bundle.sh /tmp/portfolio-rebuild.tar
+bash infra/server/rebuild/make-bundle.sh "$HOME/Downloads/portfolio-rebuild.tar"
 ```
 
 `make-bundle.sh` は次のファイルを 1 つの tar にまとめます（リポジトリの中にはファイルを作りません）。
@@ -46,7 +46,7 @@ bash infra/server/rebuild/make-bundle.sh /tmp/portfolio-rebuild.tar
 手元の PC の Git Bash から、`make-bundle.sh` が表示したコマンドで VM のホームディレクトリに展開します。`--recursive-unlink` により、以前に展開した古い `server/` や `db/` のファイルを残さず置き換えます。
 
 ```bash
-/c/Windows/System32/OpenSSH/ssh.exe <ユーザー名>@portfolio-web 'tar x --recursive-unlink --no-same-owner -C ~' < /tmp/portfolio-rebuild.tar
+/c/Windows/System32/OpenSSH/ssh.exe <ユーザー名>@portfolio-web 'tar x --recursive-unlink --no-same-owner -C ~' < "$HOME/Downloads/portfolio-rebuild.tar"
 ```
 
 ### 3. VM で構築を実行する
@@ -82,7 +82,7 @@ PostgreSQL の適用と Origin CA 秘密鍵・CSR の作成が終わった時点
 
 次をそろえてから、同じコマンド（`sudo bash ~/server/rebuild/rebuild.sh`）をもう一度実行します。
 
-1. **シークレットの配置**：`sudo bash ~/server/notify/put-credential.sh <名前>` で必要なシークレットをすべて配置し、`sudo bash ~/server/notify/put-credential.sh --list` で全項目が `あり（root:root 0600）`、`同じ中身: なし` になるようにします。
+1. **シークレットの配置**：`sudo bash ~/server/notify/put-credential.sh <名前>` で必要なシークレットをすべて配置し、`sudo bash ~/server/notify/put-credential.sh --list` で全項目が `あり（root:root 0600）`、`同じ中身: なし` になるようにします。値の取得方法は[通知の README](../notify/README.md#秘密情報の一覧)にあります。
 2. **入力ファイルの配置**：`~/rebuild-input/` に[入力のファイル](#入力のファイル)をすべて置きます（シンボリックリンク不可）。
 3. **DB のリストア**：[バックアップとリストアの手順](../backup/README.md#リストア)に従い、手元の PC でバックアップを復号して VM の `restore-db.sh` に流し込みます。このとき `decrypt-backup.sh --recipient-out <ファイル>` を使うと、復号と同時に公開鍵ファイル（`backup-recipient.txt`）も作れるため、秘密鍵の貼り付けを 1 回で済ませられます。
 
@@ -147,12 +147,12 @@ PostgreSQL の適用と Origin CA 秘密鍵・CSR の作成が終わった時点
 | `~/rebuild-input/` のファイル | 配置先（すべて `root:root 0644`） | `prepare` での条件 |
 |---|---|---|
 | `origin.crt` | `/etc/ssl/portfolio/origin.crt`（ディレクトリは `0700`） | 証明書として読め、`/etc/ssl/portfolio/origin.key` と公開鍵が一致し、期限切れでない |
-| `aop-ca.crt` | `/etc/nginx/portfolio/aop-ca.crt` | 証明書として読める |
+| `aop-ca.crt`（[作り方](../nginx/README.md)） | `/etc/nginx/portfolio/aop-ca.crt` | 証明書として読める |
 | `aop-client.crt` | `/etc/nginx/portfolio/aop-client.crt` | `aop-ca.crt` で検証でき、期限切れでない |
 | `backup-recipient.txt` | `/etc/portfolio/backup-recipient.txt` | `age1` で始まる X25519 の公開鍵 1 行のみ（`portfolio-backup.sh` と同じ形式） |
 | `expires-backup-write-url` | `/etc/portfolio/expires.d/backup-write-url` | 実在する `YYYY-MM-DD` 1 行のみで、今日（UTC）より後 |
 | `expires-honeypot-read-url` | `/etc/portfolio/expires.d/honeypot-read-url` | 実在する `YYYY-MM-DD` 1 行のみで、今日（UTC）より後 |
-| `daily.env` | `/etc/portfolio/daily.env` | `apply-daily.sh` が要る 7 項目がすべてある。`UPTIMEROBOT_MONITOR_ID` が `none` でなければ 1 以上の整数かつ `UPTIMEROBOT_START_DATE` が実在する `YYYY-MM-DD`。`KERNEL_LOG_START_DATE` と `NGINX_LOG_START_DATE` は `none` か構築開始日（`started`、JST）より後の日付 |
+| `daily.env`（[項目](../daily/README.md#モニターの設定)） | `/etc/portfolio/daily.env` | `apply-daily.sh` が要る 7 項目がすべてある。`UPTIMEROBOT_MONITOR_ID` が `none` でなければ 1 以上の整数かつ `UPTIMEROBOT_START_DATE` が実在する `YYYY-MM-DD`。`KERNEL_LOG_START_DATE` と `NGINX_LOG_START_DATE` は `none` か構築開始日（`started`、JST）より後の日付 |
 
 ## 途中で失敗・SSH 切断・VM 再起動したとき
 
