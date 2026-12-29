@@ -150,8 +150,9 @@ STEP_COUNT="${#STEP_NAMES[@]}"
 is_unit_running() {
   local state
   state="$(systemctl show -p ActiveState --value "$1" 2>/dev/null || true)"
+  # 存在しないユニットは inactive になる。空は、systemd の更新などで状態を取得できなかったときなので、動いているとみなす。
   case "${state}" in
-    activating|active|deactivating|reloading) return 0 ;;
+    activating|active|deactivating|reloading|"") return 0 ;;
     *) return 1 ;;
   esac
 }
