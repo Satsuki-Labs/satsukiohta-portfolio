@@ -491,6 +491,8 @@ record_duration() {
 }
 
 mark_done() {
+  # 電源断や強制再起動で、設定ファイルが空のまま「済み」の印だけが残らないよう、先にディスクへ書き込む。
+  sync
   local name="$1"
   : > "${DONE_DIR}/${name}"
   chmod 0600 "${DONE_DIR}/${name}"
@@ -516,7 +518,7 @@ run_apt_with_retry() {
 
 # 自動ロールバックタイマーの残り時間の表示文字列を返す。
 describe_rollback_remaining() {
-  local timer="$1" next_us now_us rem_sec left_line
+  local timer="$1" next_us next_epoch now_us rem_sec left_line
   next_us="$(systemctl show -p NextElapseUSecRealtime --value "${timer}" 2>/dev/null || true)"
   if [[ -n "${next_us}" && "${next_us}" != "n/a" ]]; then
     if next_epoch="$(LC_ALL=C date -d "${next_us}" +%s 2>/dev/null)"; then
@@ -545,7 +547,7 @@ run_rollback_step() {
   local timer="portfolio-rollback-${name}.timer"
   local service="portfolio-rollback-${name}.service"
   local applied_file="${APPLIED_DIR}/${name}"
-  local cur_boot_id saved_boot_id saved_uptime ssh_cs applied_cs confirm_rc wait_i
+  local cur_boot_id saved_boot_id saved_uptime ssh_cs applied_cs confirm_rc wait_i applied_uptime
 
   rollback_step_state="applied"
   cur_boot_id="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id)"
@@ -591,8 +593,8 @@ run_rollback_step() {
   fi
 
   bash "${script_path}"
+  sync
 
-  local applied_uptime
   read -r applied_uptime _ < /proc/uptime
   printf '%s %s\n' "${cur_boot_id}" "${applied_uptime}" > "${applied_file}"
   chmod 0600 "${applied_file}"
@@ -717,7 +719,8 @@ step_origin_key() {
   if [[ ! -e "${key_file}" ]]; then
     tmp_out="${step_tmp_dir}/make-origin.out"
     tmp_csr="${step_tmp_dir}/origin.csr"
-    bash "${SERVER_DIR}/nginx/make-origin-csr.sh" | tee "${tmp_out}"
+    # 出力にある手作業の案内は、構築のコマンドでは使わないので表示しない。CSR は prepare が表示する。
+    bash "${SERVER_DIR}/nginx/make-origin-csr.sh" > "${tmp_out}"
     awk '
       /^-----BEGIN CERTIFICATE REQUEST-----$/ { in_csr = 1 }
       in_csr { print }
@@ -728,6 +731,7 @@ step_origin_key() {
       return 1
     fi
     install -m 0600 -o root -g root "${tmp_csr}" "${ORIGIN_CSR_FILE}"
+    echo "秘密鍵を ${key_file} に作り、CSR を ${ORIGIN_CSR_FILE} に保存しました。"
   elif [[ ! -f "${ORIGIN_CSR_FILE}" ]]; then
     tmp_cnf="${step_tmp_dir}/origin-csr.cnf"
     tmp_csr="${step_tmp_dir}/origin.csr"
