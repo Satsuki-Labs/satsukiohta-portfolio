@@ -3,8 +3,7 @@ name: server-checks
 on:
   pull_request:
     paths:
-      - infra/server/firewall/**
-      - infra/server/notify/**
+      - infra/server/**
       - .github/workflows/server-checks.yml
 
 permissions:
@@ -24,3 +23,6 @@ jobs:
 
       - name: Test run report
         run: bash infra/server/notify/tests/test-run-report.sh
+
+      - name: Test rebuild steps and syntax
+        run: bash infra/server/rebuild/tests/test-steps.sh

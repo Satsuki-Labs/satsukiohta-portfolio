@@ -17,7 +17,7 @@ IP アドレス、ネームスペース、公開鍵、URL などの値はこの�
 | `portfolio-backup.service` | `/etc/systemd/system/portfolio-backup.service` | `portfolio-run-report.sh` を通してバックアップを 1 回実行する |
 | `portfolio-backup.timer` | `/etc/systemd/system/portfolio-backup.timer` | 毎日 10:30（日本時間）に実行する |
 | `apply-backup.sh` | 配置しない（`~/server/backup/` から実行） | 前提を確認して配置し、1 回実行してからタイマーを有効にする |
-| `decrypt-backup.sh` | 配置しない（手元の PC で実行） | 暗号化されたファイルを復号し、標準出力に書く |
+| `decrypt-backup.sh` | 配置しない（手元の PC で実行） | 暗号化されたファイルを復号し、標準出力に書く（`--recipient-out` で公開鍵も同時に書き出せる） |
 | `restore-db.sh` | 配置しない（`~/server/backup/` から実行） | 復号したダンプを標準入力から受け取り、空の DB に戻す |
 | `count-rows.sh` | 配置しない（`~/server/backup/` から実行） | テーブルごとの件数を表示する |
 | `tests/test-backup.sh` | 配置しない（検証用 VM で実行） | バックアップとリストアのテスト。本番 VM では実行しない |
@@ -34,7 +34,7 @@ IP アドレス、ネームスペース、公開鍵、URL などの値はこの�
 
 ## 適用
 
-VM を再構築した場合は、先に [DB を戻します](#リストア)。`apply-backup.sh` はその場でバックアップを 1 回実行するため、DB が空だと失敗します。
+空の VM を再構築する場合は、[構築のコマンド](../rebuild/README.md)のとおりに実行します。以下は、すでに稼働している VM にバックアップのジョブだけを適用する手順です。
 
 1. [VM の初期設定の手順 1](../base/README.md) と同じ方法で、`infra/server/` と `db/` を VM のホームディレクトリにコピーします。
 2. VM で age をインストールし、設定用のディレクトリを作成します。
@@ -265,7 +265,7 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    2 行目の結果に `activating` があれば、終わるまで待ちます。実行中だったデプロイが API を起動し直すことがあるので、待った後に、もう一度 1 行目を実行します。
 
 4. 戻し先を用意します。
-   - 再構築のとき：[PostgreSQL の README](../postgres/README.md) の手順 3 まで行います。手順 4 のマイグレーションは、まだ適用しません。
+   - 再構築のとき：[構築のコマンド](../rebuild/README.md)が手順 5 の前まで行います。
    - DB だけを戻すとき：今の DB の名前を変えて残します。
 
      ```bash
@@ -282,6 +282,8 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
    read -r -p 'ダウンロードしたファイルのパス: ' file
    bash infra/server/backup/decrypt-backup.sh "$file" | /c/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes "$vm" 'sudo bash ~/server/backup/restore-db.sh' && echo '[OK] リストアが完了しました'
    ```
+
+   `decrypt-backup.sh` に `--recipient-out <ファイル>` を付けると、入力した秘密鍵から `age-keygen -y` で公開鍵を作り、復号に成功したときだけそのファイルに書き出します（失敗したときは途中のファイルを残しません）。再構築のときに、復号と公開鍵ファイルの作成を 1 回の秘密鍵貼り付けで済ませるために使えます。
 
    手順 4 で `ALTER DATABASE` と表示された後に中止し、元の DB に戻すときは、VM で次を実行してから手順 8 に進みます。途中まで作った DB は `portfolio_failed` に名前を変えて残し、何も削除しません。動作を確認した後で、`portfolio_failed` を削除します。
 
@@ -308,14 +310,10 @@ read -r -p 'SSH の接続先（ユーザー名@ホスト名）: ' vm
      sudo /usr/local/sbin/portfolio-migrate.sh --dir /opt/portfolio/current/db/migrations
      ```
 
-   - 再構築のとき：公開中のリリースの commit（[`latest.json`](https://satsuki-labs.github.io/satsukiohta-portfolio/latest.json) の `commit`）をチェックアウトし、その `db/` を VM にコピーして適用します。`main` には、公開を承認していないマイグレーションが入っていることがあるためです。
-
-     ```bash
-     sudo bash ~/db/migrate.sh
-     ```
+   - 再構築のとき：[構築のコマンド](../rebuild/README.md)が公開中のリリースの `db/migrations/` を適用します。
 
 7. DB だけを戻したときは、[デプロイの README の「DB だけを復元した場合」](../deploy/README.md#db-だけを復元した場合)に従って、デプロイの記録を合わせます。
-8. サービスとタイマーを再開します。再構築のときは、代わりに、API などのサービスを各 README の手順で適用し、最後に[バックアップのジョブを適用](#適用)します。
+8. サービスとタイマーを再開します。再構築のときは、[構築のコマンド](../rebuild/README.md)の続きを実行して適用します。
 
    ```bash
    sudo systemctl start portfolio-api.service portfolio-health.timer portfolio-deploy.timer portfolio-metrics.timer portfolio-daily.timer portfolio-backup.timer portfolio-reboot.timer
@@ -366,7 +364,7 @@ sudo -u postgres psql -X -d postgres -c 'DROP DATABASE portfolio_old'
 sudo bash ~/server/backup/tests/test-backup.sh
 ```
 
-すべての項目が `[OK]` で、`OK: 10 / NG: 0` となることを確認します。
+すべての項目が `[OK]` で、`OK: 11 / NG: 0` となることを確認します。
 
 ## 止め方
 

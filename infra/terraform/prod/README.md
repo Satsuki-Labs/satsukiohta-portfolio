@@ -191,6 +191,8 @@ terraform apply "-replace=google_compute_instance.web"
 4. `compute.tf` の `deletion_protection` を `true` に戻して `plan` と `apply` を実行する。
 5. Tailscale の管理画面で、古いデバイスを削除する。
 
+空の VM の構築は [`infra/server/rebuild/README.md`](../../server/rebuild/README.md) のとおりに行います。
+
 ## 補足
 
 - `satsukiohta.dev` の A レコードは、本番を公開するまで Oracle の VM を指しています。IP アドレスは `terraform.tfvars` の `oracle_vm_ipv4` から渡しています。
