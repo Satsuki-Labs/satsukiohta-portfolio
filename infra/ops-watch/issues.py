@@ -22,6 +22,7 @@ HISTORY_KINDS = frozenset({
     "notice",
     "ack",
     "closed_review",
+    "issue_deleted",
     "would_stop",
     "vm_stop",
     "gap_start",
@@ -346,7 +347,7 @@ def validate_history_entry(item: Any) -> dict[str, Any]:
         else:
             if set(item.keys()) != {"k", "at", "n"}:
                 raise ValueError("history.notice.keys")
-    elif kind in ("ack", "closed_review", "would_stop"):
+    elif kind in ("ack", "closed_review", "issue_deleted", "would_stop"):
         if set(item.keys()) != {"k", "at", "cat"}:
             raise ValueError(f"history.{kind}.keys")
         if not _is_int_list(item["cat"]):
@@ -683,6 +684,12 @@ def needs_daily_update(
     return now - parse_timestamp(last_posted) >= DAILY_UPDATE_INTERVAL
 
 
+def _checked_issue_number(value: Any) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("issue.number")
+    return value
+
+
 def ensure_issue_created(
     *,
     kind: str,
@@ -736,12 +743,14 @@ def ensure_issue_created(
                 found_number = api.find_issue(
                     token, marker_tag, timeout=timeout, retry=retry
                 )
+            if found_number is not None:
+                found_number = _checked_issue_number(found_number)
         except Exception as exc:
             on_error("github_find_issue", exc)
             return False, False
 
     if found_number is not None:
-        rec["number"] = int(found_number)
+        rec["number"] = found_number
         rec.pop("createAttempted", None)
         if pending and marker_tag in pending[0]:
             pending.pop(0)
@@ -767,10 +776,11 @@ def ensure_issue_created(
             created = api.create_issue(token, title, first_body)
         else:
             created = api.create_issue(token, title, first_body, timeout=timeout)
+        created_number = _checked_issue_number(created["number"])
     except Exception as exc:
         on_error("github_create_issue", exc)
         return False, False
-    rec["number"] = int(created["number"])
+    rec["number"] = created_number
     rec.pop("createAttempted", None)
     pending.pop(0)
     rec["lastPostedAt"] = format_utc(now)

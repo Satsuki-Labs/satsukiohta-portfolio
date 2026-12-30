@@ -1032,9 +1032,21 @@ class AlertCoordinator:
         alert.pop("pendingDetails", None)
         alert.pop("pendingServiceLinks", None)
         self._clear_pending_issue_comments(alert["issueKey"])
+        self.watch.log(
+            f"INFO: issue_closed reply={'own_action' if is_own_action else 'review_done'} issue={alert['issueKey']}"
+        )
 
-    def _mark_alert_issue_deleted(self, alert: dict[str, Any]) -> None:
+    def _mark_alert_issue_deleted(self, alert: dict[str, Any], now: datetime) -> None:
         alert["stage"] = "issue_deleted"
+        # 読めないことを知らせた後でも、削除されたことは別に知らせる。
+        alert["readFailureNotified"] = False
+        if alert.get("testSource") != "test_alert":
+            append_history(
+                self.watch.state,
+                "issue_deleted",
+                now,
+                cat=sorted({int(c) for c in alert["categories"]}),
+            )
         alert.pop("pendingDetails", None)
         alert.pop("pendingServiceLinks", None)
         self._clear_pending_issue_comments(alert["issueKey"])
@@ -1100,7 +1112,7 @@ class AlertCoordinator:
                 raw = w.api.get_issue(token, issue_num)
                 info = validate_issue_status(raw, expected_number=issue_num)
             except IssueDeletedError:
-                self._mark_alert_issue_deleted(alert)
+                self._mark_alert_issue_deleted(alert, now)
                 continue
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -1172,7 +1184,7 @@ class AlertCoordinator:
             raw = w.api.get_issue(token, issue_num)
             info = validate_issue_status(raw, expected_number=issue_num)
         except IssueDeletedError:
-            self._mark_alert_issue_deleted(alert)
+            self._mark_alert_issue_deleted(alert, now)
             return
         except Exception as exc:
             w.error("github_get_issue_fresh", exc)

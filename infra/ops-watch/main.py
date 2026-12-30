@@ -668,7 +668,7 @@ class Api:
         戻り値: (PR を除いた Issue 一覧, 3 ページ目も 100 件で読み残しの可能性があるか)
         """
         url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
-        since_str = format_utc(since)
+        since_str = format_utc(since.replace(microsecond=0))
         collected: list[dict[str, Any]] = []
         truncated = False
         for page in range(1, _CLOSED_ISSUE_MAX_PAGES + 1):

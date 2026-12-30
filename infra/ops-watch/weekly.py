@@ -1937,6 +1937,17 @@ def _trim_blocks_to_total_limit(blocks: list[dict[str, Any]], total_limit: int =
     return result
 
 
+def _format_reply_events(events: list[dict[str, Any]]) -> str:
+    shown = [
+        f"{_format_short_jst(parse_timestamp(ev['at']))} "
+        + ("アカウント" if all(c >= 5 for c in ev.get("cat") or []) else "本番環境")
+        for ev in events[:ACK_LIST_LIMIT]
+    ]
+    if len(events) > ACK_LIST_LIMIT:
+        shown.append(f"ほか {len(events) - ACK_LIST_LIMIT} 件")
+    return "、".join(shown)
+
+
 def build_weekly_report(
     *,
     cfg: Any,
@@ -1992,6 +2003,7 @@ def build_weekly_report(
     outage_count, outage_minutes = outage_stats["outage"]
     ack_events: list[dict[str, Any]] = []
     closed_review_events: list[dict[str, Any]] = []
+    issue_deleted_events: list[dict[str, Any]] = []
     for h in history:
         if not isinstance(h, dict):
             continue
@@ -2005,6 +2017,8 @@ def build_weekly_report(
             ack_events.append(h)
         elif h.get("k") == "closed_review":
             closed_review_events.append(h)
+        elif h.get("k") == "issue_deleted":
+            issue_deleted_events.append(h)
 
     recurring_outage = outage_count >= RECURRING_OUTAGE_THRESHOLD
     close_candidates, new_keep_open = find_close_candidates(
@@ -2110,6 +2124,10 @@ def build_weekly_report(
             action_lines.append(
                 f"• 未回答の通知: ほか {len(unanswered_b) - ISSUE_LIST_LIMIT} 件"
             )
+    if issue_deleted_events:
+        action_lines.append(
+            f"• 返事の前に Issue が削除された通知: {len(issue_deleted_events)} 件（{_format_reply_events(issue_deleted_events)}）: 削除した覚えがなければ、Claude に調査を依頼してください"
+        )
     for label in ongoing_labels:
         action_lines.append(f"• 続いている問題（{label}）: 状況を確認してください")
     for exp in expiries[:EXPIRY_LIST_LIMIT]:
@@ -2138,6 +2156,7 @@ def build_weekly_report(
 
     header_action_count = (
         (len(issue_info["unansweredB"]) if issue_info is not None else 0)
+        + (1 if issue_deleted_events else 0)
         + len(ongoing_labels)
         + len(expiries)
         + (1 if ng_items else 0)
@@ -2241,31 +2260,9 @@ def build_weekly_report(
     # 自分の操作
     own_lines: list[str] = []
     if ack_events:
-        shown_acks = []
-        for ev in ack_events[:ACK_LIST_LIMIT]:
-            cats = ev.get("cat") or []
-            cat_label = (
-                "アカウント"
-                if all(c >= 5 for c in cats)
-                else "本番環境"
-            )
-            shown_acks.append(f"{_format_short_jst(parse_timestamp(ev['at']))} {cat_label}")
-        if len(ack_events) > ACK_LIST_LIMIT:
-            shown_acks.append(f"ほか {len(ack_events) - ACK_LIST_LIMIT} 件")
-        own_lines.append(f"• 「自分の操作」としてクローズした通知: {len(ack_events)} 件（{'、'.join(shown_acks)}）")
+        own_lines.append(f"• 「自分の操作」としてクローズした通知: {len(ack_events)} 件（{_format_reply_events(ack_events)}）")
     if closed_review_events:
-        shown_reviews = []
-        for ev in closed_review_events[:ACK_LIST_LIMIT]:
-            cats = ev.get("cat") or []
-            cat_label = (
-                "アカウント"
-                if all(c >= 5 for c in cats)
-                else "本番環境"
-            )
-            shown_reviews.append(f"{_format_short_jst(parse_timestamp(ev['at']))} {cat_label}")
-        if len(closed_review_events) > ACK_LIST_LIMIT:
-            shown_reviews.append(f"ほか {len(closed_review_events) - ACK_LIST_LIMIT} 件")
-        own_lines.append(f"• 調査を終えてクローズした通知: {len(closed_review_events)} 件（{'、'.join(shown_reviews)}）")
+        own_lines.append(f"• 調査を終えてクローズした通知: {len(closed_review_events)} 件（{_format_reply_events(closed_review_events)}）")
 
     if outage_stats["manual"][0] > 0:
         own_lines.append(

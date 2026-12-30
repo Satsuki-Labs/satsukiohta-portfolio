@@ -172,7 +172,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
 1. `terraform.tfvars` の `ops_test_alert` に、英数字とハイフンの 32 文字以内の値（例：`"test-1"`）を入れて `plan` / `apply` します（最初は `ops_auto_stop = false` のままにします）。
 2. 次の定期実行（最大約 5 分後）でテスト通知が届いたら、通知に付いているリンクから監視用リポジトリの Issue を開き、そのまま「Close issue」で閉じます。
-3. その次の定期実行の後、関数のログにエラーがなくハートビートが続いていること、2 通目の通知や自動停止の記録が Issue に追記されていないことを確認し、返事として記録されたことを確かめます。
+3. 次の定期実行の後、関数のログに `INFO: issue_closed reply=own_action` が出ていて、エラーがないことを確かめます（`reply=review_done` なら、閉じた理由が「自分の操作」として扱われていません）。さらに約 10 分待ち、2 通目の通知が届かないことも確かめます。
 4. 必要に応じて、`ops_test_alert` を別の値に変えて `plan` / `apply` し、Issue を閉じずに待って、約 5 分後に 2 通目が届くことと、約 10 分後に「自動停止が有効であれば、この時点で prod の VM を停止していました。」と Issue および関数のログ（`would_stop`）に記録されることも確認します。
 5. 確認が終わったら、`terraform.tfvars` の `ops_test_alert = ""` に戻して `plan` / `apply` します。
 

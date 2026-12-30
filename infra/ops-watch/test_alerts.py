@@ -750,6 +750,26 @@ class OpsWatchAlertsTest(unittest.TestCase):
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual((a.stop_calls, len(a.slack_messages), a.pings), (0, 3, pings_before + 2))
+        self.assertEqual([h["cat"] for h in a.state["history"] if h["k"] == "issue_deleted"], [[1]])
+
+    def test_Issueを読めないと知らせた後に削除がわかったら削除も1回知らせる(self):
+        a = FakeApi()
+        a.run(detectors=(lambda api, now: [vm_finding()],))
+        a.get_issue_error = make_http_error(503)
+        for _ in range(2):
+            a.advance(minutes=5)
+            a.run()
+        self.assertIn("を 2 回続けて確認できませんでした", a.slack_messages[-1][1])
+
+        a.get_issue_error = None
+        a.delete_issue_externally(1)
+        sent = len(a.slack_messages)
+        for _ in range(3):
+            a.advance(minutes=5)
+            self.assertEqual(a.run(), 200)
+        self.assertEqual(len(a.slack_messages), sent + 1)
+        self.assertIn("が削除されています", a.slack_messages[-1][1])
+        self.assertEqual(a.stop_calls, 0)
 
     def test_1通目や2通目の送信に失敗したら送れた時刻から時間を数える(self):
         a = FakeApi()

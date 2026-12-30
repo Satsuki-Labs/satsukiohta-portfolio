@@ -638,6 +638,11 @@ class WeeklyReportContentTest(unittest.TestCase):
                     "at": format_utc(jst_dt(2026, 12, 24, 9, 5)),
                     "cat": [1],
                 },
+                {
+                    "k": "issue_deleted",
+                    "at": format_utc(jst_dt(2026, 12, 25, 8, 0)),
+                    "cat": [1],
+                },
             ],
             "tokenExpiresAt": format_utc(now + timedelta(days=5)),
         }
@@ -659,7 +664,8 @@ class WeeklyReportContentTest(unittest.TestCase):
             now=now,
         )
         text3 = "\n".join(b["text"]["text"] for b in blocks3)
-        self.assertIn("対応が 4 件あります", line3)
+        self.assertIn("対応が 5 件あります", line3)
+        self.assertIn("返事の前に Issue が削除された通知: 1 件（12/25 08:00 本番環境）", text3)
         self.assertIn("#41", text3)
         self.assertNotIn("#42", text3)
         self.assertIn("記録だけ 1 件", text3)
