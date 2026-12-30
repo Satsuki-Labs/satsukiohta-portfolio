@@ -17,7 +17,7 @@
 - `portfolio-journald.conf`：journald の保持期間とサイズ上限の設定（`/etc/systemd/journald.conf.d/portfolio.conf` に配置。`SystemMaxUse=1G`、`MaxRetentionSec=90day`、`MaxFileSec=1week`）
 - `portfolio-tailscaled-oom.conf`：`tailscaled.service` の OOM 保護 drop-in（`/etc/systemd/system/tailscaled.service.d/portfolio-oom.conf` に配置。`OOMScoreAdjust=-900`）
 - `apply-limits.sh`：上記の 2 つの設定ファイルを適用または削除（`--remove`）するスクリプト。`tailscaled` は再起動せず、`choom` で動いているプロセスに反映する
-- `apply-rsyslog-off.sh`：`rsyslog.service` と `syslog.socket` を無効化・マスクして停止、または元に戻す（`--remove`）スクリプト。停止後に残っている古いログのファイルの一覧（名前と大きさ）を表示する（削除はしない）
+- `apply-rsyslog-off.sh`：`rsyslog.service` と `syslog.socket` を無効化・マスクして停止、または元に戻す（`--remove`）スクリプト。停止後に残っている `rsyslog` のログファイルの一覧（名前とサイズ）を表示する（削除はしない）
 
 ## 実行手順
 
@@ -125,7 +125,9 @@ sudo bash ~/server/base/apply-limits.sh
 
 ### 9. `rsyslog` の停止（`apply-rsyslog-off.sh`）
 
-`sudo` で実行します。`rsyslog.service` と `syslog.socket` を `disable --now` の後に `mask` し、ログを journald だけに残します。手順の途中で失敗または中断したときは、実行前から止めてある場合を除いて `--remove` と同じ処理で戻します。適用すると、重要なファイルの監視（`file-watch`）がユニットの変更を Slack に通知します。
+`rsyslog` は、journald と同じログを `/var/log/syslog` などにも書いています。また、Google Cloud のイメージの設定（`/etc/rsyslog.d/90-google.conf`）はログを `/dev/console` にも書きますが、`rsyslog` のユーザーには権限がないため失敗し、警告が journald に残り続けます。そのため `rsyslog` を止め、syslog のログは journald だけに残します。Nginx や apt などが直接書くログファイルは変わりません。
+
+`sudo` で実行します。`rsyslog.service` と `syslog.socket` を `disable --now` の後に `mask` します。この途中で失敗または中断したときは、`--remove` と同じ処理で戻します。ただし、実行前から 2 つとも `mask` されて止まっていた場合と、停止後の確認で NG になった場合は戻しません。`file-watch` を導入済みの VM では、ユニットの変更が Slack に通知されます。
 
 ```bash
 sudo bash ~/server/base/apply-rsyslog-off.sh
@@ -134,13 +136,13 @@ sudo bash ~/server/base/apply-rsyslog-off.sh
 次を確認します。
 
 - 最後の行が `NG: 0` であること（2 つのユニットが `masked` かつ `inactive` または `failed`、`rsyslogd` のプロセスなし、`/etc/systemd/system/syslog.service` なし、`logger` で書いた 1 行を `journalctl` で読める）
-- 最後に残っている古いログのファイル（`/var/log/` の `syslog*`・`kern.log*`・`auth.log*`・`mail.log*`・`mail.err*`・`user.log*`・`cron.log*`・`ufw.log*` のうち通常のファイル）の名前と大きさが表示されること（残っていても NG にはなりません）
+- 残っている `rsyslog` のログファイル（`/var/log/` の `syslog*`・`kern.log*`・`auth.log*`・`mail.log*`・`mail.err*`・`user.log*`・`cron.log*`・`ufw.log*` のうち通常のファイル）の名前とサイズが表示されること（残っていても NG にはなりません）
 
-#### 古いログのファイルの削除（手動）
+#### 残ったログファイルの削除（手動）
 
-`rsyslog` を止めた後は、今のファイルが空になった時点で logrotate のローテーションが止まり、古いファイルが残ります。削除は次の手順で手動で行います。
+`rsyslog` を止めた後は、現在のログファイル（`/var/log/syslog` など）が空になった時点で logrotate のローテーションが止まり、`/var/log/syslog.1` などが残り続けます。次の手順で、手動で削除します。
 
-1. 1 行目に journald の最も古い記録の日時を、その下に、ファイルごとの最初の行の日時を古い順に表示します。日時はどちらも UTC です。行の中身は表示しません。
+1. 1 行目に journald の最も古い記録の日時を、その下に、ファイルごとの最初の行の日時を古い順に表示します（`空` と `日時として読めない` は末尾）。日時はどちらも UTC です。行の中身は表示しません。
 
    ```bash
    sudo bash <<'EOF'
@@ -159,8 +161,8 @@ sudo bash ~/server/base/apply-rsyslog-off.sh
    EOF
    ```
 
-2. **journald より古いファイルか、日時を読めないファイルがあれば、消さずに止まります。** journald に残っていないログが消えるためです。
-3. なければ、今のファイル（`/var/log/syslog` など）も含めて、表示されたファイルの名前を並べて `sudo rm --` で削除します。ワイルドカードは使いません。`--remove` で戻すと、`rsyslog` が今のファイルを作り直します。
+2. **journald より古いファイルか、`日時として読めない` と表示されたファイルがあれば、削除しません。** journald に残っていないログが消えるためです。`空` のファイルは削除してかまいません。
+3. なければ、現在のログファイル（`/var/log/syslog` など）も含めて、表示されたファイルの名前を並べて `sudo rm --` で削除します。ワイルドカードは使いません。`--remove` で戻すと、`rsyslog` が現在のログファイルを作り直します。
 
 ## 自動ロールバック（`lib/rollback.sh`）の使い方と注意点
 
@@ -176,4 +178,4 @@ sudo bash ~/server/base/apply-rsyslog-off.sh
 - **sshd**：確定前なら 10 分待つと自動で戻ります。確定後に戻す場合は `/etc/ssh/sshd_config.d/10-portfolio.conf` を削除して `sudo systemctl restart ssh.service` を実行します。
 - **zram**：`sudo systemctl disable --now portfolio-zram.service` を実行します。
 - **journald と `tailscaled` の OOM 保護**：`sudo bash ~/server/base/apply-limits.sh --remove` を実行します（2 つのファイルと空になったディレクトリを削除し、`daemon-reload`・journald の再起動・`choom` を行います。`tailscaled` が動いていない場合は `choom` とその確認を省きます）。
-- **`rsyslog`**：`sudo bash ~/server/base/apply-rsyslog-off.sh --remove` を実行します（2 つのユニットを `unmask` し、`rsyslog.service` を `enable` した後に `syslog.socket` と `rsyslog.service` を起動します）。戻すと、`/dev/console` に書き込めないという警告がまた出ます。古いログを削除済みの場合、`/var/log/syslog` などのファイルは `rsyslog` が作り直します。
+- **`rsyslog`**：`sudo bash ~/server/base/apply-rsyslog-off.sh --remove` を実行します（2 つのユニットを `unmask` し、`rsyslog.service` を `enable` した後に `syslog.socket` と `rsyslog.service` を起動します）。戻すと、止める前に出ていた `/dev/console` に書き込めないという警告が、再び出ます。ログファイルを削除済みの場合、`/var/log/syslog` などのファイルは `rsyslog` が作り直します。

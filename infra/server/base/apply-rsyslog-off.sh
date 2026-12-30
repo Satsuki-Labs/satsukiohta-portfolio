@@ -206,7 +206,7 @@ list_old_logs() {
   done
 
   echo
-  echo "=== 残っている古いログのファイル ==="
+  echo "=== 残っている rsyslog のログファイル ==="
   if (( ${#old_logs[@]} == 0 )); then
     echo "なし"
     return
