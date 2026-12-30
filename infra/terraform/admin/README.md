@@ -160,7 +160,7 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 6. `terraform.tfvars` の `ops_site_url` を存在しないパスに変えて `plan` / `apply` し、10〜15 分後にテスト通知とテスト Issue が届くことを確認します。確認したら `ops_site_url` を元に戻して `plan` / `apply` します。
 7. 手順 6 の結果で、必要なデータを読めていることを確認します。読めていなければ `on` にしません。
    - 監査ログと計測値：Issue の本文に「取得できず」がないこと。
-   - `egress-guard` と `billing-guard` の状態：関数のログに `ERROR: read_egress_state` と `ERROR: read_month_state` がなく、通知に「テスト設定のためリセットは実行せず」と書かれていること。
+   - `egress-guard` と `billing-guard` の状態：関数のログに `ERROR: read_egress_state` と `ERROR: read_month_state` がなく、通知に「テスト設定のため、VM の強制再起動はしなかった」と書かれていること。
 8. `terraform.tfvars` を `ops_watch = "on"` にして `plan` / `apply` します。
 
 - **費用**：Cloud Scheduler のジョブが 1 つ増えます。請求先アカウント全体でジョブが 3 つを超えている場合、超過分 1 つにつき月 $0.10（約 ¥16）かかります。
@@ -186,9 +186,10 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 
 ```text
 *[非常用] prod の VM を停止する*
-通知が届かないときや、`egress-guard` が停止に失敗したときなど、急いで止めたいときに使います。
-https://console.cloud.google.com/compute/instancesDetail/zones/us-west1-b/instances/portfolio-web?project=<prod_project_id> を開き、「停止」を押して、確認のダイアログで確定してください。サイトは表示されなくなりますが、ディスクのデータは残ります。
-侵入の疑いで止めたときは起動せず、Claude と残りの手順を進めてください。
+• 使うとき：通知が届かない、`egress-guard` が停止に失敗した、など急いで止めたいとき
+• 手順：https://console.cloud.google.com/compute/instancesDetail/zones/us-west1-b/instances/portfolio-web?project=<prod_project_id> を開き、「停止」を押して確認のダイアログで確定する
+• 影響：サイトは表示されなくなるが、ディスクのデータは残る
+• 停止した後：侵入の疑いで止めたときは起動せず、Claude と残りの手順を進める
 ```
 
 ## 本番 VM の見覚えのない操作の検知（`ops_prod_detect`）を有効にする手順

@@ -15,7 +15,7 @@ import posixpath
 import re
 from typing import Any
 
-from issues import JST, format_utc, parse_timestamp
+from issues import format_utc, parse_timestamp
 
 PROD_DETECT_DEADLINE_SECONDS = 90
 PROD_DETECT_TIMEOUT_SECONDS = 10
@@ -118,7 +118,7 @@ class Classification:
     reason: str
     key: str
     occurred_at: datetime
-    description: str
+    lines: tuple[str, ...]
     log_kind: str  # "login" | "file" | "deploy"
 
 
@@ -406,10 +406,6 @@ def build_prod_logs_filter(
     )
 
 
-def format_jst_short(dt: datetime) -> str:
-    return dt.astimezone(JST).strftime("%m/%d %H:%M")
-
-
 def shorten_path(path: str, max_len: int = MAX_DESC_PATH_CHARS) -> str:
     if len(path) <= max_len:
         return path
@@ -679,6 +675,15 @@ def _packages_in_window(
     return found
 
 
+def _file_lines(category: int, change_jp: str, short_path: str, reason_jp: str) -> tuple[str, ...]:
+    file_kind = "権限のファイル" if category == 2 else "ファイル"
+    return (
+        f"prod の VM の{file_kind}が{change_jp}された",
+        f"{change_jp}されたファイル：{short_path}",
+        reason_jp,
+    )
+
+
 def _classify_file_event(
     item: dict[str, Any],
     *,
@@ -703,7 +708,6 @@ def _classify_file_event(
     category = _file_category(norm_path)
 
     change_jp = CHANGE_LABELS.get(change, "変更")
-    jst_short = format_jst_short(at)
     short_path = shorten_path(raw_path)
     pkgs_in_win = _packages_in_window(packages, since, at)
 
@@ -723,7 +727,7 @@ def _classify_file_event(
                     reason="package_update_match",
                     key=insert_id,
                     occurred_at=at,
-                    description=f"{jst_short} {change_jp} {short_path}（更新による変更）",
+                    lines=(),
                     log_kind="file",
                 ),
                 None,
@@ -741,7 +745,7 @@ def _classify_file_event(
                     reason="package_update_dist",
                     key=insert_id,
                     occurred_at=at,
-                    description=f"{jst_short} {change_jp} {short_path}（更新による変更）",
+                    lines=(),
                     log_kind="file",
                 ),
                 None,
@@ -760,7 +764,7 @@ def _classify_file_event(
                     reason="logged_in_other_file",
                     key=insert_id,
                     occurred_at=at,
-                    description=f"{jst_short} {change_jp} {short_path}（ログイン中の変更）",
+                    lines=(),
                     log_kind="file",
                 ),
                 None,
@@ -773,7 +777,7 @@ def _classify_file_event(
                 reason="logged_in_auth_file",
                 key=insert_id,
                 occurred_at=at,
-                description=f"{jst_short} {change_jp} {short_path}（ログイン中の権限ファイルの変更）",
+                lines=_file_lines(2, change_jp, short_path, "ログイン中の権限ファイルの変更"),
                 log_kind="file",
             ),
             None,
@@ -801,7 +805,7 @@ def _classify_file_event(
                     reason="update_possible_package_file",
                     key=insert_id,
                     occurred_at=at,
-                    description=f"{jst_short} {change_jp} {short_path}（{reason_jp}）",
+                    lines=_file_lines(category, change_jp, short_path, reason_jp),
                     log_kind="file",
                 ),
                 None,
@@ -821,9 +825,11 @@ def _classify_file_event(
                     reason="update_possible_accounts_unchanged",
                     key=insert_id,
                     occurred_at=at,
-                    description=(
-                        f"{jst_short} {change_jp} {short_path}"
-                        "（更新の間の変更（権限のあるユーザーは増えていない））"
+                    lines=_file_lines(
+                        category,
+                        change_jp,
+                        short_path,
+                        "更新の間の変更（権限のあるユーザーは増えていない）",
                     ),
                     log_kind="file",
                 ),
@@ -843,7 +849,12 @@ def _classify_file_event(
                     reason="update_possible_pam_common",
                     key=insert_id,
                     occurred_at=at,
-                    description=f"{jst_short} {change_jp} {short_path}（更新の間の変更（libpam 更新中））",
+                    lines=_file_lines(
+                        category,
+                        change_jp,
+                        short_path,
+                        "更新の間の変更（libpam 更新中）",
+                    ),
                     log_kind="file",
                 ),
                 None,
@@ -857,9 +868,9 @@ def _classify_file_event(
     elif check == "unknown":
         reason_jp = "パッケージの記録と照合できない"
     elif check == "match":
-        reason_jp = "更新の記録がない"
+        reason_jp = "パッケージの更新の記録がない"
     else:
-        reason_jp = "ログインなし・更新外の変更"
+        reason_jp = "登録済みのログイン中でも、パッケージの更新中でもない変更"
 
     return (
         Classification(
@@ -869,7 +880,7 @@ def _classify_file_event(
             reason="unexpected_file_change",
             key=insert_id,
             occurred_at=at,
-            description=f"{jst_short} {change_jp} {short_path}（{reason_jp}）",
+            lines=_file_lines(category, change_jp, short_path, reason_jp),
             log_kind="file",
         ),
         None,
@@ -946,13 +957,14 @@ def parse_deploy_target(target: str) -> tuple[str, str] | None:
     return m.group(1), m.group(2)
 
 
-def _format_deploy_description(at: datetime, target: str, reason_jp: str) -> str:
-    jst_short = format_jst_short(at)
+def _deploy_lines(target: str, reason_jp: str) -> tuple[str, ...]:
     parsed = parse_deploy_target(target)
     if parsed is not None:
         release_num, commit_sha = parsed
-        return f"{jst_short} デプロイ #{release_num}（{commit_sha[:7]}、{reason_jp}）"
-    return f"{jst_short} デプロイ {shorten_path(target, 30)}（{reason_jp}）"
+        detail = f"番号：#{release_num}、コミット：{commit_sha[:7]}"
+    else:
+        detail = f"対象：{shorten_path(target, 30)}"
+    return ("prod の VM でデプロイがあった", detail, reason_jp)
 
 
 def deploy_finding_key(kind: str, target: str, sha256: str) -> str:
@@ -991,7 +1003,7 @@ def apply_deploy_results(
                     reason="deploy_verified_cached",
                     key=deploy_finding_key("verified", target, sha256),
                     occurred_at=at,
-                    description=_format_deploy_description(at, target, "承認済み"),
+                    lines=(),
                     log_kind="deploy",
                 )
             )
@@ -1017,7 +1029,7 @@ def apply_deploy_results(
                     reason="deploy_approved",
                     key=deploy_finding_key("verified", target, sha256),
                     occurred_at=at,
-                    description=_format_deploy_description(at, target, "承認済み"),
+                    lines=(),
                     log_kind="deploy",
                 )
             )
@@ -1032,7 +1044,7 @@ def apply_deploy_results(
                     reason="deploy_not_found",
                     key=deploy_finding_key("not_found", target, sha256),
                     occurred_at=at,
-                    description=_format_deploy_description(at, target, "承認済みの成果物が見つからない"),
+                    lines=_deploy_lines(target, "承認済みの成果物が見つからない"),
                     log_kind="deploy",
                 )
             )
@@ -1048,7 +1060,7 @@ def apply_deploy_results(
                         reason="deploy_ambiguous",
                         key=deploy_finding_key("unable", target, sha256),
                         occurred_at=at,
-                        description=_format_deploy_description(at, target, "照合できない"),
+                        lines=_deploy_lines(target, "承認済みの成果物と照合できない"),
                         log_kind="deploy",
                     )
                 )
@@ -1065,7 +1077,7 @@ def apply_deploy_results(
                         reason="deploy_in_progress_timeout",
                         key=deploy_finding_key("unable", target, sha256),
                         occurred_at=at,
-                        description=_format_deploy_description(at, target, "照合できない"),
+                        lines=_deploy_lines(target, "承認済みの成果物と照合できない"),
                         log_kind="deploy",
                     )
                 )
@@ -1085,7 +1097,7 @@ def apply_deploy_results(
                         reason="deploy_unreachable",
                         key=deploy_finding_key("unable", target, sha256),
                         occurred_at=at,
-                        description=_format_deploy_description(at, target, "照合できない"),
+                        lines=_deploy_lines(target, "承認済みの成果物と照合できない"),
                         log_kind="deploy",
                     )
                 )
@@ -1279,7 +1291,6 @@ def evaluate_logs(
                                 sess["trusted"] = True
 
                 if not is_bootstrap:
-                    jst_short = format_jst_short(event_ts)
                     if is_known:
                         classifications.append(
                             Classification(
@@ -1289,17 +1300,17 @@ def evaluate_logs(
                                 reason="known_ssh_login",
                                 key=insert_id,
                                 occurred_at=event_ts,
-                                description=f"{jst_short} SSH ログイン（user={user}、登録済みの組み合わせ）",
+                                lines=(),
                                 log_kind="login",
                             )
                         )
                     else:
                         if method != "publickey":
-                            reason_jp = f"公開鍵以外の認証（{method or '不明'}）"
+                            reason_jp = f"公開鍵以外の方法で認証された（{method or '不明'}）"
                         elif fp is None:
-                            reason_jp = "フィンガープリントなし"
+                            reason_jp = "鍵のフィンガープリントが記録にない"
                         else:
-                            reason_jp = "未登録の鍵と接続元の組み合わせ"
+                            reason_jp = "鍵と接続元の組み合わせが、登録済みのものと違う"
                         classifications.append(
                             Classification(
                                 action="notify",
@@ -1308,7 +1319,11 @@ def evaluate_logs(
                                 reason="unknown_ssh_login",
                                 key=insert_id,
                                 occurred_at=event_ts,
-                                description=f"{jst_short} SSH user={user} from={ip_display}（{reason_jp}）",
+                                lines=(
+                                    "prod の VM に SSH でログインがあった",
+                                    f"ユーザー名：{user}、接続元：{ip_display}",
+                                    reason_jp,
+                                ),
                                 log_kind="login",
                             )
                         )
@@ -1340,7 +1355,6 @@ def evaluate_logs(
                     "alertKeys": [insert_id],
                 })
                 if not is_bootstrap:
-                    jst_short = format_jst_short(event_ts)
                     classifications.append(
                         Classification(
                             action="notify",
@@ -1349,7 +1363,10 @@ def evaluate_logs(
                             reason="console_login",
                             key=insert_id,
                             occurred_at=event_ts,
-                            description=f"{jst_short} シリアルコンソール user={user}（シリアルコンソールでのログイン）",
+                            lines=(
+                                "prod の VM にシリアルコンソールでログインがあった",
+                                f"ユーザー名：{user}",
+                            ),
                             log_kind="login",
                         )
                     )
@@ -1568,7 +1585,7 @@ def evaluate_logs(
                         reason="deploy_verified_cached",
                         key=deploy_finding_key("verified", target, sha256),
                         occurred_at=event_ts,
-                        description=_format_deploy_description(event_ts, target, "承認済み"),
+                        lines=(),
                         log_kind="deploy",
                     )
                 )
@@ -1605,7 +1622,6 @@ def evaluate_logs(
                             sess["trusted"] = True
                 continue
             if finalize_pending and pl_id in prev_pending_login_ids:
-                jst_short = format_jst_short(pl_at)
                 classifications.append(
                     Classification(
                         action="notify",
@@ -1614,7 +1630,11 @@ def evaluate_logs(
                         reason="unauthenticated_ssh_login",
                         key=pl_id,
                         occurred_at=pl_at,
-                        description=f"{jst_short} SSH user={pl['user']}（認証の記録がないログイン）",
+                        lines=(
+                            "prod の VM に SSH でログインがあった",
+                            f"ユーザー名：{pl['user']}、接続元：不明",
+                            "認証の記録がないログイン",
+                        ),
                         log_kind="login",
                     )
                 )
@@ -1631,7 +1651,6 @@ def evaluate_logs(
                 ]
                 continue
             if finalize_pending and pl_id in prev_pending_login_ids:
-                jst_short = format_jst_short(pl_at)
                 classifications.append(
                     Classification(
                         action="notify",
@@ -1640,7 +1659,11 @@ def evaluate_logs(
                         reason="unauthenticated_logind_login",
                         key=pl_id,
                         occurred_at=pl_at,
-                        description=f"{jst_short} logind user={pl['user']}（認証の記録がないログイン）",
+                        lines=(
+                            "prod の VM にログインがあった（systemd-logind）",
+                            f"ユーザー名：{pl['user']}、接続元：不明",
+                            "認証の記録がないログイン",
+                        ),
                         log_kind="login",
                     )
                 )

@@ -14,9 +14,9 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from alerts import format_log_loss_slack
 from decide import StateConflictError, handle_request, parse_env
 from issues import format_utc, parse_timestamp
+from messages import format_log_loss_slack
 from prod_detect import (
     LogPageLimitError,
     ProdDetectDeadlineError,
@@ -713,8 +713,9 @@ class ProdDetectLoginTest(unittest.TestCase):
                 self.assertEqual(len(res.classifications), 1)
                 c = res.classifications[0]
                 self.assertEqual((c.action, c.category, c.stop_eligible), ("notify", 1, True))
-                self.assertNotIn(KNOWN_FP, c.description)
-                self.assertNotIn(UNKNOWN_FP, c.description)
+                joined_lines = "\n".join(c.lines)
+                self.assertNotIn(KNOWN_FP, joined_lines)
+                self.assertNotIn(UNKNOWN_FP, joined_lines)
 
     # 仕様 3 節の表: 認証の記録がない SSH opened / logind opened は次の定期実行で通知し、accepted が別回で届けば通知しない
     def test_認証記録がないSSHとlogindログインは次の回で通知し別回で認証が届けば通知しない(self):
@@ -1597,20 +1598,20 @@ class ProdDetectOperationsTest(unittest.TestCase):
             "lost_dpkg_files": 1,
             "unparsed_by_kind": {"login": 1},
         })
-        expected = """<!channel> ⚠️ *[ops-watch] 見覚えのない操作の検知に使うログの一部が欠けました*
+        expected = """<!channel> ⚠️ *[ops-watch] prod の VM から届くログの一部が欠けました*
 
-prod の VM のログの一部が欠落しました（journal から消えた: 3 件、Cloud Logging に拒否された: 1 件、dpkg.log を読めなかった: 1 回、形式不一致（login）: 1 件）。その間のログイン、ファイルの変更、デプロイを検知できていないおそれがあります。自動では何もしていません。
-今日中に対応してください。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• prod の VM のログの一部が欠けた（journal から消えた: 3 件、Cloud Logging に拒否された: 1 件、dpkg.log を読めなかった: 1 回、形式不一致（login）: 1 件）
+• 欠けた間のログイン・ファイルの変更・デプロイを、通知できていないおそれがある
 
-```
-日時: 2026-12-28 22:15 JST
-対象: example-prod / us-west1-b / example-web
-状態: 検知に使うログの欠落（journal から消えた: 3 件、Cloud Logging に拒否された: 1 件、dpkg.log を読めなかった: 1 回、形式不一致（login）: 1 件）
-行ったこと: 通知のみ
-Issue: 未作成（この通知の後に作る）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（12/28 中）*
+• Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
+
+*自動の処理*
+• なし
+
+*詳細*
+• 通知：12/28 22:15"""
         self.assertEqual(format_log_loss_slack(cfg, now=NOW, loss_summary=summary), expected)
 
     # 設定検証・秘密情報（IP・フィンガープリント）が状態・Issue・ログに出ないこと
