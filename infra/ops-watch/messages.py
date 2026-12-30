@@ -987,7 +987,7 @@ def format_issue_unreadable_slack(
     elif will_auto_stop and is_stopping:
         req_time = format_message_time(stop_requested_at, now)
         action_note = "急ぎ"
-        mine_action = f"<{c_url}|Google Cloud のコンソール> で VM の状態を確かめ、停止していれば起動する"
+        mine_action = f"<{c_url}|Google Cloud のコンソール> で VM の状態を確かめ、停止していれば起動する。Issue を自分で削除したかは、下の行で確かめる"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM の状態を確かめ、動いていれば停止する"
         auto_lines = [
             f"{req_time} に VM の停止を始めた",

@@ -546,7 +546,7 @@ class MessageFormatTest(unittest.TestCase):
         del_after_msgs = [m for _, m, _ in b.slack_messages if "答え待ちの通知の Issue が削除されています" in m]
         self.assertEqual(len(del_after_msgs), 1)
         self.assertIn("停止をやり直さず、停止が完了したかも通知しない", del_after_msgs[0])
-        self.assertIn("VM の状態を確かめ、停止していれば起動する", del_after_msgs[0])
+        self.assertIn("VM の状態を確かめ、停止していれば起動する。Issue を自分で削除したかは、下の行で確かめる", del_after_msgs[0])
 
 
 if __name__ == "__main__":
