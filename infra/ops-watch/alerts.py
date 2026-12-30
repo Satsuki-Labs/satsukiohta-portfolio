@@ -11,20 +11,15 @@ from datetime import datetime, timedelta
 import re
 import secrets
 from typing import Any
-import unicodedata
 from urllib.parse import urlsplit
 
 from account_detect import (
-    GUARD_EFFECT_LINES,
-    GUARD_NAMES,
-    SERVICE_CONSOLE_LINK_LABELS,
     SOURCE_DISPLAY_NAMES,
     AccountDetectRunResult,
     failing_account_sources,
     run_account_detect,
 )
 from issues import (
-    JST,
     STOPPED_STATUSES,
     IssueDeletedError,
     append_history,
@@ -36,6 +31,26 @@ from issues import (
     parse_timestamp,
     sanitize_vm_status,
     validate_issue_status,
+)
+from messages import (
+    ACCOUNT_CATEGORIES,
+    ALL_CATEGORIES,
+    VM_CATEGORIES,
+    _merge_gap_service_reasons,
+    _order_guard_names,
+    build_details_text,
+    format_account_gap_slack,
+    format_account_token_expiry_slack,
+    format_alert_categories,
+    format_auto_stop_requested_slack,
+    format_guard_permission_slack,
+    format_intrusion_first_slack,
+    format_intrusion_second_slack,
+    format_issue_link_slack,
+    format_issue_unreadable_slack,
+    format_log_loss_slack,
+    format_stop_not_completed_slack,
+    format_vm_stopped_slack,
 )
 from prod_detect import (
     LOG_LOSS_RECOVERY_WINDOW,
@@ -54,13 +69,8 @@ AUTO_STOP_GRACE = timedelta(minutes=30)
 ALERT_RETENTION = timedelta(days=7)
 WOULD_STOP_RETENTION = timedelta(days=60)
 ALERT_GITHUB_TIMEOUT = 10
-MAX_DESCRIPTION_CHARS = 120
-MAX_DETAILS_BLOCK_CHARS = 1500
 
 STOPPING_STATUSES = frozenset({"STOPPING", "PENDING_STOP", "SUSPENDING"})
-VM_CATEGORIES = frozenset({1, 2, 3, 4})
-ACCOUNT_CATEGORIES = frozenset({5, 6, 7, 8, 9})
-ALL_CATEGORIES = VM_CATEGORIES | ACCOUNT_CATEGORIES
 
 FINISHED_ALERT_STAGES = frozenset({
     "acked",
@@ -76,26 +86,6 @@ VALID_ALERT_STAGES = (
     | FINISHED_ALERT_STAGES
 )
 
-CATEGORY_LABELS = {
-    1: "prod の VM へのログイン",
-    2: "prod の VM の権限のファイルの変更",
-    3: "prod の VM のファイルの変更",
-    4: "承認の記録がないデプロイ",
-    5: "Google Cloud の権限・設定の変更",
-    6: "Oracle の権限・設定の変更",
-    7: "GitHub の権限・設定の変更",
-    8: "Cloudflare の権限・設定の変更",
-    9: "Tailscale の権限・設定の変更",
-}
-
-SERVICE_NAMES = {
-    5: "Google Cloud",
-    6: "Oracle",
-    7: "GitHub",
-    8: "Cloudflare",
-    9: "Tailscale",
-}
-
 _ISSUE_KEY_RE = re.compile(r"^intrusion-[A-Za-z0-9_-]{8,64}$")
 _ALERT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
@@ -105,9 +95,10 @@ class Finding:
     key: str
     category: int
     occurred_at: datetime
-    description: str
+    lines: tuple[str, ...]
     stop_eligible: bool
     service_url: str | None = None
+    count: int = 1
 
 
 def is_valid_https_url(url: Any) -> bool:
@@ -131,8 +122,14 @@ def validate_finding(item: Any) -> Finding:
         raise ValueError("finding.category")
     if not isinstance(item.occurred_at, datetime) or item.occurred_at.tzinfo is None:
         raise ValueError("finding.occurred_at")
-    if not isinstance(item.description, str):
-        raise ValueError("finding.description")
+    if (
+        not isinstance(item.lines, tuple)
+        or not (1 <= len(item.lines) <= 3)
+        or not all(isinstance(line, str) for line in item.lines)
+    ):
+        raise ValueError("finding.lines")
+    if type(item.count) is not int or item.count < 1:
+        raise ValueError("finding.count")
     if not isinstance(item.stop_eligible, bool):
         raise ValueError("finding.stop_eligible")
     if item.category in ACCOUNT_CATEGORIES:
@@ -141,55 +138,6 @@ def validate_finding(item: Any) -> Finding:
     elif item.service_url is not None:
         raise ValueError("finding.service_url")
     return item
-
-
-def console_url(cfg: Any) -> str:
-    return (
-        "https://console.cloud.google.com/compute/instancesDetail/"
-        f"zones/{cfg.zone}/instances/{cfg.name}?project={cfg.prod}"
-    )
-
-
-def format_alert_categories(categories: list[int]) -> str:
-    unique = sorted(c for c in set(categories) if c in CATEGORY_LABELS)
-    return "、".join(CATEGORY_LABELS[c] for c in unique)
-
-
-def sanitize_description(text: Any) -> str:
-    raw = text if isinstance(text, str) else ""
-    cleaned_chars = [
-        " "
-        if (ord(ch) < 0x20 or ord(ch) == 0x7F or unicodedata.category(ch).startswith("C"))
-        else ch
-        for ch in raw
-    ]
-    truncated = "".join(cleaned_chars)[:MAX_DESCRIPTION_CHARS]
-    return (
-        truncated.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
-
-
-def build_details_text(descriptions: list[str]) -> str:
-    lines: list[str] = []
-    total_len = 0
-    total_items = len(descriptions)
-
-    for idx, desc in enumerate(descriptions):
-        item_line = f"・{sanitize_description(desc)}"
-        remaining_after = total_items - (idx + 1)
-        footer = f"\nほか {remaining_after} 件" if remaining_after > 0 else ""
-        sep_len = 1 if lines else 0
-        projected = total_len + sep_len + len(item_line) + len(footer)
-        if projected > MAX_DETAILS_BLOCK_CHARS:
-            remaining = total_items - idx
-            lines.append(f"ほか {remaining} 件")
-            break
-        lines.append(item_line)
-        total_len += sep_len + len(item_line)
-
-    return "\n".join(lines)
 
 
 def validate_alerts_state(data: dict[str, Any]) -> None:
@@ -212,6 +160,8 @@ def validate_alerts_state(data: dict[str, Any]) -> None:
                 or not all(type(c) is int and c in ALL_CATEGORIES for c in cats)
             ):
                 raise ValueError("alerts.categories")
+            if type(rec.get("itemCount")) is not int or rec["itemCount"] < 1:
+                raise ValueError("alerts.itemCount")
             parse_timestamp(rec["occurredAt"])
             parse_timestamp(rec["detectedAt"])
             if not isinstance(rec.get("stopEligible"), bool):
@@ -289,513 +239,6 @@ def validate_alerts_state(data: dict[str, Any]) -> None:
             raise ValueError("testAlertHandled")
 
 
-def apply_alert_test_wrapper(
-    text: str,
-    *,
-    simulate: bool,
-    is_test_alert: bool,
-    will_auto_stop: bool,
-) -> str:
-    if not simulate and not is_test_alert:
-        return text
-    lines = text.split("\n")
-    lines[0] = lines[0].replace("🚨 *[ops-watch]", "🧪 *[ops-watch / テスト]", 1)
-    lines[0] = lines[0].replace("⚠️ *[ops-watch]", "🧪 *[ops-watch / テスト]", 1)
-
-    if simulate:
-        prefix = "テスト設定（simulate）による通知です。prod の VM の自動停止・リセットは行いません。"
-    elif will_auto_stop:
-        prefix = "試験用の入力（ops_test_alert）によるテスト通知です（自動停止が有効なため、実際に prod の VM を停止します）。"
-    else:
-        prefix = "試験用の入力（ops_test_alert）によるテスト通知です（自動停止は無効です）。"
-
-    insert_idx = 2 if len(lines) > 1 and lines[1] == "" else 1
-    lines.insert(insert_idx, prefix)
-    return "\n".join(lines)
-
-
-def format_intrusion_first_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    categories: list[int],
-    detected_at: datetime,
-    details_text: str,
-    stop_eligible: bool,
-    will_auto_stop: bool,
-    is_test_alert: bool = False,
-    service_links: list[tuple[int, str]] | None = None,
-    issue_url: str | None = None,
-) -> tuple[str, list[dict[str, Any]]]:
-    has_vm = any(c in VM_CATEGORIES for c in categories)
-    category_text = format_alert_categories(categories)
-    issue_text = issue_url if issue_url else "未作成（作成できたら、リンクを知らせる）"
-    c_url = console_url(cfg)
-
-    if has_vm:
-        if issue_url:
-            reply_sentence = (
-                f"急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。"
-                f"違うか、わからなければ、<{c_url}|Google Cloud のコンソール> を開いて prod の VM を停止してください。"
-            )
-            if will_auto_stop:
-                stop_at_jst = format_jst(now + timedelta(minutes=10))
-                auto_sentence = (
-                    f"まだ VM は停止していません。{stop_at_jst} ごろまでにこの通知の Issue が閉じられなければ、"
-                    "prod の VM を自動で停止します。"
-                )
-                auto_memo = f"通知のみ（返事がなければ {stop_at_jst} ごろに自動停止）"
-            elif stop_eligible:
-                auto_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
-                auto_memo = "通知のみ（自動停止は無効）"
-            else:
-                auto_sentence = "自動停止の対象外のため、返事がなくても prod の VM は自動では停止しません。"
-                auto_memo = "通知のみ（自動停止の対象外）"
-        else:
-            reply_sentence = (
-                "急ぎで確認してください。Issue を作れなかったため、返事はまだ受け取れません"
-                "（作成できたら、別の投稿でリンクを知らせます）。"
-                f"自分の操作でないか、わからなければ、<{c_url}|Google Cloud のコンソール> を開いて prod の VM を停止してください。"
-            )
-            if will_auto_stop:
-                auto_sentence = "Issue のリンクを知らせるまで、prod の VM は自動では停止しません。"
-                auto_memo = "通知のみ（Issue のリンクを知らせるまで自動では停止しない）"
-            elif stop_eligible:
-                auto_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
-                auto_memo = "通知のみ（自動停止は無効）"
-            else:
-                auto_sentence = "自動停止の対象外のため、返事がなくても prod の VM は自動では停止しません。"
-                auto_memo = "通知のみ（自動停止の対象外）"
-
-        main_text = f"""<!channel> 🚨 *[ops-watch] prod の VM で見覚えのない変更・ログインを検知しました*
-
-prod の VM で、見覚えのない変更またはログインを検知しました（下の検知内容を確認してください）。{auto_sentence}
-{reply_sentence}
-
-```
-日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: {category_text}（検知: {format_jst(detected_at)}）
-行ったこと: {auto_memo}
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    else:
-        links_parts: list[str] = []
-        seen_links: set[tuple[int, str]] = set()
-        for cat, url in service_links or []:
-            if cat in SERVICE_NAMES and is_valid_https_url(url) and (cat, url) not in seen_links:
-                seen_links.add((cat, url))
-                label = SERVICE_CONSOLE_LINK_LABELS.get(cat, SERVICE_NAMES[cat])
-                links_parts.append(f"<{url}|{label}>")
-        links_text = "、".join(links_parts) if links_parts else "各サービスの管理画面"
-
-        if issue_url:
-            reply_sentence = (
-                f"急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。"
-                f"違えば、次の画面で、見覚えのないセッションをログアウトするか、端末を削除してください：{links_text}"
-            )
-        else:
-            reply_sentence = (
-                "急ぎで確認してください。Issue を作れなかったため、返事はまだ受け取れません"
-                "（作成できたら、別の投稿でリンクを知らせます）。"
-                f"自分の操作でなければ、次の画面で、見覚えのないセッションをログアウトするか、端末を削除してください：{links_text}"
-            )
-
-        main_text = f"""<!channel> 🚨 *[ops-watch] アカウントの権限・重要な設定が変更されました*
-
-各サービスのアカウントで、権限や重要な設定の変更を検知しました（下の検知内容を確認してください）。自動停止は行っていません（prod の VM を止めても防げないため）。
-{reply_sentence}
-
-```
-日時: {format_jst(now)}
-対象: {category_text}
-状態: 権限・設定の変更を検知（検知: {format_jst(detected_at)}）
-行ったこと: 通知のみ（自動停止の対象外）
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-
-    wrapped = apply_alert_test_wrapper(
-        main_text,
-        simulate=cfg.simulate,
-        is_test_alert=is_test_alert,
-        will_auto_stop=will_auto_stop,
-    )
-    blocks: list[dict[str, Any]] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": wrapped}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": details_text, "verbatim": True}},
-    ]
-    return wrapped.split("\n", 1)[0], blocks
-
-
-def format_intrusion_second_slack(
-    cfg: Any,
-    *,
-    link_sent_at: datetime,
-    issue_url: str,
-    will_auto_stop: bool,
-    is_test_alert: bool = False,
-) -> str:
-    link_jst = format_jst(link_sent_at)
-    c_url = console_url(cfg)
-    if will_auto_stop:
-        stop_at_jst = format_jst(link_sent_at + timedelta(minutes=10))
-        second_sentence = (
-            f"{stop_at_jst} ごろまでにこの通知の Issue が閉じられなければ、prod の VM を自動で停止します。"
-        )
-    else:
-        second_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
-
-    text = f"""<!channel> 🚨 *[ops-watch] 【再通知】見覚えのない変更・ログインへの返事がありません*
-
-{link_jst} の通知から約 5 分経過しましたが、返事がありません。{second_sentence}
-急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、<{c_url}|Google Cloud のコンソール> を開いて prod の VM を停止してください。"""
-
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=is_test_alert,
-        will_auto_stop=will_auto_stop,
-    )
-
-
-def format_auto_stop_requested_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    first_notified_at: datetime,
-    issue_url: str | None = None,
-    is_test_alert: bool = False,
-    will_auto_stop: bool = True,
-) -> str:
-    first_jst = format_jst(first_notified_at)
-    issue_text = issue_url if issue_url else "未作成（作成できたら、リンクを知らせる）"
-    text = f"""<!channel> 🚨 *[ops-watch] 返事がなかったため、prod の VM の停止を要求しました*
-
-{first_jst} の通知に返事がなかったため、prod の VM の停止を要求しました。停止できたかは約 5 分以内に投稿します（自動では起動しません）。
-急ぎで対応してください。侵入の疑いがあるため起動せず、まず Claude のスレッドに「この通知を調べて」と書いてこの通知を貼り、残りの手順を進めてください（誤検知とわかったときだけ <{console_url(cfg)}|Google Cloud のコンソール> から起動できます）。
-
-```
-日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: 返事なしのため自動停止を要求（初回通知: {first_jst}）
-行ったこと: prod の VM の停止を要求済み（約 5 分以内に停止を確認）
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=is_test_alert,
-        will_auto_stop=will_auto_stop,
-    )
-
-
-def format_stop_not_completed_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    stop_requested_at: datetime,
-    vm_status: str,
-    issue_url: str | None = None,
-    is_test_alert: bool = False,
-    will_auto_stop: bool = True,
-) -> str:
-    safe_status = sanitize_vm_status(vm_status)
-    req_jst = format_jst(stop_requested_at)
-    c_url = console_url(cfg)
-    issue_text = issue_url if issue_url is not None else "未作成（作成できたら、リンクを知らせる）"
-    text = f"""<!channel> 🚨 *[ops-watch] 停止を要求しましたが、prod の VM が止まっていません*
-
-{req_jst} に停止を要求してから 4 分以上経過しましたが、prod の VM が停止していません（現在の状態: `{safe_status}`）。止まるまで 5 分ごとに停止の要求を続けます。
-急ぎで対応してください。<{c_url}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: 停止要求から 4 分以上経過後も未停止（要求: {req_jst} / VM: {safe_status}）
-行ったこと: 5 分ごとに停止要求を継続中
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=is_test_alert,
-        will_auto_stop=will_auto_stop,
-    )
-
-
-def format_issue_unreadable_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    first_notified_at: datetime,
-    problem: str,
-    issue_url: str | None = None,
-    is_test_alert: bool = False,
-    will_auto_stop: bool = False,
-) -> str:
-    first_jst = format_jst(first_notified_at)
-    issue_text = issue_url if issue_url else "未作成（作成できたら、リンクを知らせる）"
-    if problem == "deleted":
-        issue_problem = "が削除されています"
-    else:
-        issue_problem = "を 2 回続けて確認できませんでした"
-
-    if will_auto_stop and problem == "deleted":
-        sentence = "返事を受け取れないため、prod の VM は自動では停止しません。"
-        memo = "通知のみ（Issue が削除されたため自動では停止しない）"
-    elif will_auto_stop:
-        sentence = "返事を受け取れないため、Issue を確認できるようになるまで prod の VM は自動では停止しません。"
-        memo = "通知のみ（Issue を確認できるようになるまで自動では停止しない）"
-    else:
-        sentence = "自動停止は無効のため、prod の VM は自動では停止しません。"
-        memo = "通知のみ（自動停止は無効）"
-
-    text = f"""<!channel> 🚨 *[ops-watch] 返事待ちの通知がありますが、Issue を確認できません*
-
-返事待ちの通知（{first_jst}）の Issue {issue_problem}。{sentence}
-急ぎで確認してください。自分の操作でなければ、<{console_url(cfg)}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: 返事待ちの通知あり、Issue {issue_problem}
-行ったこと: {memo}
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=is_test_alert,
-        will_auto_stop=will_auto_stop,
-    )
-
-
-def format_vm_stopped_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    vm_status: str,
-    is_test_alert: bool = False,
-    will_auto_stop: bool = True,
-) -> str:
-    safe_status = sanitize_vm_status(vm_status)
-    c_url = console_url(cfg)
-    text = (
-        "🚨 *[ops-watch] prod の VM の停止を確認しました（自動停止）*\n"
-        f"{format_jst(now)} 時点で状態は `{safe_status}` です。"
-        "原因を確認するまで起動せず、Claude と残りの手順を進めてください"
-        f"（誤検知とわかったときだけ <{c_url}|Google Cloud のコンソール> から起動できます）。"
-    )
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=is_test_alert,
-        will_auto_stop=will_auto_stop,
-    )
-
-
-def format_issue_link_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    first_notified_at: datetime,
-    issue_url: str,
-    stop_eligible: bool,
-    will_auto_stop: bool,
-    is_test_alert: bool = False,
-) -> str:
-    first_jst = format_jst(first_notified_at)
-    if will_auto_stop:
-        stop_at_jst = format_jst(now + timedelta(minutes=10))
-        auto_sentence = f"{stop_at_jst} ごろまでに閉じられなければ、prod の VM を自動で停止します。"
-    elif stop_eligible:
-        auto_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
-    else:
-        auto_sentence = "自動停止の対象外のため、返事がなくても prod の VM は自動では停止しません。"
-
-    text = f"""<!channel> 🚨 *[ops-watch] 返事に使う Issue を作成しました*
-
-{first_jst} の通知の Issue を作成しました。{auto_sentence}
-自分の操作のときだけ、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、閉じずに 1 通目の手順を進めてください。"""
-
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=is_test_alert,
-        will_auto_stop=will_auto_stop,
-    )
-
-
-def format_log_loss_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    loss_summary: str,
-    issue_url: str | None = None,
-) -> str:
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
-    text = f"""<!channel> ⚠️ *[ops-watch] 見覚えのない操作の検知に使うログの一部が欠けました*
-
-prod の VM のログの一部が欠落しました（{loss_summary}）。その間のログイン、ファイルの変更、デプロイを検知できていないおそれがあります。自動では何もしていません。
-今日中に対応してください。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: 検知に使うログの欠落（{loss_summary}）
-行ったこと: 通知のみ
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=False,
-        will_auto_stop=False,
-    )
-
-
-def _merge_gap_service_reasons(service_reasons: list[tuple[str, str]]) -> tuple[str, str]:
-    """サービス表示名ごとに理由をまとめ、(services_text, gap_reason_text) を返す。"""
-    grouped: dict[str, list[str]] = {}
-    for svc_name, reason in service_reasons:
-        reasons = grouped.setdefault(svc_name, [])
-        if reason not in reasons:
-            reasons.append(reason)
-    services_text = "、".join(grouped.keys())
-    if len(grouped) == 1:
-        only_reasons = next(iter(grouped.values()))
-        gap_reason_text = "・".join(only_reasons)
-    else:
-        gap_reason_text = "、".join(
-            f"{svc}: {'・'.join(reasons)}" for svc, reasons in grouped.items()
-        )
-    return services_text, gap_reason_text
-
-
-def format_account_gap_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    service_reasons: list[tuple[str, str]],
-    issue_url: str | None = None,
-) -> str:
-    services_text, gap_reason_text = _merge_gap_service_reasons(service_reasons)
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
-    text = f"""<!channel> ⚠️ *[ops-watch] {services_text} での権限・設定の変更を検知できていません*
-
-{services_text} の権限や設定の変更を確かめられません（{gap_reason_text}）。その間に変更があっても、通知は届きません。自動では何もしていません。
-トークンや権限を変えた覚えがなければ、アカウントを乗っ取られたおそれがあるので、急いで対応してください。覚えがあれば、今日中に対応してください。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {services_text}
-状態: 検知できていない（{gap_reason_text}）
-行ったこと: 通知のみ
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=False,
-        will_auto_stop=False,
-    )
-
-
-def _order_guard_names(guard_names: list[str]) -> list[str]:
-    present = set(guard_names)
-    return [name for name in GUARD_NAMES if name in present]
-
-
-def format_guard_permission_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    guard_names: list[str],
-    removed_roles: list[str],
-    detected_at: datetime,
-    issue_url: str | None = None,
-) -> str:
-    ordered_guards = _order_guard_names(guard_names)
-    guards_text = "、".join(ordered_guards)
-    effects_text = "\n".join(GUARD_EFFECT_LINES[name] for name in ordered_guards)
-    unique_roles = sorted(set(removed_roles), key=lambda r: (r == "カスタムロール", r))
-    roles_text = "、".join(unique_roles)
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
-    text = f"""<!channel> ⚠️ *[ops-watch] {guards_text} の権限が外されました*
-
-費用や侵入に備えて止める仕組みから、権限が外されています。
-{effects_text}
-自動では何もしていません。急ぎで確認してください。自分の作業なら、権限を元に戻してください。身に覚えがなければアカウントを乗っ取られたおそれがあるので、<https://myaccount.google.com/device-activity|Google アカウント（お使いのデバイス）> で、見覚えのないデバイスからログアウトした後、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {guards_text}
-状態: 権限の削除（{roles_text}。検知: {format_jst(detected_at)}）
-行ったこと: 通知のみ
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return apply_alert_test_wrapper(
-        text,
-        simulate=cfg.simulate,
-        is_test_alert=False,
-        will_auto_stop=False,
-    )
-
-
-def format_account_token_expiry_slack(
-    cfg: Any,
-    *,
-    now: datetime,
-    token_kind: str,
-    expires_at: datetime,
-) -> str:
-    if token_kind == "github":
-        title_name = "GitHub の設定を読むトークン"
-        purpose = "GitHub の設定の変更を検知するための fine-grained PAT "
-        target = "ops-watch / GitHub の設定を読むトークン（設定ファイル: ops-notify.json）"
-    elif token_kind == "cloudflare":
-        title_name = "Cloudflare の API トークン"
-        purpose = "Cloudflare の監査ログを読む API トークン"
-        target = "ops-watch / Cloudflare の API トークン（設定ファイル: ops-notify.json）"
-    else:
-        raise ValueError(f"unknown token_kind: {token_kind}")
-
-    expires_date = expires_at.astimezone(JST).strftime("%Y-%m-%d")
-    expires_at_jst = format_jst(expires_at)
-    text = f"""<!channel> ⚠️ *[ops-watch] {title_name}の期限まで 7 日を切りました（期限: {expires_date}）*
-
-{purpose}の有効期限まで 7 日を切りました（期限: {expires_at_jst}）。自動更新は行っていません。
-{expires_date} までに対応してください（期限切れ後は作り直しが必要です）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {target}
-状態: 有効期限まで 7 日未満（期限: {expires_at_jst}）
-行ったこと: 自動更新なし（通知のみ）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    if not cfg.simulate:
-        return text
-    lines = text.split("\n")
-    lines[0] = lines[0].replace("⚠️ *[ops-watch]", "🧪 *[ops-watch / テスト]", 1)
-    lines.insert(
-        2,
-        "テスト設定（simulate）による通知です。prod の VM のリセットは行っていません。",
-    )
-    return "\n".join(lines)
-
-
 def _strip_mode_for_compare(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if k != "mode"}
 
@@ -819,10 +262,9 @@ def format_intrusion_issue_body(
     """見覚えのない変更・ログイン用の Issue 本文を生成する。説明や通知 ID は含めない。"""
     lines: list[str] = []
     if marker is not None and not record:
-        lines.append(
-            "自分の操作なら、この Issue を閉じてください。違うか、わからなければ、閉じずに Slack の通知の手順を進めてください。"
-        )
-        lines.append("調査が終わって閉じるときは、閉じる理由に「not planned」を選んでください。")
+        lines.append("- 自分の操作 → この Issue を閉じる")
+        lines.append("- 違うか、わからない → 閉じずに、Slack の通知の対応を進める")
+        lines.append("- 調査が終わった → 閉じる理由に「not planned」を選んで閉じる")
         lines.append("")
     if is_test_alert:
         lines.append("試験用の入力（ops_test_alert）によるテスト記録です。")
@@ -989,7 +431,7 @@ class AlertCoordinator:
         self._issue_create_failed = False
 
         self._pending_alert_sends: list[dict[str, Any]] = []
-        self._new_alerts_queue: list[tuple[str, dict[str, Any], str, list[tuple[int, str]], str | None]] = []
+        self._new_alerts_queue: list[tuple[str, dict[str, Any], str | None]] = []
         self._pending_prod_detect_state: dict[str, Any] | None = None
         self._pending_log_loss_update: tuple[list[dict[str, Any]], bool] | None = None
         self._pending_account_result: AccountDetectRunResult | None = None
@@ -1030,7 +472,6 @@ class AlertCoordinator:
                     cat=sorted({int(c) for c in alert["categories"]}),
                 )
         alert.pop("pendingDetails", None)
-        alert.pop("pendingServiceLinks", None)
         self._clear_pending_issue_comments(alert["issueKey"])
         self.watch.log(
             f"INFO: issue_closed reply={'own_action' if is_own_action else 'review_done'} issue={alert['issueKey']}"
@@ -1048,7 +489,6 @@ class AlertCoordinator:
                 cat=sorted({int(c) for c in alert["categories"]}),
             )
         alert.pop("pendingDetails", None)
-        alert.pop("pendingServiceLinks", None)
         self._clear_pending_issue_comments(alert["issueKey"])
 
     def _record_issue_read_failure(self, alert: dict[str, Any]) -> None:
@@ -1471,21 +911,12 @@ class AlertCoordinator:
                 deleted.append((alert_id, alert))
 
         for problem, group in (("unreadable", unreadable), ("deleted", deleted)):
-            if not group:
-                continue
-            _, earliest = min(
-                group,
-                key=lambda pair: parse_timestamp(pair[1]["firstNotifiedAt"]),
-            )
-            self._pending_alert_sends.append({
-                "kind": "issue_unreadable",
-                "problem": problem,
-                "alertIds": [aid for aid, _ in group],
-                "firstNotifiedAt": earliest["firstNotifiedAt"],
-                "issueKey": earliest["issueKey"],
-                "isTestAlert": all(a.get("testSource") == "test_alert" for _, a in group),
-                "willAutoStop": any(a.get("willAutoStop") for _, a in group),
-            })
+            for alert_id, _ in group:
+                self._pending_alert_sends.append({
+                    "kind": "issue_unreadable",
+                    "problem": problem,
+                    "alertId": alert_id,
+                })
 
     def _prune_old_alerts_and_would_stop(self, now: datetime) -> None:
         w = self.watch
@@ -1544,18 +975,18 @@ class AlertCoordinator:
         issue_key = f"intrusion-{secrets.token_urlsafe(12)}"
         categories = sorted({f.category for f in findings})
         earliest_occurred = min(f.occurred_at for f in findings)
+        item_count = sum(f.count for f in findings)
         stop_eligible = any(f.stop_eligible and f.category in VM_CATEGORIES for f in findings)
         will_auto_stop = stop_eligible and w.cfg.auto_stop and not w.cfg.simulate
-        details_text = build_details_text([f.description for f in findings])
-        service_links = [
-            (f.category, f.service_url)
-            for f in findings
-            if f.category in ACCOUNT_CATEGORIES and f.service_url is not None
-        ]
+        details_text = build_details_text(
+            [(f.occurred_at, f.lines) for f in findings],
+            now=now,
+        )
 
         record: dict[str, Any] = {
             "keys": [f.key for f in findings],
             "categories": categories,
+            "itemCount": item_count,
             "occurredAt": format_utc(earliest_occurred),
             "detectedAt": format_utc(now),
             "stopEligible": stop_eligible,
@@ -1573,12 +1004,11 @@ class AlertCoordinator:
             "readFailures": 0,
             "readFailureNotified": False,
             "pendingDetails": details_text,
-            "pendingServiceLinks": [[cat, url] for cat, url in service_links],
         }
         if test_source is not None:
             record["testSource"] = test_source
 
-        self._new_alerts_queue.append((alert_id, record, details_text, service_links, test_alert_value))
+        self._new_alerts_queue.append((alert_id, record, test_alert_value))
 
     def _acked_finding_keys(self) -> set[str]:
         keys: set[str] = set()
@@ -1679,7 +1109,7 @@ class AlertCoordinator:
                             key=cls.key,
                             category=cls.category,
                             occurred_at=cls.occurred_at,
-                            description=cls.description,
+                            lines=cls.lines,
                             stop_eligible=cls.stop_eligible,
                         )
                     )
@@ -1711,9 +1141,10 @@ class AlertCoordinator:
                                 key=cand.key,
                                 category=cand.category,
                                 occurred_at=cand.occurred_at,
-                                description=cand.description,
+                                lines=cand.lines,
                                 stop_eligible=cand.stop_eligible,
                                 service_url=cand.service_url,
+                                count=cand.count,
                             )
                         )
                     except Exception as exc:
@@ -1737,7 +1168,7 @@ class AlertCoordinator:
                 key=f"test-alert:{w.cfg.test_alert}",
                 category=1,
                 occurred_at=now,
-                description="試験用の入力（ops_test_alert）によるテスト検知",
+                lines=("試験用の入力（ops_test_alert）によるテスト通知",),
                 stop_eligible=True,
                 service_url=None,
             )
@@ -1825,7 +1256,7 @@ class AlertCoordinator:
             snapshot_issue_events = list(w._queued_issue_events)
             if has_new_alerts:
                 alerts = w.state.setdefault("alerts", {})
-                for alert_id, record, _, _, test_alert_value in self._new_alerts_queue:
+                for alert_id, record, test_alert_value in self._new_alerts_queue:
                     alerts[alert_id] = record
                     queue_intrusion_issue_update(
                         w.state,
@@ -1899,7 +1330,7 @@ class AlertCoordinator:
                 self._pending_prod_detect_state = None
                 self._pending_log_loss_update = None
                 self._clear_account_detect_state = False
-                for alert_id, _, _, _, _ in self._new_alerts_queue:
+                for alert_id, _, _ in self._new_alerts_queue:
                     self._send_first_notification(alert_id, now)
                 self._new_alerts_queue.clear()
         self._pending_account_result = None
@@ -2000,7 +1431,6 @@ class AlertCoordinator:
                     now=now,
                     guard_names=g_names,
                     removed_roles=g_roles,
-                    detected_at=now,
                     issue_url=w._issue_url_for("guard_permission"),
                 )
                 if w.send_slack(text, notice="guard_permission"):
@@ -2047,19 +1477,16 @@ class AlertCoordinator:
         issue_url = self._create_alert_issue(alert, now)
 
         details_text = alert.get("pendingDetails", "")
-        raw_links = alert.get("pendingServiceLinks") or []
-        service_links = [(int(pair[0]), str(pair[1])) for pair in raw_links]
 
         first_line, blocks = format_intrusion_first_slack(
             w.cfg,
             now=now,
             categories=alert["categories"],
-            detected_at=parse_timestamp(alert["detectedAt"]),
             details_text=details_text,
             stop_eligible=alert["stopEligible"],
             will_auto_stop=alert["willAutoStop"],
+            item_count=alert["itemCount"],
             is_test_alert=alert.get("testSource") == "test_alert",
-            service_links=service_links,
             issue_url=issue_url,
         )
         is_test_alert = alert.get("testSource") == "test_alert"
@@ -2078,7 +1505,6 @@ class AlertCoordinator:
             else:
                 alert["stage"] = "waiting_link"
             alert.pop("pendingDetails", None)
-            alert.pop("pendingServiceLinks", None)
             queue_intrusion_issue_update(
                 w.state,
                 alert,
@@ -2104,6 +1530,9 @@ class AlertCoordinator:
         text = format_issue_link_slack(
             w.cfg,
             now=now,
+            categories=alert["categories"],
+            occurred_at=parse_timestamp(alert["occurredAt"]),
+            item_count=alert["itemCount"],
             first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
             issue_url=issue_url,
             stop_eligible=alert["stopEligible"],
@@ -2138,6 +1567,11 @@ class AlertCoordinator:
 
         text = format_intrusion_second_slack(
             w.cfg,
+            now=now,
+            categories=alert["categories"],
+            occurred_at=parse_timestamp(alert["occurredAt"]),
+            item_count=alert["itemCount"],
+            first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
             link_sent_at=parse_timestamp(alert["linkSentAt"]),
             issue_url=issue_url,
             will_auto_stop=alert["willAutoStop"],
@@ -2166,7 +1600,11 @@ class AlertCoordinator:
         text = format_auto_stop_requested_slack(
             w.cfg,
             now=now,
+            categories=alert["categories"],
+            occurred_at=parse_timestamp(alert["occurredAt"]),
+            item_count=alert["itemCount"],
             first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
+            stop_requested_at=parse_timestamp(alert["stopRequestedAt"]),
             issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"]),
             is_test_alert=alert.get("testSource") == "test_alert",
             will_auto_stop=alert["willAutoStop"],
@@ -2185,6 +1623,10 @@ class AlertCoordinator:
         text = format_stop_not_completed_slack(
             w.cfg,
             now=now,
+            categories=alert["categories"],
+            occurred_at=parse_timestamp(alert["occurredAt"]),
+            item_count=alert["itemCount"],
+            first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
             stop_requested_at=parse_timestamp(alert["stopRequestedAt"]),
             vm_status=vm_status,
             issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"]),
@@ -2206,7 +1648,13 @@ class AlertCoordinator:
         text = format_vm_stopped_slack(
             w.cfg,
             now=now,
+            categories=alert["categories"],
+            occurred_at=parse_timestamp(alert["occurredAt"]),
+            item_count=alert["itemCount"],
+            first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
+            stopped_at=parse_timestamp(alert["stoppedAt"]),
             vm_status=vm_status,
+            issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"]),
             is_test_alert=alert.get("testSource") == "test_alert",
             will_auto_stop=alert["willAutoStop"],
         )
@@ -2219,22 +1667,28 @@ class AlertCoordinator:
         alerts = w.state.get("alerts")
         if not isinstance(alerts, dict):
             return
-        target_ids = [
-            aid
-            for aid in item["alertIds"]
-            if aid in alerts and not alerts[aid].get("readFailureNotified")
-        ]
-        if not target_ids:
+        alert = alerts.get(item["alertId"])
+        if not isinstance(alert, dict):
             return
+        if alert.get("readFailureNotified") or alert.get("firstNotifiedAt") is None:
+            return
+        stop_requested_at = (
+            parse_timestamp(alert["stopRequestedAt"])
+            if alert.get("stopRequestedAt") is not None
+            else None
+        )
         text = format_issue_unreadable_slack(
             w.cfg,
             now=now,
-            first_notified_at=parse_timestamp(item["firstNotifiedAt"]),
+            categories=alert["categories"],
+            occurred_at=parse_timestamp(alert["occurredAt"]),
+            item_count=alert["itemCount"],
+            first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
             problem=item["problem"],
-            issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, item["issueKey"]),
-            is_test_alert=item["isTestAlert"],
-            will_auto_stop=item["willAutoStop"],
+            issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"]),
+            stop_requested_at=stop_requested_at,
+            is_test_alert=alert.get("testSource") == "test_alert",
+            will_auto_stop=alert["willAutoStop"],
         )
         if w.send_slack(text):
-            for aid in target_ids:
-                alerts[aid]["readFailureNotified"] = True
+            alert["readFailureNotified"] = True

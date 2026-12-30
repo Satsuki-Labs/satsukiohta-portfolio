@@ -26,14 +26,14 @@ from account_detect import (
     parse_account_detect_env,
     strip_cloudflare_entry,
 )
-from alerts import (
+from decide import StateConflictError, handle_request, parse_env, parse_notify
+from issues import format_utc
+from messages import (
     format_account_gap_slack,
     format_account_token_expiry_slack,
     format_guard_permission_slack,
     format_intrusion_first_slack,
 )
-from decide import StateConflictError, handle_request, parse_env, parse_notify
-from issues import format_utc
 
 NOW = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
 
@@ -1484,18 +1484,20 @@ class AccountDetectWorkflowTest(unittest.TestCase):
         )
         expected_gap = """<!channel> ⚠️ *[ops-watch] Google Cloud、Cloudflare での権限・設定の変更を検知できていません*
 
-Google Cloud、Cloudflare の権限や設定の変更を確かめられません（Google Cloud: 認証に失敗した（HTTP 403）、Cloudflare: 30 分以上読み取れない）。その間に変更があっても、通知は届きません。自動では何もしていません。
-トークンや権限を変えた覚えがなければ、アカウントを乗っ取られたおそれがあるので、急いで対応してください。覚えがあれば、今日中に対応してください。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• Google Cloud：認証に失敗した（HTTP 403）
+• Cloudflare：30 分以上読み取れない
+• 確認できない間の変更は、通知されない
 
-```
-日時: 2026-12-28 22:15 JST
-対象: Google Cloud、Cloudflare
-状態: 検知できていない（Google Cloud: 認証に失敗した（HTTP 403）、Cloudflare: 30 分以上読み取れない）
-行ったこと: 通知のみ
-Issue: 未作成（この通知の後に作る）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（トークンや権限を変えていないなら急ぎ。自分で変えたなら 12/28 中）*
+• トークンや権限を変えた覚えがない、わからない → 乗っ取りのおそれがある。急ぎで Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
+• トークンや権限を自分で変えた → 12/28 中に Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
+
+*自動の処理*
+• なし
+
+*詳細*
+• 通知：12/28 22:15"""
         self.assertEqual(gap_msg, expected_gap)
 
         # 止める仕組みの権限削除通知の文面
@@ -1504,23 +1506,24 @@ Issue: 未作成（この通知の後に作る）
             now=NOW,
             guard_names=["ops-watch", "billing-guard"],
             removed_roles=["カスタムロール", "roles/billing.viewer"],
-            detected_at=NOW,
         )
         expected_guard = """<!channel> ⚠️ *[ops-watch] billing-guard、ops-watch の権限が外されました*
 
-費用や侵入に備えて止める仕組みから、権限が外されています。
-`billing-guard`: 費用が上限に達しても、prod の課金を止められないおそれがあります。
-`ops-watch`: サイトの障害からの復旧、侵入やアカウントの変更の検知、返事がないときの VM の自動停止ができないおそれがあります。
-自動では何もしていません。急ぎで確認してください。自分の作業なら、権限を元に戻してください。身に覚えがなければアカウントを乗っ取られたおそれがあるので、<https://myaccount.google.com/device-activity|Google アカウント（お使いのデバイス）> で、見覚えのないデバイスからログアウトした後、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• 外された権限：roles/billing.viewer、カスタムロール
+• `billing-guard`：費用が上限に達しても、prod の課金を止められないおそれ
+• `ops-watch`：サイトの障害からの復旧、見覚えのない操作の通知、答えがないときの VM の自動停止ができないおそれ
 
-```
-日時: 2026-12-28 22:15 JST
-対象: billing-guard、ops-watch
-状態: 権限の削除（roles/billing.viewer、カスタムロール。検知: 2026-12-28 22:15 JST）
-行ったこと: 通知のみ
-Issue: 未作成（この通知の後に作る）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（急ぎ）*
+• 自分が外した → 作業の後に、外した権限を元に戻す
+• 外していない、わからない → <https://myaccount.google.com/device-activity|Google アカウントの「お使いのデバイス」> で、見覚えのないデバイスからログアウトする
+• ログアウトした後 → Claude のスレッドに「この通知を調べて。権限も元に戻したい」と書き、この通知を貼る
+
+*自動の処理*
+• なし
+
+*詳細*
+• 通知：12/28 22:15"""
         self.assertEqual(guard_msg, expected_guard)
 
         # Google Cloud のアカウント変更通知リンク名
@@ -1528,17 +1531,16 @@ Issue: 未作成（この通知の後に作る）
             cfg,
             now=NOW,
             categories=[5],
-            detected_at=NOW,
-            details_text="・テスト",
+            details_text="• テスト",
             stop_eligible=False,
             will_auto_stop=False,
-            service_links=[(5, "https://myaccount.google.com/device-activity")],
+            item_count=1,
             issue_url="https://github.com/example-org/example-ops/issues/1",
         )
         self.assertIn(
-            "見覚えのないセッションをログアウトするか、端末を削除してください："
-            "<https://myaccount.google.com/device-activity|Google アカウント（お使いのデバイス → ログアウト）>",
-            gcp_blocks[0]["text"]["text"],
+            "変更していない、わからない → "
+            "<https://myaccount.google.com/device-activity|Google アカウントの「お使いのデバイス」> で、見覚えのないデバイスからログアウトする。Issue は閉じない",
+            gcp_blocks[2]["text"]["text"],
         )
 
         # トークン期限文面
@@ -1546,19 +1548,20 @@ Issue: 未作成（この通知の後に作る）
         cf_tok_msg = format_account_token_expiry_slack(
             cfg, now=NOW, token_kind="cloudflare", expires_at=exp_at
         )
-        expected_cf_tok = """<!channel> ⚠️ *[ops-watch] Cloudflare の API トークンの期限まで 7 日を切りました（期限: 2027-01-03）*
+        expected_cf_tok = """<!channel> ⚠️ *[ops-watch] Cloudflare の API トークンの期限まで 7 日を切りました*
 
-Cloudflare の監査ログを読む API トークンの有効期限まで 7 日を切りました（期限: 2027-01-03 09:00 JST）。自動更新は行っていません。
-2027-01-03 までに対応してください（期限切れ後は作り直しが必要です）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• `ops-watch` が Cloudflare の監査ログを読む API トークンが、1/3 9:00 に切れる
+• 切れると Cloudflare の設定の変更を通知できなくなる
 
-```
-日時: 2026-12-28 22:15 JST
-対象: ops-watch / Cloudflare の API トークン（設定ファイル: ops-notify.json）
-状態: 有効期限まで 7 日未満（期限: 2027-01-03 09:00 JST）
-行ったこと: 自動更新なし（通知のみ）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（1/3 9:00 まで）*
+• Claude のスレッドに「トークンの更新を手伝って」と書き、この通知を貼る
+
+*自動の処理*
+• なし
+
+*詳細*
+• 通知：12/28 22:15"""
         self.assertEqual(cf_tok_msg, expected_cf_tok)
 
     def test_静かな回は1時間たつまで状態を書かず締め切り超過時は途中位置をresumeFromに残し別ソースを続ける(self):
@@ -1948,7 +1951,7 @@ Cloudflare の監査ログを読む API トークンの有効期限まで 7 日�
             key="acct:invalid-cat",
             category=99,
             occurred_at=NOW,
-            description="不正なカテゴリの検知",
+            lines=("不正なカテゴリの検知",),
             stop_eligible=False,
             service_url="https://example.invalid/console",
         )
@@ -1956,7 +1959,7 @@ Cloudflare の監査ログを読む API トークンの有効期限まで 7 日�
             key="acct:valid-1",
             category=9,
             occurred_at=NOW,
-            description="12/28 22:15 Tailscale：端末の追加（tailnet）1 件",
+            lines=("Tailscale：端末の追加（tailnet）1 件",),
             stop_eligible=False,
             service_url="https://console.tailscale.com/admin/machines",
         )

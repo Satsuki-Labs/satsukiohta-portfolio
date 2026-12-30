@@ -12,6 +12,12 @@ import requests
 
 from alerts import (
     Finding,
+    validate_alerts_state,
+)
+from decide import StateConflictError, Watch, handle_request, parse_env
+from issues import IssueDeletedError, format_utc
+import main
+from messages import (
     format_auto_stop_requested_slack,
     format_intrusion_first_slack,
     format_intrusion_second_slack,
@@ -19,11 +25,7 @@ from alerts import (
     format_issue_unreadable_slack,
     format_stop_not_completed_slack,
     format_vm_stopped_slack,
-    validate_alerts_state,
 )
-from decide import StateConflictError, Watch, handle_request, parse_env
-from issues import IssueDeletedError, format_utc
-import main
 
 NOW = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
 EGRESS_SA = "egress-guard@example-admin.iam.gserviceaccount.com"
@@ -288,7 +290,7 @@ def vm_finding(key: str = "login-1", desc: str = "unknown ssh login", *, categor
         key=key,
         category=category,
         occurred_at=NOW - timedelta(minutes=1),
-        description=desc,
+        lines=(desc,),
         stop_eligible=stop_eligible,
     )
 
@@ -306,14 +308,14 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertEqual((len(a.slack_messages), a.stop_calls, len(a.issues)), (1, 0, 1))
         blocks = a.slack_messages[0][2]
         self.assertIsNotNone(blocks)
-        self.assertEqual(len(blocks), 2)
-        first_body = blocks[0]["text"]["text"]
+        self.assertEqual(len(blocks), 3)
+        first_body = blocks[2]["text"]["text"]
         self.assertIn("<https://github.com/example-org/example-ops/issues/1|この通知の Issue>", first_body)
         self.assertIn(
             "<https://console.cloud.google.com/compute/instancesDetail/zones/us-west1-b/instances/example-web?project=example-prod|Google Cloud のコンソール>",
             first_body,
         )
-        self.assertIn("自分の操作なら、この Issue を閉じてください。", a.issues[0]["body"])
+        self.assertIn("- 自分の操作 → この Issue を閉じる", a.issues[0]["body"])
         self.assertIn("検知しました。1 通目の通知を送信します。", a.issues[0]["body"])
         self.assertNotIn("1 通目の通知:", a.issues[0]["body"])
         self.assertTrue(any("1 通目の通知を送信しました。" in c for c in a.issues[0]["comments"]))
@@ -334,14 +336,14 @@ class OpsWatchAlertsTest(unittest.TestCase):
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual((a.stop_calls, len(a.slack_messages)), (1, 3))
-        self.assertIn("停止を要求しました", a.slack_messages[2][1])
+        self.assertIn("prod の VM を自動停止しています（完了は確認中）", a.slack_messages[2][1])
 
         # 次の実行：VM が TERMINATED なら停止確認を通知
         a.advance(minutes=5)
         a.vm_status = "TERMINATED"
         self.assertEqual(a.run(), 200)
         self.assertEqual((a.stop_calls, len(a.slack_messages)), (1, 4))
-        self.assertIn("停止を確認しました（自動停止）", a.slack_messages[3][1])
+        self.assertIn("prod の VM の自動停止が完了しました", a.slack_messages[3][1])
         self.assertEqual(a.issues[0]["state"], "open")
 
     # Issue を作れないと、リンクなしですぐに送り、時間がたっても停止しない。
@@ -351,9 +353,10 @@ class OpsWatchAlertsTest(unittest.TestCase):
         a.create_issue_error = make_http_error(503)
         self.assertEqual(a.run(detectors=(lambda api, now: [vm_finding()],)), 500)
         self.assertEqual((len(a.slack_messages), len(a.issues), a.stop_calls, a.pings), (1, 0, 0, 0))
-        first_body = a.slack_messages[0][2][0]["text"]["text"]
-        self.assertIn("Issue を作れなかったため、返事はまだ受け取れません", first_body)
-        self.assertIn("Issue: 未作成（作成できたら、リンクを知らせる）", first_body)
+        first_head = a.slack_messages[0][2][0]["text"]["text"]
+        first_body = a.slack_messages[0][2][2]["text"]["text"]
+        self.assertIn("【自動停止は保留中】", first_head)
+        self.assertIn("Issue を作れなかった。作成できたら、リンクを通知する", first_body)
         aid = first_alert_id(a)
         self.assertEqual(a.state["alerts"][aid]["stage"], "waiting_link")
         self.assertIsNone(a.state["alerts"][aid]["linkSentAt"])
@@ -369,7 +372,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual((len(a.issues), len(a.slack_messages), a.stop_calls), (1, 2, 0))
-        self.assertIn("返事に使う Issue を作成しました", a.slack_messages[1][1])
+        self.assertIn("Issue を作成しました", a.slack_messages[1][1])
         self.assertIn("<https://github.com/example-org/example-ops/issues/1|この通知の Issue>", a.slack_messages[1][1])
         self.assertTrue(any("Issue のリンクを知らせました。" in c for c in a.issues[0]["comments"]))
         self.assertEqual(a.state["alerts"][aid]["stage"], "waiting_second")
@@ -492,7 +495,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
                 self.assertEqual(a.run(), 500)
                 self.assertEqual((a.stop_calls, len(a.slack_messages), a.pings), (0, 3, pings_before))
                 self.assertIn("Issue を確認できません", a.slack_messages[2][1])
-                self.assertIn("を 2 回続けて確認できませんでした", a.slack_messages[2][1])
+                self.assertIn("この通知の Issue を、2 回続けて読めなかった", a.slack_messages[2][1])
                 self.assertTrue(a.state["alerts"][aid]["readFailureNotified"])
 
                 # 3 回目の失敗：再通知しない、停止しない
@@ -625,7 +628,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertEqual(a.run(), 200)
         self.assertEqual((len(a.issues), a.create_issue_calls, a.find_issue_calls, len(a.slack_messages)), (1, 1, 1, 1))
         self.assertEqual(a.state["issues"][issue_key]["number"], 1)
-        self.assertIn("<https://github.com/example-org/example-ops/issues/1|この通知の Issue>", a.slack_messages[0][2][0]["text"]["text"])
+        self.assertIn("<https://github.com/example-org/example-ops/issues/1|この通知の Issue>", a.slack_messages[0][2][2]["text"]["text"])
 
     # 停止の対象でない通知と、停止した後の通知も、閉じたら記録する
     def test_停止対象外の通知と停止後の通知も一覧取得で閉じたことを記録する(self):
@@ -635,7 +638,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
             key="gh-1",
             category=7,
             occurred_at=NOW,
-            description="branch protection changed",
+            lines=("branch protection changed",),
             stop_eligible=False,
             service_url="https://github.com/settings/security",
         )
@@ -698,7 +701,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         b.run(detectors=(lambda api, now: [vm_finding()],))
         b.advance(minutes=5)
         b.run(env_off)
-        self.assertIn("自動では停止しません", b.slack_messages[1][1])
+        self.assertIn("自動では停止しない", b.slack_messages[1][1])
         b.advance(minutes=5)
         self.assertEqual(b.run(env_off), 200)
         self.assertEqual((b.stop_calls, len(b.state["wouldStop"])), (0, 1))
@@ -759,7 +762,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         for _ in range(2):
             a.advance(minutes=5)
             a.run()
-        self.assertIn("を 2 回続けて確認できませんでした", a.slack_messages[-1][1])
+        self.assertIn("この通知の Issue を、2 回続けて読めなかった", a.slack_messages[-1][1])
 
         a.get_issue_error = None
         a.delete_issue_externally(1)
@@ -841,7 +844,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         a.advance(minutes=5)
         self.assertEqual(a.run(), 500)
         self.assertEqual(a.stop_calls, 2)
-        not_stopped_msgs = [m for _, m, _ in a.slack_messages if "止まっていません" in m]
+        not_stopped_msgs = [m for _, m, _ in a.slack_messages if "停止していません" in m]
         self.assertEqual(len(not_stopped_msgs), 1)
 
         # さらに 5 分後：再試行が受け付けられても要求通知を重ねず、未停止通知も送り直さない
@@ -965,7 +968,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertNotIn("<https://evil.example|click>", text)
         self.assertIn("&lt;!channel&gt;", text)
         self.assertIn("&lt;https://evil.example|click&gt;", text)
-        self.assertIn("ほか ", text)
+        self.assertIn("• ほか ", text)
         self.assertLessEqual(len(text), 3000)
         self.assertLessEqual(len(text), 1500)
 
@@ -989,15 +992,16 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertNotIn("直近 24 時間の VM への操作", issue_text)
         self.assertTrue(
             a.issues[0]["body"].startswith(
-                "自分の操作なら、この Issue を閉じてください。違うか、わからなければ、閉じずに Slack の通知の手順を進めてください。\n"
-                "調査が終わって閉じるときは、閉じる理由に「not planned」を選んでください。\n"
+                "- 自分の操作 → この Issue を閉じる\n"
+                "- 違うか、わからない → 閉じずに、Slack の通知の対応を進める\n"
+                "- 調査が終わった → 閉じる理由に「not planned」を選んで閉じる\n"
             )
         )
 
-        # record 時は 2 文を書かない
+        # record 時は 3 行を書かない
         b = FakeApi()
         b.run(ENV | {"MODE": "record", "AUTO_STOP": "false"}, detectors=(lambda api, now: [vm_finding()],))
-        self.assertNotIn("自分の操作なら、この Issue を閉じてください。", b.issues[0]["body"])
+        self.assertNotIn("- 自分の操作 → この Issue を閉じる", b.issues[0]["body"])
 
     def test_ops_test_alertとsimulateと静かな実行と環境変数検証(self):
         env_test = ENV | {"AUTO_STOP": "false", "TEST_ALERT": "trial-1"}
@@ -1006,7 +1010,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertEqual((len(a.slack_messages), len(a.issues)), (1, 1))
         self.assertIn("🧪 *[ops-watch / テスト]", a.slack_messages[0][1])
         self.assertIn("[ops-watch / テスト]", a.issues[0]["title"])
-        self.assertIn("自分の操作なら、この Issue を閉じてください。", a.issues[0]["body"])
+        self.assertIn("- 自分の操作 → この Issue を閉じる", a.issues[0]["body"])
 
         # 同じ値では 2 回目を作らない
         a.advance(minutes=1)
@@ -1022,7 +1026,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         sim_env = ENV | {"MODE": "simulate", "AUTO_STOP": "false"}
         s = FakeApi()
         s.run(sim_env, detectors=(lambda api, now: [vm_finding()],))
-        self.assertIn("自分の操作なら、この Issue を閉じてください。", s.issues[0]["body"])
+        self.assertIn("- 自分の操作 → この Issue を閉じる", s.issues[0]["body"])
         s.advance(minutes=5)
         s.run(sim_env)
         s.advance(minutes=5)
@@ -1052,6 +1056,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         base_rec = {
             "keys": ["k1"],
             "categories": [1],
+            "itemCount": 1,
             "occurredAt": format_utc(NOW),
             "detectedAt": format_utc(NOW),
             "stopEligible": True,
@@ -1071,13 +1076,23 @@ class OpsWatchAlertsTest(unittest.TestCase):
         }
         validate_alerts_state({"alerts": {"alert_token_01234567": base_rec}})
 
-        for missing_key in ("linkSentAt", "readableSince", "readFailures", "readFailureNotified", "closedReviewAt"):
+        for missing_key in (
+            "itemCount",
+            "linkSentAt",
+            "readableSince",
+            "readFailures",
+            "readFailureNotified",
+            "closedReviewAt",
+        ):
             bad = deepcopy(base_rec)
             del bad[missing_key]
             with self.assertRaises(ValueError):
                 validate_alerts_state({"alerts": {"alert_token_01234567": bad}})
 
         for field_name, bad_val in (
+            ("itemCount", 0),
+            ("itemCount", True),
+            ("itemCount", "1"),
             ("readFailures", True),
             ("readFailures", -1),
             ("readFailureNotified", 1),
@@ -1148,164 +1163,246 @@ class OpsWatchAlertsTest(unittest.TestCase):
             cfg,
             now=NOW,
             categories=[1],
-            detected_at=NOW,
-            details_text="・テスト",
+            details_text="• テスト",
             stop_eligible=True,
             will_auto_stop=True,
+            item_count=1,
             issue_url=issue_url,
         )
-        expected1 = f"""<!channel> 🚨 *[ops-watch] prod の VM で見覚えのない変更・ログインを検知しました*
+        self.assertEqual(len(blocks1), 3)
+        self.assertEqual(
+            blocks1[0]["text"]["text"],
+            "<!channel> 🚨 *[ops-watch] prod の VM で見覚えのないログインを検知しました*\n\n*起きたこと*",
+        )
+        self.assertEqual(blocks1[1]["text"]["text"], "• テスト")
+        self.assertIs(blocks1[1]["text"]["verbatim"], True)
+        self.assertEqual(
+            blocks1[2]["text"]["text"],
+            f"""*対応（急ぎ。22:25 ごろに VM を自動停止）*
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（自動停止も取り消される）
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
 
-prod の VM で、見覚えのない変更またはログインを検知しました（下の検知内容を確認してください）。まだ VM は停止していません。2026-12-28 22:25 JST ごろまでにこの通知の Issue が閉じられなければ、prod の VM を自動で停止します。
-急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、<{console}|Google Cloud のコンソール> を開いて prod の VM を停止してください。
+*自動の処理*
+• VM はまだ停止していない
+• 22:25 ごろまでに Issue が閉じられなければ、VM を停止する
 
-```
-日時: 2026-12-28 22:15 JST
-対象: example-prod / us-west1-b / example-web
-状態: prod の VM へのログイン（検知: 2026-12-28 22:15 JST）
-行ったこと: 通知のみ（返事がなければ 2026-12-28 22:25 JST ごろに自動停止）
-Issue: {issue_url}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
-        self.assertEqual(blocks1[0]["text"]["text"], expected1)
+*詳細*
+• 通知：12/28 22:15""",
+        )
 
         # 1b. B 1〜4・1 通目（Issue 作成失敗・自動停止有効）
         _, blocks1_fail = format_intrusion_first_slack(
             cfg,
             now=NOW,
             categories=[1],
-            detected_at=NOW,
-            details_text="・テスト",
+            details_text="• テスト",
             stop_eligible=True,
             will_auto_stop=True,
+            item_count=1,
             issue_url=None,
         )
-        expected1_fail = f"""<!channel> 🚨 *[ops-watch] prod の VM で見覚えのない変更・ログインを検知しました*
+        self.assertEqual(
+            blocks1_fail[0]["text"]["text"],
+            "<!channel> 🚨 *[ops-watch] 【自動停止は保留中】prod の VM で見覚えのないログインを検知しました*\n\n*起きたこと*",
+        )
+        self.assertEqual(
+            blocks1_fail[2]["text"]["text"],
+            f"""*対応（急ぎ。Issue のリンクを通知するまで、VM は自動では停止しない）*
+• 自分がログインした → 今は何もしなくてよい
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
 
-prod の VM で、見覚えのない変更またはログインを検知しました（下の検知内容を確認してください）。Issue のリンクを知らせるまで、prod の VM は自動では停止しません。
-急ぎで確認してください。Issue を作れなかったため、返事はまだ受け取れません（作成できたら、別の投稿でリンクを知らせます）。自分の操作でないか、わからなければ、<{console}|Google Cloud のコンソール> を開いて prod の VM を停止してください。
+*自動の処理*
+• VM はまだ停止していない
+• Issue を作れなかった。作成できたら、リンクを通知する（自分のログインのときだけ、その Issue を閉じる）
+• 自動停止までの 10 分は、リンクを通知した時刻から数える
 
-```
-日時: 2026-12-28 22:15 JST
-対象: example-prod / us-west1-b / example-web
-状態: prod の VM へのログイン（検知: 2026-12-28 22:15 JST）
-行ったこと: 通知のみ（Issue のリンクを知らせるまで自動では停止しない）
-Issue: 未作成（作成できたら、リンクを知らせる）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
-        self.assertEqual(blocks1_fail[0]["text"]["text"], expected1_fail)
+*詳細*
+• 通知：12/28 22:15""",
+        )
 
         # 2. 2 通目（自動停止あり・なし）
         msg2_on = format_intrusion_second_slack(
-            cfg, link_sent_at=NOW, issue_url=issue_url, will_auto_stop=True
+            cfg,
+            now=NOW + timedelta(minutes=5),
+            categories=[1],
+            occurred_at=NOW - timedelta(minutes=1),
+            item_count=1,
+            first_notified_at=NOW,
+            link_sent_at=NOW,
+            issue_url=issue_url,
+            will_auto_stop=True,
         )
         self.assertEqual(
             msg2_on,
-            "<!channel> 🚨 *[ops-watch] 【再通知】見覚えのない変更・ログインへの返事がありません*\n\n"
-            "2026-12-28 22:15 JST の通知から約 5 分経過しましたが、返事がありません。2026-12-28 22:25 JST ごろまでにこの通知の Issue が閉じられなければ、prod の VM を自動で停止します。\n"
-            f"急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、<{console}|Google Cloud のコンソール> を開いて prod の VM を停止してください。",
+            f"""<!channel> 🚨 *[ops-watch] 【再通知】22:25 ごろに prod の VM を自動停止します*
+
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• 自分のログインかどうか、まだ答えがない（Issue が開いたまま）
+
+*対応（急ぎ。22:25 ごろに VM を自動停止）*
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（自動停止も取り消される）
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• VM はまだ停止していない
+• 22:25 ごろまでに Issue が閉じられなければ、VM を停止する
+
+*詳細*
+• 通知：12/28 22:20""",
         )
         msg2_off = format_intrusion_second_slack(
-            cfg, link_sent_at=NOW, issue_url=issue_url, will_auto_stop=False
+            cfg,
+            now=NOW + timedelta(minutes=5),
+            categories=[1],
+            occurred_at=NOW - timedelta(minutes=1),
+            item_count=1,
+            first_notified_at=NOW,
+            link_sent_at=NOW,
+            issue_url=issue_url,
+            will_auto_stop=False,
         )
         self.assertEqual(
             msg2_off,
-            "<!channel> 🚨 *[ops-watch] 【再通知】見覚えのない変更・ログインへの返事がありません*\n\n"
-            "2026-12-28 22:15 JST の通知から約 5 分経過しましたが、返事がありません。自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。\n"
-            f"急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、<{console}|Google Cloud のコンソール> を開いて prod の VM を停止してください。",
+            f"""<!channel> 🚨 *[ops-watch] 【再通知】【自動停止なし】prod の VM で見覚えのないログインがありました*
+
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• 自分のログインかどうか、まだ答えがない（Issue が開いたまま）
+
+*対応（急ぎ。VM は自動では停止しない）*
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• VM は停止していない（自動停止が無効）
+
+*詳細*
+• 通知：12/28 22:20""",
         )
 
-        # 3. B 5〜9（作成成功・作成失敗）
+        # 3. B 5〜9（作成成功）
         _, blocks3 = format_intrusion_first_slack(
             cfg,
             now=NOW,
             categories=[7],
-            detected_at=NOW,
-            details_text="・テスト",
+            details_text="• テスト",
             stop_eligible=False,
             will_auto_stop=False,
-            service_links=[(7, "https://github.com/settings/security")],
+            item_count=1,
             issue_url=issue_url,
         )
-        expected3 = f"""<!channel> 🚨 *[ops-watch] アカウントの権限・重要な設定が変更されました*
+        self.assertEqual(
+            blocks3[0]["text"]["text"],
+            "<!channel> 🚨 *[ops-watch] アカウントの権限・重要な設定が変更されました*\n\n*起きたこと*",
+        )
+        self.assertEqual(
+            blocks3[2]["text"]["text"],
+            f"""*対応（急ぎ。自動では元に戻らない）*
+• 自分が変更した → <{issue_url}|この通知の Issue> を閉じる
+• 変更していない、わからない → <https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）。Issue は閉じない
+• ログアウトした後 → Claude のスレッドに「この通知を調べて。変更の取り消しも手伝って」と書き、この通知を貼る
 
-各サービスのアカウントで、権限や重要な設定の変更を検知しました（下の検知内容を確認してください）。自動停止は行っていません（prod の VM を止めても防げないため）。
-急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。違えば、次の画面で、見覚えのないセッションをログアウトするか、端末を削除してください：<https://github.com/settings/security|GitHub（See more → Revoke session）>
+*自動の処理*
+• なし
 
-```
-日時: 2026-12-28 22:15 JST
-対象: GitHub の権限・設定の変更
-状態: 権限・設定の変更を検知（検知: 2026-12-28 22:15 JST）
-行ったこと: 通知のみ（自動停止の対象外）
-Issue: {issue_url}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
-        self.assertEqual(blocks3[0]["text"]["text"], expected3)
+*詳細*
+• 通知：12/28 22:15""",
+        )
 
-        # 4. 自動停止要求
-        expected4 = f"""<!channel> 🚨 *[ops-watch] 返事がなかったため、prod の VM の停止を要求しました*
+        # 4. 自動停止を始めた
+        expected4 = f"""<!channel> 🚨 *[ops-watch] prod の VM を自動停止しています（完了は確認中）*
 
-2026-12-28 22:15 JST の通知に返事がなかったため、prod の VM の停止を要求しました。停止できたかは約 5 分以内に投稿します（自動では起動しません）。
-急ぎで対応してください。侵入の疑いがあるため起動せず、まず Claude のスレッドに「この通知を調べて」と書いてこの通知を貼り、残りの手順を進めてください（誤検知とわかったときだけ <{console}|Google Cloud のコンソール> から起動できます）。
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• 自分のログインだという答え（Issue を閉じる）が、22:25 までになかった
 
-```
-日時: 2026-12-28 22:25 JST
-対象: example-prod / us-west1-b / example-web
-状態: 返事なしのため自動停止を要求（初回通知: 2026-12-28 22:15 JST）
-行ったこと: prod の VM の停止を要求済み（約 5 分以内に停止を確認）
-Issue: {issue_url}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（急ぎ）*
+• 自分がログインした → 停止完了の通知が来た後に、<{issue_url}|この通知の Issue> を閉じ、<{console}|Google Cloud のコンソール> で VM を起動する
+• ログインしていない、わからない → VM を起動しない。Issue は閉じない。Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• 22:25 に VM の停止を始めた
+• 停止が完了したかを、約 5 分以内に通知する
+
+*詳細*
+• 通知：12/28 22:25"""
         self.assertEqual(
             format_auto_stop_requested_slack(
-                cfg, now=NOW + timedelta(minutes=10), first_notified_at=NOW, issue_url=issue_url
+                cfg,
+                now=NOW + timedelta(minutes=10),
+                categories=[1],
+                occurred_at=NOW - timedelta(minutes=1),
+                item_count=1,
+                first_notified_at=NOW,
+                stop_requested_at=NOW + timedelta(minutes=10),
+                issue_url=issue_url,
             ),
             expected4,
         )
 
         # 5. 止まっていない
-        expected5 = f"""<!channel> 🚨 *[ops-watch] 停止を要求しましたが、prod の VM が止まっていません*
+        expected5 = f"""<!channel> 🚨 *[ops-watch] 停止を始めたのに、prod の VM が停止していません*
 
-2026-12-28 22:15 JST に停止を要求してから 4 分以上経過しましたが、prod の VM が停止していません（現在の状態: `RUNNING`）。止まるまで 5 分ごとに停止の要求を続けます。
-急ぎで対応してください。<{console}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• 22:25 に VM の停止を始めたが、4 分以上たっても停止していない
+• VM の状態：動いている（RUNNING）
 
-```
-日時: 2026-12-28 22:20 JST
-対象: example-prod / us-west1-b / example-web
-状態: 停止要求から 4 分以上経過後も未停止（要求: 2026-12-28 22:15 JST / VM: RUNNING）
-行ったこと: 5 分ごとに停止要求を継続中
-Issue: {issue_url}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（急ぎ）*
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（停止のやり直しも止まる）
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• 停止するまで、5 分ごとに停止をやり直す
+
+*詳細*
+• 通知：12/28 22:30"""
         self.assertEqual(
             format_stop_not_completed_slack(
                 cfg,
-                now=NOW + timedelta(minutes=5),
-                stop_requested_at=NOW,
+                now=NOW + timedelta(minutes=15),
+                categories=[1],
+                occurred_at=NOW - timedelta(minutes=1),
+                item_count=1,
+                first_notified_at=NOW,
+                stop_requested_at=NOW + timedelta(minutes=10),
                 vm_status="RUNNING",
                 issue_url=issue_url,
             ),
             expected5,
         )
 
-        # 6. Issue を確認できない（読めない・削除・自動停止無効）
-        expected6 = f"""<!channel> 🚨 *[ops-watch] 返事待ちの通知がありますが、Issue を確認できません*
+        # 6. Issue を確認できない（読めない・削除・自動停止後）
+        expected6 = f"""<!channel> 🚨 *[ops-watch] 答え待ちの通知の Issue を確認できません*
 
-返事待ちの通知（2026-12-28 22:15 JST）の Issue を 2 回続けて確認できませんでした。返事を受け取れないため、Issue を確認できるようになるまで prod の VM は自動では停止しません。
-急ぎで確認してください。自分の操作でなければ、<{console}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• この通知の Issue を、2 回続けて読めなかった
 
-```
-日時: 2026-12-28 22:25 JST
-対象: example-prod / us-west1-b / example-web
-状態: 返事待ちの通知あり、Issue を 2 回続けて確認できませんでした
-行ったこと: 通知のみ（Issue を確認できるようになるまで自動では停止しない）
-Issue: {issue_url}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（急ぎ。Issue を確認できるまで、VM は自動では停止しない）*
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（開けなければ、後で閉じる）
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• VM はまだ停止していない
+• Issue を確認できるまで、VM は自動では停止しない
+
+*詳細*
+• 通知：12/28 22:25"""
         self.assertEqual(
             format_issue_unreadable_slack(
                 cfg,
                 now=NOW + timedelta(minutes=10),
+                categories=[1],
+                occurred_at=NOW - timedelta(minutes=1),
+                item_count=1,
                 first_notified_at=NOW,
                 problem="unreadable",
                 issue_url=issue_url,
@@ -1313,42 +1410,97 @@ Issue: {issue_url}
             ),
             expected6,
         )
+        expected6_del = f"""<!channel> 🚨 *[ops-watch] 答え待ちの通知の Issue が削除されています*
+
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• この通知の Issue が削除されていた
+
+*対応（急ぎ。VM は自動では停止しない）*
+• 自分がログインした → 何もしなくてよい
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する
+• Issue を削除した覚えがない → <https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• VM は停止していない
+• Issue が削除されたため、VM は自動では停止しない
+
+*詳細*
+• 通知：12/28 22:25"""
         self.assertEqual(
             format_issue_unreadable_slack(
                 cfg,
                 now=NOW + timedelta(minutes=10),
+                categories=[1],
+                occurred_at=NOW - timedelta(minutes=1),
+                item_count=1,
                 first_notified_at=NOW,
                 problem="deleted",
                 issue_url=issue_url,
                 will_auto_stop=True,
             ),
-            expected6.replace("を 2 回続けて確認できませんでした", "が削除されています")
-            .replace(
-                "返事を受け取れないため、Issue を確認できるようになるまで prod の VM は自動では停止しません。",
-                "返事を受け取れないため、prod の VM は自動では停止しません。",
-            )
-            .replace(
-                "通知のみ（Issue を確認できるようになるまで自動では停止しない）",
-                "通知のみ（Issue が削除されたため自動では停止しない）",
-            ),
+            expected6_del,
         )
 
-        # 7. VM が止まった
+        # 7. VM が止まった（<!channel> なし）
+        expected7 = f"""🚨 *[ops-watch] prod の VM の自動停止が完了しました*
+
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• 22:30 時点で、VM の停止を確認した（TERMINATED）
+• サイトは停止中
+
+*対応（急ぎ）*
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じ、<{console}|Google Cloud のコンソール> で VM を起動する
+• ログインしていない、わからない → VM を起動しない。Issue は閉じない。Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• 自動では起動しない
+
+*詳細*
+• 通知：12/28 22:30"""
         self.assertEqual(
-            format_vm_stopped_slack(cfg, now=NOW, vm_status="TERMINATED"),
-            "🚨 *[ops-watch] prod の VM の停止を確認しました（自動停止）*\n"
-            f"2026-12-28 22:15 JST 時点で状態は `TERMINATED` です。原因を確認するまで起動せず、Claude と残りの手順を進めてください（誤検知とわかったときだけ <{console}|Google Cloud のコンソール> から起動できます）。",
+            format_vm_stopped_slack(
+                cfg,
+                now=NOW + timedelta(minutes=15),
+                categories=[1],
+                occurred_at=NOW - timedelta(minutes=1),
+                item_count=1,
+                first_notified_at=NOW,
+                stopped_at=NOW + timedelta(minutes=15),
+                vm_status="TERMINATED",
+                issue_url=issue_url,
+            ),
+            expected7,
         )
 
         # 8. 後から作成した Issue のリンク通知
-        expected8 = f"""<!channel> 🚨 *[ops-watch] 返事に使う Issue を作成しました*
+        expected8 = f"""<!channel> 🚨 *[ops-watch] 22:30 ごろに prod の VM を自動停止します（Issue を作成しました）*
 
-2026-12-28 22:15 JST の通知の Issue を作成しました。2026-12-28 22:30 JST ごろまでに閉じられなければ、prod の VM を自動で停止します。
-自分の操作のときだけ、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、閉じずに 1 通目の手順を進めてください。"""
+*起きたこと*
+• 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
+• 1 通目のときに作れなかった Issue を、今作成した
+
+*対応（急ぎ。22:30 ごろに VM を自動停止）*
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（自動停止も取り消される）
+• ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
+• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+
+*自動の処理*
+• VM はまだ停止していない
+• 自動停止までの時間は、この通知から数える
+• 22:30 ごろまでに Issue が閉じられなければ、VM を停止する
+
+*詳細*
+• 通知：12/28 22:20"""
         self.assertEqual(
             format_issue_link_slack(
                 cfg,
                 now=NOW + timedelta(minutes=5),
+                categories=[1],
+                occurred_at=NOW - timedelta(minutes=1),
+                item_count=1,
                 first_notified_at=NOW,
                 issue_url=issue_url,
                 stop_eligible=True,
@@ -1358,41 +1510,52 @@ Issue: {issue_url}
         )
 
         # 10. テスト時の先頭行
-        sim_msg = format_vm_stopped_slack(sim_cfg, now=NOW, vm_status="TERMINATED")
+        sim_msg = format_vm_stopped_slack(
+            sim_cfg,
+            now=NOW,
+            categories=[1],
+            occurred_at=NOW - timedelta(minutes=1),
+            item_count=1,
+            first_notified_at=NOW - timedelta(minutes=15),
+            stopped_at=NOW,
+            vm_status="TERMINATED",
+            issue_url=issue_url,
+        )
         self.assertTrue(
             sim_msg.startswith(
-                "🧪 *[ops-watch / テスト] prod の VM の停止を確認しました（自動停止）*\n"
-                "テスト設定（simulate）による通知です。prod の VM の自動停止・リセットは行いません。\n"
+                "🧪 *[ops-watch / テスト] prod の VM の自動停止が完了しました*\n\n"
+                "*起きたこと*\n"
+                "• テスト設定（simulate）の通知。VM の自動停止・強制再起動はしない\n"
             )
         )
         _, test_on_blocks = format_intrusion_first_slack(
             cfg,
             now=NOW,
             categories=[1],
-            detected_at=NOW,
-            details_text="・テスト",
+            details_text="• テスト",
             stop_eligible=True,
             will_auto_stop=True,
+            item_count=1,
             is_test_alert=True,
             issue_url=issue_url,
         )
         self.assertIn(
-            "試験用の入力（ops_test_alert）によるテスト通知です（自動停止が有効なため、実際に prod の VM を停止します）。",
+            "• 試験用の入力（ops_test_alert）によるテスト通知。自動停止が有効なため、実際に VM を停止する",
             test_on_blocks[0]["text"]["text"],
         )
         _, test_off_blocks = format_intrusion_first_slack(
             cfg,
             now=NOW,
             categories=[1],
-            detected_at=NOW,
-            details_text="・テスト",
+            details_text="• テスト",
             stop_eligible=True,
             will_auto_stop=False,
+            item_count=1,
             is_test_alert=True,
             issue_url=issue_url,
         )
         self.assertIn(
-            "試験用の入力（ops_test_alert）によるテスト通知です（自動停止は無効です）。",
+            "• 試験用の入力（ops_test_alert）によるテスト通知。自動停止は無効",
             test_off_blocks[0]["text"]["text"],
         )
 

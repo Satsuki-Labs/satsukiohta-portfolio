@@ -9,13 +9,15 @@ import unittest
 
 from decide import (
     StateConflictError,
-    format_log_gap_slack,
-    format_outage_slack,
-    format_token_expiry_slack,
     handle_request,
     parse_env,
 )
 from issues import format_utc
+from messages import (
+    format_log_gap_slack,
+    format_outage_slack,
+    format_token_expiry_slack,
+)
 
 NOW = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
 EGRESS_SA = "egress-guard@example-admin.iam.gserviceaccount.com"
@@ -323,7 +325,7 @@ class OpsWatchTest(unittest.TestCase):
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual((a.reset_calls, len(a.slack_messages)), (1, 1))
-        self.assertIn("1 回リセットしました", a.slack_messages[0][1])
+        self.assertIn("1 回強制再起動したが、復旧しなかった", a.slack_messages[0][1])
 
         # 続いている間は通知を送り直さない。
         for _ in range(3):
@@ -333,7 +335,7 @@ class OpsWatchTest(unittest.TestCase):
 
     # リセットの後に VM の状態を一度読めなくても、この障害でリセットしたことを忘れない
     def test_リセットの後にVMの状態を一度読めなくても2回目のリセットをせずリセット済みと通知する(self):
-        for mode, text in (("on", "1 回リセットしましたが"), ("simulate", "次の確認でも失敗しました")):
+        for mode, text in (("on", "1 回強制再起動したが"), ("simulate", "テスト設定のため、VM の強制再起動はしなかった")):
             with self.subTest(mode=mode):
                 env = ENV | {"MODE": mode}
                 a = FakeApi()
@@ -374,7 +376,7 @@ class OpsWatchTest(unittest.TestCase):
         self.assertEqual(a.run(), 200)
         self.assertEqual(a.reset_calls, 1)
         self.assertEqual(len(a.slack_messages), 1)
-        self.assertIn("直近 24 時間以内にリセット済み", a.slack_messages[0][1])
+        self.assertIn("強制再起動済みで、直近 24 時間以内のため", a.slack_messages[0][1])
 
         # 復旧後、最初のリセットから 24 時間 1 分過ぎた障害ではリセットする。
         a.advance(minutes=5)
@@ -621,7 +623,7 @@ class OpsWatchTest(unittest.TestCase):
         eg.advance(minutes=5)
         self.assertEqual(eg.run(), 500)
         self.assertEqual((eg.reset_calls, len(eg.slack_messages), eg.pings), (0, 1, 1))
-        self.assertIn("egress-guard` か `billing-guard` の状態を確認できない", eg.slack_messages[0][1])
+        self.assertIn("egress-guard か billing-guard の状態を確認できなかったため", eg.slack_messages[0][1])
 
         # month-state.json を読めない（RUNNING）→ 即通知・リセットなし・ハートビートなし
         mo = FakeApi()
@@ -643,7 +645,7 @@ class OpsWatchTest(unittest.TestCase):
         vm.advance(minutes=5)
         self.assertEqual(vm.run(), 500)
         self.assertEqual((vm.reset_calls, len(vm.slack_messages), vm.pings), (0, 1, 1))
-        self.assertIn("VM の状態を取得できない", vm.slack_messages[0][1])
+        self.assertIn("VM の状態を取得できなかったため", vm.slack_messages[0][1])
 
         # 停止中に監査ログを読めない → 次の確認でも決められなければ通知・リセットなし・ハートビートなし
         au = FakeApi()
@@ -657,7 +659,7 @@ class OpsWatchTest(unittest.TestCase):
         au.advance(minutes=5)
         self.assertEqual(au.run(), 500)
         self.assertEqual((au.reset_calls, len(au.slack_messages), au.pings), (0, 1, 1))
-        self.assertIn("止まった理由を確認できません", au.slack_messages[0][1])
+        self.assertIn("止まった理由を確認できないため", au.slack_messages[0][1])
 
     # 12. リセットの時刻を状態に書けなければ、リセットしない。
     #     リセットの要求がエラーになっても、もう一度リセットしない
@@ -772,7 +774,7 @@ class OpsWatchTest(unittest.TestCase):
         a.run()
         self.assertEqual((len(a.slack_messages), len(a.issues)), (2, 2))
         self.assertNotIn("/issues/1", a.slack_messages[1][1])
-        self.assertIn("未作成", a.slack_messages[1][1])
+        self.assertNotIn("Issue：", a.slack_messages[1][1])
 
     # 16. 続いている間の追記は、進んだときと 1 日 1 回だけにする
     def test_続いている間の追記は進んだときと1日1回だけにする(self):
@@ -1006,7 +1008,7 @@ class OpsWatchTest(unittest.TestCase):
         a.run(sim_env)  # テスト通知
         self.assertEqual((a.reset_calls, len(a.slack_messages)), (0, 1))
         self.assertIn("🧪 *[ops-watch / テスト]", a.slack_messages[0][1])
-        self.assertIn("テスト設定のためリセットは実行せず", a.slack_messages[0][1])
+        self.assertIn("テスト設定のため、VM の強制再起動はしなかった", a.slack_messages[0][1])
 
         # on に切り替えると simulate の状態が捨てられ、新しい障害ですぐリセットし新しい Issue になる。
         a.advance(minutes=5)
@@ -1058,75 +1060,75 @@ class OpsWatchTest(unittest.TestCase):
         first_failed = datetime(2026, 12, 28, 13, 0, tzinfo=timezone.utc)
         reset_at = datetime(2026, 12, 28, 13, 5, tzinfo=timezone.utc)
         last_reset_at = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
-        last_start = datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc)
         expires_at = datetime(2027, 1, 3, 0, 0, tzinfo=timezone.utc)
 
         cases = [
             (
                 "reset_failed",
                 "RUNNING",
-                "prod の VM を 1 回リセットしましたが、次の確認でも復旧していません。",
-                "1 回リセット済み（2026-12-28 22:05 JST）、復旧せず",
+                "VM は動いている（RUNNING）",
+                "22:05 に VM を 1 回強制再起動したが、復旧しなかった",
             ),
             (
                 "recent_reset",
                 "RUNNING",
-                "直近 24 時間以内にリセット済みのため、今回はリセットしていません。",
-                "リセットなし（直近 24 時間以内にリセット済み: 2026-12-28 19:00 JST）",
+                "VM は動いている（RUNNING）",
+                "VM の強制再起動はしなかった（19:00 に強制再起動済みで、直近 24 時間以内のため）",
             ),
             (
                 "stopped_no_manual",
                 "TERMINATED",
-                "prod の VM が停止（`TERMINATED`）しており、監査ログに停止操作の記録がないため、リセットしていません。",
-                "リセットなし（VM 停止中・監査ログに停止操作なし）",
+                "VM は停止している（TERMINATED）",
+                "VM の強制再起動はしなかった（VM が停止中で、監査ログに停止操作の記録がないため）",
             ),
             (
                 "vm_unavailable",
                 "取得できず",
-                "prod の VM の状態を取得できないため、リセットしていません。",
-                "リセットなし（VM の状態を取得できず）",
+                "VM の状態を取得できなかった",
+                "VM の強制再起動はしなかった（VM の状態を取得できなかったため）",
             ),
             (
                 "guard_state_unavailable",
                 "RUNNING",
-                "`egress-guard` か `billing-guard` の状態を確認できないため、リセットしていません。",
-                "リセットなし（egress-guard か billing-guard の状態を確認できず）",
+                "VM は動いている（RUNNING）",
+                "VM の強制再起動はしなかった（egress-guard か billing-guard の状態を確認できなかったため）",
             ),
             (
                 "stop_reason_unknown",
                 "STOPPED",
-                "prod の VM が停止（`STOPPED`）していますが、監査ログか `billing-guard` の状態を読めず、止まった理由を確認できません。リセットはしていません。",
-                "リセットなし（VM 停止中・止まった理由を確認できず）",
+                "VM は停止している（STOPPED）",
+                "VM の強制再起動はしなかった（VM が停止中で、監査ログか billing-guard の状態を読めず、止まった理由を確認できないため）",
             ),
             (
                 "guard_stopping_running",
                 "RUNNING",
-                "`egress-guard` の自動停止の途中、または `billing-guard` の停止記録があるまま prod の VM が `RUNNING` のため、リセットしていません。",
-                "リセットなし（自動停止の進行中または停止記録ありのまま RUNNING）",
+                "VM は動いている（RUNNING）",
+                "VM の強制再起動はしなかった（egress-guard の自動停止の途中、または billing-guard の停止記録があるまま RUNNING のため）",
             ),
             (
                 "transition_timeout",
                 "REPAIRING",
-                "prod の VM が起動・停止・修復の途中（`REPAIRING`）のまま最初の失敗から 30 分以上経過したため、リセットせずに通知しています。",
-                "リセットなし（起動・停止・修復の途中のまま 30 分経過）",
+                "VM は起動・停止・修復の途中（REPAIRING）",
+                "VM の強制再起動はしなかった（起動・停止・修復の途中のまま最初の失敗から 30 分以上経過したため）",
             ),
         ]
-        for reason, vm_status, sentence, memo in cases:
+        for reason, vm_status, vm_line, auto_line in cases:
             with self.subTest(reason=reason):
                 expected = f"""<!channel> 🚨 *[ops-watch] サイトが停止し、自動復旧できませんでした*
 
-`https://check.example.invalid/api/health` のヘルスチェックに連続で失敗しました。{sentence}
-急ぎで対応してください（止まっている間、稼働率が下がり続けます）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• 22:00 からサイトが正常に応答しない（HTTP 503）
+• {vm_line}
 
-```
-日時: 2026-12-28 22:15 JST
-対象: example-prod / us-west1-b / example-web（https://check.example.invalid/api/health）
-状態: ヘルスチェック連続失敗（開始: 2026-12-28 22:00 JST / VM: {vm_status} / エラー: HTTP 503）
-行ったこと: {memo}
-Issue: 未作成（この通知の後に作る）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（急ぎ）*
+• Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
+
+*自動の処理*
+• {auto_line}
+• これ以上の自動復旧はしない
+
+*詳細*
+• 通知：12/28 22:15"""
                 actual = format_outage_slack(
                     cfg,
                     now=NOW,
@@ -1139,22 +1141,24 @@ Issue: 未作成（この通知の後に作る）
                 )
                 self.assertEqual(actual, expected)
 
-        # simulate のリセット条件文面
+        # simulate のリセット条件文面（Issue あり）
         sim_expected = """<!channel> 🧪 *[ops-watch / テスト] サイトが停止し、自動復旧できませんでした*
 
-テスト設定（simulate）による通知です。prod の VM のリセットは行っていません。
-`https://check.example.invalid/api/health` のヘルスチェックに連続で失敗しました。テスト設定のためリセットは実行せず、次の確認でも失敗しました。
-急ぎで対応してください（止まっている間、稼働率が下がり続けます）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• テスト設定（simulate）の通知。VM の自動停止・強制再起動はしない
+• 22:00 からサイトに接続できない（タイムアウト）
+• VM は動いている（RUNNING）
 
-```
-日時: 2026-12-28 22:15 JST
-対象: example-prod / us-west1-b / example-web（https://check.example.invalid/api/health）
-状態: ヘルスチェック連続失敗（開始: 2026-12-28 22:00 JST / VM: RUNNING / エラー: タイムアウト）
-行ったこと: リセットなし（テスト設定）
-Issue: https://github.com/example-org/example-ops/issues/1
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（急ぎ）*
+• Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
+
+*自動の処理*
+• テスト設定のため、VM の強制再起動はしなかった
+• これ以上の自動復旧はしない
+
+*詳細*
+• 通知：12/28 22:15
+• Issue：<https://github.com/example-org/example-ops/issues/1|この問題の Issue>"""
         self.assertEqual(
             format_outage_slack(
                 sim_cfg,
@@ -1171,55 +1175,58 @@ Issue: https://github.com/example-org/example-ops/issues/1
         # ログの途絶（E）
         log_gap_expected = """<!channel> ⚠️ *[ops-watch] prod の VM から調査用のログが届かなくなりました*
 
-prod の VM は `RUNNING` ですが、直近 30 分間、Cloud Logging にハートビートのログが届いていません。自動復旧は行っていません。
-今日中に対応してください（途絶えている間のログは後から取得できません）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• 21:45 以降、prod の VM は動いているのにログが届いていない
+• 届いていない間のログは、後から取得できない
 
-```
-日時: 2026-12-28 22:15 JST
-対象: example-prod / us-west1-b / example-web
-状態: VM は RUNNING だが直近 30 分間ハートビートログなし（最終起動: 2026-12-27 09:00 JST）
-行ったこと: 自動復旧なし（通知のみ）
-Issue: 未作成（この通知の後に作る）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（12/28 中）*
+• Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
+
+*自動の処理*
+• なし
+
+*詳細*
+• 通知：12/28 22:15"""
         self.assertEqual(
-            format_log_gap_slack(cfg, now=NOW, last_start_at=last_start),
+            format_log_gap_slack(cfg, now=NOW),
             log_gap_expected,
         )
 
-        # GitHub トークンの期限（E）
-        token_expected = """<!channel> ⚠️ *[ops-watch] GitHub トークンの期限まで 7 日を切りました（期限: 2027-01-03）*
+        # GitHub トークンの期限（E・自動停止無効）
+        token_expected = """<!channel> ⚠️ *[ops-watch] GitHub トークンの期限まで 7 日を切りました*
 
-`example-org/example-ops` の Issue 操作に使う GitHub の fine-grained PAT の有効期限まで 7 日を切りました（期限: 2027-01-03 09:00 JST）。自動更新は行っていません。
-2027-01-03 までに対応してください（期限切れ後は作り直しが必要です）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+*起きたこと*
+• `ops-watch` が Issue の作成に使うトークンが、1/3 9:00 に切れる
+• 切れると Issue を作れなくなる（Slack の通知は続く）
 
-```
-日時: 2026-12-28 22:15 JST
-対象: example-org/example-ops 用 GitHub fine-grained PAT（設定ファイル: ops-notify.json）
-状態: 有効期限まで 7 日未満（期限: 2027-01-03 09:00 JST）
-行ったこと: 自動更新なし（通知のみ）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project example-admin --freshness=1d
-```"""
+*対応（1/3 9:00 まで）*
+• Claude のスレッドに「トークンの更新を手伝って」と書き、この通知を貼る
+
+*自動の処理*
+• なし
+
+*詳細*
+• 通知：12/28 22:15"""
         self.assertEqual(
             format_token_expiry_slack(cfg, now=NOW, expires_at=expires_at),
             token_expected,
         )
 
         # simulate 時のログ途絶・トークン期限（⚠️ が 🧪 に変わり、先頭行が足される）
-        sim_log_gap = format_log_gap_slack(sim_cfg, now=NOW, last_start_at=last_start)
+        sim_log_gap = format_log_gap_slack(sim_cfg, now=NOW)
         self.assertTrue(
             sim_log_gap.startswith(
                 "<!channel> 🧪 *[ops-watch / テスト] prod の VM から調査用のログが届かなくなりました*\n\n"
-                "テスト設定（simulate）による通知です。prod の VM のリセットは行っていません。\n"
+                "*起きたこと*\n"
+                "• テスト設定（simulate）の通知。VM の自動停止・強制再起動はしない\n"
             )
         )
         sim_token = format_token_expiry_slack(sim_cfg, now=NOW, expires_at=expires_at)
         self.assertTrue(
             sim_token.startswith(
-                "<!channel> 🧪 *[ops-watch / テスト] GitHub トークンの期限まで 7 日を切りました（期限: 2027-01-03）*\n\n"
-                "テスト設定（simulate）による通知です。prod の VM のリセットは行っていません。\n"
+                "<!channel> 🧪 *[ops-watch / テスト] GitHub トークンの期限まで 7 日を切りました*\n\n"
+                "*起きたこと*\n"
+                "• テスト設定（simulate）の通知。VM の自動停止・強制再起動はしない\n"
             )
         )
 
@@ -1283,7 +1290,7 @@ Issue: 未作成（この通知の後に作る）
         a.advance(minutes=5)
         self.assertEqual(a.run(), 500)
         self.assertEqual(len(a.slack_messages), 1)
-        self.assertIn("VM の状態を取得できない", a.slack_messages[0][1])
+        self.assertIn("VM の状態を取得できなかったため", a.slack_messages[0][1])
 
         # HTTP 403 だが前の月の記録 → 前の月の記録は使わず、次の確認で通知
         b = FakeApi()

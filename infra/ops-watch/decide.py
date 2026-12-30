@@ -31,14 +31,12 @@ from alerts import (
 from issues import (
     ACCOUNT_ISSUE_KINDS,
     ISSUE_TITLES,
-    JST,
     KNOWN_VM_STATUSES,
     RUNNING_STATUSES,
     STOP_AUDIT_METHODS,
     STOPPED_STATUSES,
     TRANSITION_STATUSES,
     append_history,
-    format_jst,
     format_utc,
     is_valid_issue_kind,
     needs_daily_update,
@@ -53,6 +51,13 @@ from issues import (
     validate_history,
     validate_retired_issues,
 )
+from messages import (
+    LOG_GAP_WINDOW_MINUTES,
+    format_log_gap_slack,
+    format_outage_slack,
+    format_token_expiry_slack,
+    sanitize_site_error_type,
+)
 from prod_detect import parse_known_logins
 
 DEADLINE_SECONDS = 130
@@ -61,12 +66,9 @@ MAX_FAIL_GAP = timedelta(minutes=15)
 RESET_COOLDOWN = timedelta(hours=24)
 TRANSITION_WAIT_LIMIT = timedelta(minutes=30)
 LOG_GAP_WINDOW = timedelta(minutes=30)
-LOG_GAP_WINDOW_MINUTES = 30
 TOKEN_CHECK_INTERVAL = timedelta(hours=24)
 TOKEN_EXPIRY_WARN = timedelta(days=7)
 
-_ALLOWED_ERROR_TYPES = frozenset({"タイムアウト", "接続の失敗", "レスポンス形式が不正"})
-_HTTP_ERROR_RE = re.compile(r"^HTTP [1-5][0-9]{2}$")
 _VALID_STAGES = frozenset({"counting", "reset", "waiting", "notified", "guard", "manual"})
 _VALID_MODES = frozenset({"simulate", "record", "on"})
 _PROJECT_RE = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
@@ -277,13 +279,6 @@ def parse_notify(raw: Any) -> dict[str, str | None]:
     return result
 
 
-def sanitize_site_error_type(value: Any) -> str:
-    if isinstance(value, str):
-        if value in _ALLOWED_ERROR_TYPES or _HTTP_ERROR_RE.fullmatch(value):
-            return value
-    return "接続の失敗"
-
-
 def error_name(exc: Exception) -> str:
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(status, int):
@@ -447,169 +442,6 @@ def validate_month_state(data: Any) -> dict[str, Any]:
             raise ValueError("month_state.stopped")
         parse_timestamp(stopped["at"])
     return data
-
-
-def _apply_simulate_wrapper(text: str, simulate: bool) -> str:
-    if not simulate:
-        return text
-    lines = text.split("\n")
-    lines[0] = lines[0].replace("🚨 *[ops-watch]", "🧪 *[ops-watch / テスト]")
-    lines[0] = lines[0].replace("⚠️ *[ops-watch]", "🧪 *[ops-watch / テスト]")
-    # 1 行目の直後の空行の次（本文先頭）に 1 行足す。
-    lines.insert(
-        2,
-        "テスト設定（simulate）による通知です。prod の VM のリセットは行っていません。",
-    )
-    return "\n".join(lines)
-
-
-def outage_auto_action_text(
-    reason: str,
-    *,
-    simulate: bool,
-    vm_status: str,
-    reset_at: datetime | None = None,
-    last_reset_at: datetime | None = None,
-) -> tuple[str, str]:
-    safe_status = sanitize_vm_status(vm_status)
-    if reason == "reset_failed":
-        if simulate:
-            return (
-                "テスト設定のためリセットは実行せず、次の確認でも失敗しました。",
-                "リセットなし（テスト設定）",
-            )
-        reset_jst = format_jst(reset_at) if reset_at is not None else "不明"
-        return (
-            "prod の VM を 1 回リセットしましたが、次の確認でも復旧していません。",
-            f"1 回リセット済み（{reset_jst}）、復旧せず",
-        )
-    if reason == "recent_reset":
-        last_jst = format_jst(last_reset_at) if last_reset_at is not None else "不明"
-        return (
-            "直近 24 時間以内にリセット済みのため、今回はリセットしていません。",
-            f"リセットなし（直近 24 時間以内にリセット済み: {last_jst}）",
-        )
-    if reason == "stopped_no_manual":
-        return (
-            f"prod の VM が停止（`{safe_status}`）しており、監査ログに停止操作の記録がないため、リセットしていません。",
-            "リセットなし（VM 停止中・監査ログに停止操作なし）",
-        )
-    if reason == "vm_unavailable":
-        return (
-            "prod の VM の状態を取得できないため、リセットしていません。",
-            "リセットなし（VM の状態を取得できず）",
-        )
-    if reason == "guard_state_unavailable":
-        return (
-            "`egress-guard` か `billing-guard` の状態を確認できないため、リセットしていません。",
-            "リセットなし（egress-guard か billing-guard の状態を確認できず）",
-        )
-    if reason == "stop_reason_unknown":
-        return (
-            f"prod の VM が停止（`{safe_status}`）していますが、監査ログか `billing-guard` の状態を読めず、止まった理由を確認できません。リセットはしていません。",
-            "リセットなし（VM 停止中・止まった理由を確認できず）",
-        )
-    if reason == "guard_stopping_running":
-        return (
-            "`egress-guard` の自動停止の途中、または `billing-guard` の停止記録があるまま prod の VM が `RUNNING` のため、リセットしていません。",
-            "リセットなし（自動停止の進行中または停止記録ありのまま RUNNING）",
-        )
-    if reason == "transition_timeout":
-        return (
-            f"prod の VM が起動・停止・修復の途中（`{safe_status}`）のまま最初の失敗から 30 分以上経過したため、リセットせずに通知しています。",
-            "リセットなし（起動・停止・修復の途中のまま 30 分経過）",
-        )
-    raise ValueError(f"unknown reason: {reason}")
-
-
-def format_outage_slack(
-    cfg: Config,
-    *,
-    now: datetime,
-    first_failed_at: datetime,
-    vm_status: str,
-    error_type: str,
-    reason: str,
-    issue_url: str | None = None,
-    reset_at: datetime | None = None,
-    last_reset_at: datetime | None = None,
-) -> str:
-    safe_status = sanitize_vm_status(vm_status)
-    safe_error = sanitize_site_error_type(error_type)
-    sentence, memo = outage_auto_action_text(
-        reason,
-        simulate=cfg.simulate,
-        vm_status=safe_status,
-        reset_at=reset_at,
-        last_reset_at=last_reset_at,
-    )
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
-    text = f"""<!channel> 🚨 *[ops-watch] サイトが停止し、自動復旧できませんでした*
-
-`{cfg.site_url}` のヘルスチェックに連続で失敗しました。{sentence}
-急ぎで対応してください（止まっている間、稼働率が下がり続けます）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}（{cfg.site_url}）
-状態: ヘルスチェック連続失敗（開始: {format_jst(first_failed_at)} / VM: {safe_status} / エラー: {safe_error}）
-行ったこと: {memo}
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return _apply_simulate_wrapper(text, cfg.simulate)
-
-
-def format_log_gap_slack(
-    cfg: Config,
-    *,
-    now: datetime,
-    last_start_at: datetime | None,
-    issue_url: str | None = None,
-    window_minutes: int = LOG_GAP_WINDOW_MINUTES,
-) -> str:
-    last_start_text = format_jst(last_start_at) if last_start_at is not None else "取得できず"
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
-    text = f"""<!channel> ⚠️ *[ops-watch] prod の VM から調査用のログが届かなくなりました*
-
-prod の VM は `RUNNING` ですが、直近 {window_minutes} 分間、Cloud Logging にハートビートのログが届いていません。自動復旧は行っていません。
-今日中に対応してください（途絶えている間のログは後から取得できません）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: VM は RUNNING だが直近 {window_minutes} 分間ハートビートログなし（最終起動: {last_start_text}）
-行ったこと: 自動復旧なし（通知のみ）
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return _apply_simulate_wrapper(text, cfg.simulate)
-
-
-def format_token_expiry_slack(
-    cfg: Config,
-    *,
-    now: datetime,
-    expires_at: datetime,
-) -> str:
-    expires_date = expires_at.astimezone(JST).strftime("%Y-%m-%d")
-    expires_at_jst = format_jst(expires_at)
-    text = f"""<!channel> ⚠️ *[ops-watch] GitHub トークンの期限まで 7 日を切りました（期限: {expires_date}）*
-
-`{cfg.issue_repo}` の Issue 操作に使う GitHub の fine-grained PAT の有効期限まで 7 日を切りました（期限: {expires_at_jst}）。自動更新は行っていません。
-{expires_date} までに対応してください（期限切れ後は作り直しが必要です）。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
-
-```
-日時: {format_jst(now)}
-対象: {cfg.issue_repo} 用 GitHub fine-grained PAT（設定ファイル: ops-notify.json）
-状態: 有効期限まで 7 日未満（期限: {expires_at_jst}）
-行ったこと: 自動更新なし（通知のみ）
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
-    return _apply_simulate_wrapper(text, cfg.simulate)
 
 
 def _strip_mode(data: dict[str, Any]) -> dict[str, Any]:
@@ -1461,12 +1293,9 @@ class Watch:
 
         log_gap = self.state.get("logGap")
         if isinstance(log_gap, dict) and log_gap.get("notifiedAt") is None:
-            vm = self._vm
-            last_start = self._vm_last_start(vm)
             text = format_log_gap_slack(
                 self.cfg,
                 now=now,
-                last_start_at=last_start,
                 issue_url=self._issue_url_for("log_gap"),
             )
             if self.send_slack(text, notice="log_gap"):

@@ -15,7 +15,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from issues import JST, format_utc, parse_timestamp
+from issues import format_utc, parse_timestamp
 
 ACCOUNT_DETECT_BUDGET_SECONDS = 25
 WATCH_OVERALL_DEADLINE_SECONDS = 115
@@ -76,20 +76,6 @@ SERVICE_CONSOLE_URLS = {
     7: "https://github.com/settings/sessions",
     8: "https://dash.cloudflare.com/",
     9: "https://console.tailscale.com/admin/machines",
-}
-
-SERVICE_CONSOLE_LINK_LABELS = {
-    5: "Google アカウント（お使いのデバイス → ログアウト）",
-    6: "Oracle（Domains → ユーザー → パスワードのリセット）",
-    7: "GitHub（See more → Revoke session）",
-    8: "Cloudflare（My Profile → Sessions → Revoke）",
-    9: "Tailscale（見覚えのない端末 → Remove）",
-}
-
-GUARD_EFFECT_LINES = {
-    "billing-guard": "`billing-guard`: 費用が上限に達しても、prod の課金を止められないおそれがあります。",
-    "egress-guard": "`egress-guard`: 送信量の上限を超えても、prod の VM を停止できないおそれがあります。",
-    "ops-watch": "`ops-watch`: サイトの障害からの復旧、侵入やアカウントの変更の検知、返事がないときの VM の自動停止ができないおそれがあります。",
 }
 
 WATCHED_METADATA_KEYS = frozenset({
@@ -228,9 +214,10 @@ class AccountFindingCandidate:
     key: str
     category: int
     occurred_at: datetime
-    description: str
+    lines: tuple[str, ...]
     stop_eligible: bool
     service_url: str
+    count: int = 1
 
 
 @dataclass(frozen=True)
@@ -252,10 +239,6 @@ def sha256_hex(text: str) -> str:
 
 def sha256_prefix(text: str, length: int = 32) -> str:
     return sha256_hex(text)[:length]
-
-
-def format_jst_short(dt: datetime) -> str:
-    return dt.astimezone(JST).strftime("%m/%d %H:%M")
 
 
 def _validate_repo(value: Any, err_name: str) -> str:
@@ -2565,7 +2548,7 @@ def _build_grouped_findings(
                 role_suffix = f"（{roles[0]}）"
             elif len(roles) > 1:
                 role_suffix = f"（{roles[0]} ほか）"
-        desc = f"{format_jst_short(earliest)} {svc_label}：{operation}（{target_type}）{count} 件{role_suffix}"
+        line = f"{svc_label}：{operation}（{target_type}）{count} 件{role_suffix}"
         sorted_keys = sorted(c.key for c in items)
         finding_key = "acct:" + sha256_prefix(json.dumps(sorted_keys, ensure_ascii=False))
         findings.append(
@@ -2573,12 +2556,13 @@ def _build_grouped_findings(
                 key=finding_key,
                 category=category,
                 occurred_at=earliest,
-                description=desc,
+                lines=(line,),
                 stop_eligible=False,
                 service_url=SERVICE_CONSOLE_URLS[category],
+                count=count,
             )
         )
-    findings.sort(key=lambda f: (f.occurred_at, f.category, f.description))
+    findings.sort(key=lambda f: (f.occurred_at, f.category, f.lines))
     return findings
 
 
