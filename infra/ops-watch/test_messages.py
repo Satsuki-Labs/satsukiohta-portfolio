@@ -386,8 +386,45 @@ class MessageFormatTest(unittest.TestCase):
                 will_auto_stop=True,
             ).split("\n")[0]
 
-        self.assertIn("21:35 ごろ", heading(NOW - timedelta(minutes=5)))
+        self.assertIn("21:36 ごろ", heading(NOW - timedelta(minutes=4)))
         self.assertIn("21:35 ごろ", heading(NOW - timedelta(minutes=15)))
+
+    def test_VMとアカウントの変更が混ざった答え待ちの通知はVMとアカウントの対応を分ける(self):
+        common = dict(
+            now=NOW,
+            categories=[1, 7],
+            occurred_at=NOW,
+            item_count=2,
+            first_notified_at=NOW,
+            issue_url=ISSUE_URL,
+            will_auto_stop=True,
+        )
+        cfg = parse_env(ALERT_ENV)
+        _, blocks = format_intrusion_first_slack(
+            cfg,
+            now=NOW,
+            categories=[1, 7],
+            details_text="• テスト",
+            stop_eligible=True,
+            will_auto_stop=True,
+            item_count=2,
+            issue_url=ISSUE_URL,
+        )
+        split = [
+            blocks[2]["text"]["text"],
+            format_intrusion_second_slack(cfg, link_sent_at=NOW, **common),
+            format_issue_link_slack(cfg, stop_eligible=True, **common),
+            format_issue_unreadable_slack(cfg, problem="unreadable", **common),
+            format_issue_unreadable_slack(cfg, problem="deleted", **common),
+        ]
+        for text in split:
+            self.assertIn("• VM の操作に心当たりがない、わからない → ", text)
+            self.assertIn("• アカウントの変更に心当たりがない、わからない → ", text)
+            self.assertIn("• 上の対応をした後（見覚えのないものがなくても） → ", text)
+            self.assertIn("変更の取り消しも手伝って", text)
+            self.assertNotIn("1 件でも違う", text)
+        stopping = format_issue_unreadable_slack(cfg, problem="unreadable", stop_requested_at=NOW, **common)
+        self.assertIn("• 1 件でも違う、わからない → ", stopping)
 
     def test_2件以上のときはすべて自分の操作になりアカウント変更をまとめた件数でも判断する(self):
         cfg = parse_env(ALERT_ENV)

@@ -1386,13 +1386,13 @@ class OpsWatchAlertsTest(unittest.TestCase):
 • この通知の Issue を、2 回続けて読めなかった
 
 *対応（急ぎ。Issue を確認できるまで、VM は自動では停止しない）*
-• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（開けなければ、開けるまで試す）
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（画面が表示されなければ、後でもう一度試す）
 • ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
 • VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
 
 *自動の処理*
 • VM はまだ停止していない
-• Issue を確認できるようになった時に開いていれば、約 5 分後に VM を停止する
+• Issue を確認できるようになってから約 5 分たっても閉じられていなければ、VM を停止する
 
 *詳細*
 • 通知：12/28 22:25"""
@@ -1417,9 +1417,9 @@ class OpsWatchAlertsTest(unittest.TestCase):
 • この通知の Issue が削除されていた
 
 *対応（急ぎ。VM は自動では停止しない）*
-• 自分がログインした → VM の対応はしなくてよい
+• 自分がログインした → VM の対応はしなくてよい。Issue を自分で削除したかは、下の行で確かめる
 • ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する
-• Issue を削除した覚えがない → <https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）。自分の操作だったときも確かめる
+• Issue を削除した覚えがない → <https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）
 • 上の対応をした後（見覚えのないものがなくても） → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
 
 *自動の処理*

@@ -728,6 +728,32 @@ def format_intrusion_first_slack(
     )
 
 
+def _follow_up_actions(
+    words: dict[str, Any],
+    *,
+    mine_action: str,
+    stop_action: str,
+    first_time: str,
+    split_account: bool = True,
+    issue_deleted: bool = False,
+) -> list[str]:
+    """答えを待つ間の、2 通目からの通知の対応。アカウントの変更も混ざっていれば行を分ける。"""
+    split = split_account and words["has_acct"]
+    not_mine = words["vm_not_mine"] if split else words["not_mine"]
+    actions = [f"{words['mine']} → {mine_action}", f"{not_mine} → {stop_action}"]
+    if split:
+        close_clause = "" if issue_deleted else "。Issue は閉じない"
+        actions.append(
+            f"アカウントの変更に心当たりがない、わからない → {first_time} の通知の対応を進める{close_clause}"
+        )
+    if issue_deleted:
+        actions.append(f"Issue を削除した覚えがない → {SERVICE_STEPS[7][0]}")
+    after = "上の対応をした後（見覚えのないものがなくても）" if split or issue_deleted else "VM を停止した後"
+    request = "この通知を調べて。変更の取り消しも手伝って" if split else "この通知を調べて"
+    actions.append(f"{after} → Claude のスレッドに「{request}」と書き、この通知と {first_time} の通知を貼る")
+    return actions
+
+
 def format_intrusion_second_slack(
     cfg: Any,
     *,
@@ -770,14 +796,11 @@ def format_intrusion_second_slack(
         mine_action = f"<{issue_url}|この通知の Issue> を閉じる"
         auto_lines = ["VM は停止していない（自動停止が無効）"]
 
-    actions = [
-        f"{words['mine']} → {mine_action}",
-        f"{words['vm_not_mine']} → <{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
-    ]
-    if words["has_acct"]:
-        actions.append(f"アカウントの変更に心当たりがない、わからない → {first_time} の通知の対応を進める。Issue は閉じない")
-    actions.append(
-        f"VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る"
+    actions = _follow_up_actions(
+        words,
+        mine_action=mine_action,
+        stop_action=f"<{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
+        first_time=first_time,
     )
 
     return _build_message(
@@ -933,11 +956,11 @@ def format_issue_unreadable_slack(
 
     if not is_deleted and will_auto_stop and not is_stopping:
         action_note = "急ぎ。Issue を確認できるまで、VM は自動では停止しない"
-        mine_action = f"{issue_link} を閉じる（開けなければ、開けるまで試す）"
+        mine_action = f"{issue_link} を閉じる（画面が表示されなければ、後でもう一度試す）"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない"
         auto_lines = [
             "VM はまだ停止していない",
-            "Issue を確認できるようになった時に開いていれば、約 5 分後に VM を停止する",
+            "Issue を確認できるようになってから約 5 分たっても閉じられていなければ、VM を停止する",
         ]
     elif not is_deleted and will_auto_stop and is_stopping:
         req_time = format_message_time(stop_requested_at, now)
@@ -950,12 +973,12 @@ def format_issue_unreadable_slack(
         ]
     elif not is_deleted:
         action_note = "急ぎ。VM は自動では停止しない"
-        mine_action = f"{issue_link} を閉じる（開けなければ、後で閉じる）"
+        mine_action = f"{issue_link} を閉じる（画面が表示されなければ、後でもう一度試す）"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない"
         auto_lines = ["VM は停止していない（自動停止が無効）"]
     elif will_auto_stop and not is_stopping:
         action_note = "急ぎ。VM は自動では停止しない"
-        mine_action = "VM の対応はしなくてよい"
+        mine_action = "VM の対応はしなくてよい。Issue を自分で削除したかは、下の行で確かめる"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM を停止する"
         auto_lines = [
             "VM は停止していない",
@@ -972,21 +995,17 @@ def format_issue_unreadable_slack(
         ]
     else:
         action_note = "急ぎ。VM は自動では停止しない"
-        mine_action = "VM の対応はしなくてよい"
+        mine_action = "VM の対応はしなくてよい。Issue を自分で削除したかは、下の行で確かめる"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM を停止する"
         auto_lines = ["VM は停止していない（自動停止が無効）"]
 
-    actions = [
-        f"{words['mine']} → {mine_action}",
-        f"{words['not_mine']} → {not_mine_action}",
-    ]
-    if is_deleted:
-        actions.append(
-            f"Issue を削除した覚えがない → {SERVICE_STEPS[7][0]}。自分の操作だったときも確かめる"
-        )
-    after_action = "上の対応をした後（見覚えのないものがなくても）" if is_deleted else "VM を停止した後"
-    actions.append(
-        f"{after_action} → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る"
+    actions = _follow_up_actions(
+        words,
+        mine_action=mine_action,
+        stop_action=not_mine_action,
+        first_time=first_time,
+        split_account=not is_stopping,
+        issue_deleted=is_deleted,
     )
 
     return _build_message(
@@ -1099,14 +1118,11 @@ def format_issue_link_slack(
             mine_action = f"<{issue_url}|この通知の Issue> を閉じる"
             auto_lines = ["VM は停止していない（自動停止の対象外）"]
 
-        actions = [
-            f"{words['mine']} → {mine_action}",
-            f"{words['vm_not_mine']} → <{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
-        ]
-        if words["has_acct"]:
-            actions.append(f"アカウントの変更に心当たりがない、わからない → {first_time} の通知の対応を進める。Issue は閉じない")
-        actions.append(
-            f"VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る"
+        actions = _follow_up_actions(
+            words,
+            mine_action=mine_action,
+            stop_action=f"<{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
+            first_time=first_time,
         )
     else:
         heading = f"{first_time} の通知の Issue を作成しました"
