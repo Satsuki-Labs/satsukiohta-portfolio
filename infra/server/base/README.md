@@ -17,6 +17,7 @@
 - `portfolio-journald.conf`：journald の保持期間とサイズ上限の設定（`/etc/systemd/journald.conf.d/portfolio.conf` に配置。`SystemMaxUse=1G`、`MaxRetentionSec=90day`、`MaxFileSec=1week`）
 - `portfolio-tailscaled-oom.conf`：`tailscaled.service` の OOM 保護 drop-in（`/etc/systemd/system/tailscaled.service.d/portfolio-oom.conf` に配置。`OOMScoreAdjust=-900`）
 - `apply-limits.sh`：上記の 2 つの設定ファイルを適用または削除（`--remove`）するスクリプト。`tailscaled` は再起動せず、`choom` で動いているプロセスに反映する
+- `apply-rsyslog-off.sh`：`rsyslog.service` と `syslog.socket` を無効化・マスクして停止、または元に戻す（`--remove`）スクリプト。停止後に残っている古いログのファイルの一覧（名前と大きさ）を表示する（削除はしない）
 
 ## 実行手順
 
@@ -122,6 +123,48 @@ sudo bash ~/server/base/apply-limits.sh
 - 最後の行が `NG: 0` であること（journald の 3 項目の最後の値、journald の稼働と書き込み確認、`tailscaled` の `OOMScoreAdjust` と `/proc/<MainPID>/oom_score_adj` が `-900`、`tailscaled` の `MainPID` が実行前と同じ）
 - 新しい SSH 接続ができること
 
+### 9. `rsyslog` の停止（`apply-rsyslog-off.sh`）
+
+`sudo` で実行します。`rsyslog.service` と `syslog.socket` を `disable --now` の後に `mask` し、ログを journald だけに残します。手順の途中で失敗または中断したときは、実行前から止めてある場合を除いて `--remove` と同じ処理で戻します。適用すると、重要なファイルの監視（`file-watch`）がユニットの変更を Slack に通知します。
+
+```bash
+sudo bash ~/server/base/apply-rsyslog-off.sh
+```
+
+次を確認します。
+
+- 最後の行が `NG: 0` であること（2 つのユニットが `masked` かつ `inactive` または `failed`、`rsyslogd` のプロセスなし、`/etc/systemd/system/syslog.service` なし、`logger` で書いた 1 行を `journalctl` で読める）
+- 最後に残っている古いログのファイル（`/var/log/` の `syslog*`・`kern.log*`・`auth.log*`・`mail.log*`・`mail.err*`・`user.log*`・`cron.log*`・`ufw.log*` のうち通常のファイル）の名前と大きさが表示されること（残っていても NG にはなりません）
+
+#### 古いログのファイルの削除（手動）
+
+`rsyslog` を止めた後は、今のファイルが空になった時点で logrotate のローテーションが止まり、古いファイルが残ります。削除は次の手順で手動で行います。
+
+1. `journald` の最も古い記録の日時を UTC で表示します。
+
+   ```bash
+   sudo journalctl -q --no-pager --utc -o short-iso | awk '{print $1; exit}'
+   ```
+
+2. `apply-rsyslog-off.sh` が表示した一覧のうち、いちばん古いファイルの最初の行の日時だけを UTC で表示します（行の中身は表示しません）。`.gz` のファイルは `zcat` で読みます。空だった場合や日時として解釈できない場合は、削除せずに確認します。
+
+   ```bash
+   # .gz のファイルの場合（ファイル名は実際のものに置き換える）
+   ts="$(sudo zcat -- /var/log/syslog.4.gz | awk 'NF {print $1; exit}')"
+   test -n "${ts}" && LC_ALL=C date -u -d "${ts}" +%Y-%m-%dT%H:%M:%SZ
+
+   # 圧縮されていないファイルの場合（ファイル名は実際のものに置き換える）
+   ts="$(sudo awk 'NF {print $1; exit}' -- /var/log/syslog.1)"
+   test -n "${ts}" && LC_ALL=C date -u -d "${ts}" +%Y-%m-%dT%H:%M:%SZ
+   ```
+
+3. 2 つの日時を比べ、**journald のほうが新しければ、消さずに止まります**。
+4. journald が同じか古ければ、今のファイル（`/var/log/syslog` など）も含め、`apply-rsyslog-off.sh` が表示したファイル名を並べて削除します（ワイルドカードで一括削除しない）。`--remove` で戻すと、`rsyslog` が今のファイルを作り直します。
+
+   ```bash
+   sudo rm -- /var/log/syslog /var/log/syslog.1 ...
+   ```
+
 ## 自動ロールバック（`lib/rollback.sh`）の使い方と注意点
 
 `sshd` やファイアウォールの設定を変更するときに、ロックアウトされても自動で元の設定に戻すための仕組みです。
@@ -136,3 +179,4 @@ sudo bash ~/server/base/apply-limits.sh
 - **sshd**：確定前なら 10 分待つと自動で戻ります。確定後に戻す場合は `/etc/ssh/sshd_config.d/10-portfolio.conf` を削除して `sudo systemctl restart ssh.service` を実行します。
 - **zram**：`sudo systemctl disable --now portfolio-zram.service` を実行します。
 - **journald と `tailscaled` の OOM 保護**：`sudo bash ~/server/base/apply-limits.sh --remove` を実行します（2 つのファイルと空になったディレクトリを削除し、`daemon-reload`・journald の再起動・`choom` を行います。`tailscaled` が動いていない場合は `choom` とその確認を省きます）。
+- **`rsyslog`**：`sudo bash ~/server/base/apply-rsyslog-off.sh --remove` を実行します（2 つのユニットを `unmask` し、`rsyslog.service` を `enable` した後に `syslog.socket` と `rsyslog.service` を起動します）。戻すと、`/dev/console` に書き込めないという警告がまた出ます。古いログを削除済みの場合、`/var/log/syslog` などのファイルは `rsyslog` が作り直します。

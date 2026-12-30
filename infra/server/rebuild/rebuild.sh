@@ -91,7 +91,7 @@ STEP_DESCS=(
   "apt-get update と ipset のインストール"
   "sshd の設定適用"
   "zram スワップの設定"
-  "journald と tailscaled OOM 保護の適用"
+  "journald・tailscaled OOM 保護の適用と rsyslog の停止"
   "ファイアウォールの適用"
   "Cloudflare IPv6 一覧の照合と ipset 反映"
   "nginx・postgresql-16・age のインストール"
@@ -626,7 +626,8 @@ step_zram() {
 }
 
 step_limits() {
-  bash "${SERVER_DIR}/base/apply-limits.sh"
+  bash "${SERVER_DIR}/base/apply-limits.sh" || return 1
+  bash "${SERVER_DIR}/base/apply-rsyslog-off.sh" || return 1
 }
 
 step_firewall() {

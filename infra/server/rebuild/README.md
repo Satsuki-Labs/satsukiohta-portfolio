@@ -117,7 +117,7 @@ PostgreSQL の適用と Origin CA 秘密鍵・CSR の作成が終わった時点
 | 3 | `ipset` | `dpkg --configure -a`、`apt-get update`、`ipset` のインストール（ロック待ちは最大 10 分再試行） |
 | 4 | `sshd` | `base/setup-sshd.sh` を適用する（確定は `firewall` 後とまとめて行う） |
 | 5 | `zram` | `base/setup-zram.sh` で zram スワップを設定する |
-| 6 | `limits` | `base/apply-limits.sh` で journald と `tailscaled` の OOM 保護を適用する |
+| 6 | `limits` | `base/apply-limits.sh` で journald と `tailscaled` の OOM 保護を適用し、`base/apply-rsyslog-off.sh` で `rsyslog` を止める |
 | 7 | `firewall` | `firewall/apply-firewall.sh` を適用する。`sshd` と `firewall` が両方確定していなければ終了コード `10` で停止 |
 | 8 | `cloudflare-ips` | `server/rebuild/cloudflare-ips-v6.txt` と `portfolio-cloudflare-ips.py fetch` の出力を集合として照合し、一致したら `update-cloudflare-ipset.sh --apply <SHA-256>` で反映する |
 | 9 | `packages` | `nginx`、`postgresql-16`、`age` をインストールする（ロック待ちは最大 10 分再試行） |
