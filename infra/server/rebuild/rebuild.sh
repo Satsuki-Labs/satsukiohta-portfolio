@@ -1275,6 +1275,7 @@ run_worker() {
   echo "  - 上のヘルスチェックの [NG]・[要確認] の内容を確認する"
   echo "  - 一時停止していた Healthchecks.io のチェックを再開する"
   echo "  - 公開鍵を新しく配置したため、その日のうちにバックアップのリストア確認を行う（infra/server/backup/README.md）"
+  echo "  - rsyslog を止める前に作られた古いログのファイルを削除する（infra/server/base/README.md）"
 }
 
 run_worker

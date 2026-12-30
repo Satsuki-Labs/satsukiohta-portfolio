@@ -148,12 +148,13 @@ sudo bash ~/server/base/apply-rsyslog-off.sh
    printf '%s  journald\n' "$(journalctl -q --no-pager --utc -o short-iso | awk '{print $1; exit}')"
    for f in /var/log/{syslog,kern.log,auth.log,mail.log,mail.err,user.log,cron.log,ufw.log}*; do
      [[ -f "${f}" && ! -L "${f}" ]] || continue
-     ts="$(zcat -f -- "${f}" | awk 'NF {print $1; exit}')"
-     if [[ -z "${ts}" ]]; then
-       printf '空                         %s\n' "${f}"
+     if [[ ! -s "${f}" ]]; then
+       when="空"
      else
-       printf '%s  %s\n' "$(LC_ALL=C date -u -d "${ts}" +%Y-%m-%dT%H:%M:%S+00:00 2>/dev/null || echo 日時として読めない)" "${f}"
+       ts="$(zcat -f -- "${f}" | awk 'NF {print $1; exit}')"
+       when="$(LC_ALL=C date -u -d "${ts:-読めない}" +%Y-%m-%dT%H:%M:%S+00:00 2>/dev/null || echo 日時として読めない)"
      fi
+     printf '%s  %s\n' "${when}" "${f}"
    done | LC_ALL=C sort
    EOF
    ```
