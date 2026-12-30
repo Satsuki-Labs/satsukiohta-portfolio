@@ -148,40 +148,8 @@ resource "google_storage_bucket_iam_member" "ops_watch_month_state" {
   }
 }
 
-resource "google_storage_bucket_iam_member" "ops_watch_button_state" {
-  count = var.ops_button == "off" ? 0 : 1
-
-  bucket = google_storage_bucket.state.name
-  role   = "roles/storage.objectViewer"
-  member = "serviceAccount:${google_service_account.ops_watch[0].email}"
-
-  condition {
-    title      = "ops-button-state-only"
-    expression = "resource.name == \"projects/_/buckets/${google_storage_bucket.state.name}/objects/ops-button-state.json\""
-  }
-}
-
-resource "google_project_iam_custom_role" "ops_watch_read_admin_metrics" {
-  count = var.ops_button == "off" ? 0 : 1
-
-  project     = var.admin_project_id
-  role_id     = "opsWatchReadAdminMetrics"
-  title       = "Ops Watch Read Admin Metrics"
-  permissions = ["monitoring.timeSeries.list"]
-
-  depends_on = [google_project_service.admin_apis["iam.googleapis.com"]]
-}
-
-resource "google_project_iam_member" "ops_watch_read_admin_metrics" {
-  count = var.ops_button == "off" ? 0 : 1
-
-  project = var.admin_project_id
-  role    = google_project_iam_custom_role.ops_watch_read_admin_metrics[0].id
-  member  = "serviceAccount:${google_service_account.ops_watch[0].email}"
-}
-
 resource "google_project_iam_custom_role" "ops_watch_stop_vm" {
-  count = var.ops_button == "off" ? 0 : 1
+  count = var.ops_watch == "off" ? 0 : 1
 
   project     = var.prod_project_id
   role_id     = "opsWatchStopVm"
@@ -206,7 +174,7 @@ resource "google_project_iam_member" "ops_watch_stop_vm" {
 
 # 検知を無効に戻してもロール自体は残す（削除から 7 日を過ぎると、同じ ID で最大約 44 日間作り直せないため）。
 resource "google_project_iam_custom_role" "ops_watch_read_admin_logs" {
-  count = var.ops_button == "off" ? 0 : 1
+  count = var.ops_watch == "off" ? 0 : 1
 
   project     = var.admin_project_id
   role_id     = "opsWatchReadAdminLogs"
@@ -302,7 +270,6 @@ resource "google_cloudfunctions2_function" "ops_watch" {
       EGRESS_GUARD_EMAIL   = google_service_account.egress_guard.email
       CONFIG_BUCKET        = google_storage_bucket.config.name
       STATE_BUCKET         = google_storage_bucket.state.name
-      BUTTON_URL           = var.ops_button == "off" ? "" : google_cloudfunctions2_function.ops_button[0].service_config[0].uri
       AUTO_STOP            = var.ops_auto_stop ? "true" : "false"
       TEST_ALERT           = var.ops_test_alert
       PROD_DETECT          = var.ops_prod_detect ? "true" : "false"
@@ -319,18 +286,15 @@ resource "google_cloudfunctions2_function" "ops_watch" {
           "billing-guard" = google_service_account.billing_guard.email
           "egress-guard"  = google_service_account.egress_guard.email
           "ops-watch"     = google_service_account.ops_watch[0].email
-          "ops-button"    = google_service_account.ops_button[0].email
         }) : tomap({})
         guardRoles = var.ops_account_detect.gcp ? tomap({
-          ("projects/${google_project_iam_custom_role.egress_stop_vm.project}/roles/${google_project_iam_custom_role.egress_stop_vm.role_id}")                                   = "egress-guard"
-          ("projects/${google_project_iam_custom_role.egress_read_metrics.project}/roles/${google_project_iam_custom_role.egress_read_metrics.role_id}")                         = "egress-guard"
-          ("projects/${google_project_iam_custom_role.ops_watch_reset_vm[0].project}/roles/${google_project_iam_custom_role.ops_watch_reset_vm[0].role_id}")                     = "ops-watch"
-          ("projects/${google_project_iam_custom_role.ops_watch_read_logs[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_logs[0].role_id}")                   = "ops-watch"
-          ("projects/${google_project_iam_custom_role.ops_watch_read_metrics[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_metrics[0].role_id}")             = "ops-watch"
-          ("projects/${google_project_iam_custom_role.ops_watch_read_admin_metrics[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_admin_metrics[0].role_id}") = "ops-watch"
-          ("projects/${google_project_iam_custom_role.ops_watch_read_admin_logs[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_admin_logs[0].role_id}")       = "ops-watch"
-          ("projects/${google_project_iam_custom_role.ops_watch_stop_vm[0].project}/roles/${google_project_iam_custom_role.ops_watch_stop_vm[0].role_id}")                       = "ops-watch"
-          ("projects/${google_project_iam_custom_role.ops_button_stop_vm[0].project}/roles/${google_project_iam_custom_role.ops_button_stop_vm[0].role_id}")                     = "ops-button"
+          ("projects/${google_project_iam_custom_role.egress_stop_vm.project}/roles/${google_project_iam_custom_role.egress_stop_vm.role_id}")                             = "egress-guard"
+          ("projects/${google_project_iam_custom_role.egress_read_metrics.project}/roles/${google_project_iam_custom_role.egress_read_metrics.role_id}")                   = "egress-guard"
+          ("projects/${google_project_iam_custom_role.ops_watch_reset_vm[0].project}/roles/${google_project_iam_custom_role.ops_watch_reset_vm[0].role_id}")               = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_read_logs[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_logs[0].role_id}")             = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_read_metrics[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_metrics[0].role_id}")       = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_read_admin_logs[0].project}/roles/${google_project_iam_custom_role.ops_watch_read_admin_logs[0].role_id}") = "ops-watch"
+          ("projects/${google_project_iam_custom_role.ops_watch_stop_vm[0].project}/roles/${google_project_iam_custom_role.ops_watch_stop_vm[0].role_id}")                 = "ops-watch"
         }) : tomap({})
         publicRepo          = var.ops_account_detect.github ? var.ops_release_repo : ""
         privateRepos        = var.ops_account_detect.github ? var.ops_private_repos : []
@@ -345,7 +309,6 @@ resource "google_cloudfunctions2_function" "ops_watch" {
           google_service_account.billing_guard_build.email,
           google_service_account.egress_guard.email,
           google_service_account.ops_watch[0].email,
-          google_service_account.ops_button[0].email,
           # 本番プロジェクト側のリソースはこの構成にないため、文字列で組み立てる。
           "portfolio-log-ship@${var.prod_project_id}.iam.gserviceaccount.com",
         ]
@@ -371,8 +334,6 @@ resource "google_cloudfunctions2_function" "ops_watch" {
     google_storage_bucket_iam_member.ops_watch_weekly_state,
     google_storage_bucket_iam_member.ops_watch_egress_state,
     google_storage_bucket_iam_member.ops_watch_month_state,
-    google_storage_bucket_iam_member.ops_watch_button_state,
-    google_project_iam_member.ops_watch_read_admin_metrics,
     google_project_iam_member.ops_watch_stop_vm,
     google_project_iam_member.ops_watch_read_admin_logs,
     google_billing_account_iam_member.ops_watch_read_billing_logs,

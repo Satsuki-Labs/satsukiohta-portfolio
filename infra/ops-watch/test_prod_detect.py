@@ -29,7 +29,6 @@ from prod_detect import (
 
 NOW = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
 EGRESS_SA = "egress-guard@example-admin.iam.gserviceaccount.com"
-BUTTON_URL = "https://ops-button.example.invalid"
 RELEASE_REPO = "example-org/example-site"
 APPROVER_ID = 987654
 
@@ -61,7 +60,6 @@ ENV = {
     "EGRESS_GUARD_EMAIL": EGRESS_SA,
     "CONFIG_BUCKET": "bucket-config",
     "STATE_BUCKET": "bucket-state",
-    "BUTTON_URL": BUTTON_URL,
     "AUTO_STOP": "true",
     "TEST_ALERT": "",
     "PROD_DETECT": "true",
@@ -417,10 +415,6 @@ class FakeApi:
         self.ram_size: int | None = 1024 * 1024**2
         self.sent_bytes_60m: int = 10 * 1024**2
 
-        self.button_state: dict | None = {"acks": {}, "stops": [], "seen": {}}
-        self.button_health_ok = True
-        self.button_request_count = 12
-
         self.config: dict = {
             "slack_webhook_url": "https://example.invalid/slack",
             "healthcheck_url": "https://example.invalid/hc",
@@ -480,15 +474,6 @@ class FakeApi:
 
     def stop_vm(self) -> None:
         self.stop_calls += 1
-
-    def check_button_health(self, url: str) -> bool:
-        return self.button_health_ok
-
-    def read_button_state(self) -> dict | None:
-        return deepcopy(self.button_state)
-
-    def read_button_request_count(self, start: datetime, end: datetime) -> int:
-        return self.button_request_count
 
     def has_heartbeat_log(self, filter_expr: str, start: datetime) -> bool:
         return self.heartbeat_log_present
@@ -628,10 +613,42 @@ class FakeApi:
     def check_github_token(self, token: str) -> str | None:
         return None
 
-    def find_issue(self, token: str, marker_tag: str) -> int | None:
+    def close_alert_issue(self, alert_id: str, reason: str | None = "completed") -> None:
+        issue_key = self.state["alerts"][alert_id]["issueKey"]
+        num = self.state["issues"][issue_key]["number"]
+        for issue in self.issues:
+            if issue["number"] == num:
+                issue["closed"] = True
+                issue["state_reason"] = reason
+                return
+        raise RuntimeError("issue_not_found")
+
+    def get_issue(self, token: str, number: int) -> dict:
+        for issue in self.issues:
+            if issue["number"] == number:
+                return {
+                    "number": issue["number"],
+                    "state": "closed" if issue["closed"] else "open",
+                    "state_reason": issue.get("state_reason"),
+                }
+        raise make_http_error(404)
+
+    def list_closed_issues(self, token: str, since: datetime) -> tuple[list[dict], bool]:
+        closed = [
+            {
+                "number": i["number"],
+                "state": "closed",
+                "state_reason": i.get("state_reason"),
+            }
+            for i in self.issues
+            if i["closed"]
+        ]
+        return closed, False
+
+    def find_issue(self, token: str, marker_tag: str, *, timeout=None, retry: bool = True) -> int | None:
         return next((i["number"] for i in self.issues if marker_tag in i["body"]), None)
 
-    def create_issue(self, token: str, title: str, body: str) -> dict:
+    def create_issue(self, token: str, title: str, body: str, *, timeout=None) -> dict:
         num = len(self.issues) + 1
         self.issues.append({
             "number": num,
@@ -639,6 +656,7 @@ class FakeApi:
             "body": body,
             "comments": [],
             "closed": False,
+            "state_reason": None,
         })
         return {"number": num}
 
@@ -768,7 +786,7 @@ class ProdDetectLoginTest(unittest.TestCase):
         aid1, rec1 = first_alert(a)
         self.assertEqual((rec1["categories"], rec1["stopEligible"]), ([3], True))
         # 1 件目を自分の操作にしてから次の実行へ進めると、boot-2 の認証なし opened も別通知になる
-        a.button_state["acks"][aid1] = format_utc(a.now)
+        a.close_alert_issue(aid1)
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual(len(a.slack_messages), 2)
@@ -1045,7 +1063,7 @@ class ProdDetectFileTest(unittest.TestCase):
         self.assertEqual(len(r2.classifications), 1)
         self.assertEqual(r2.classifications[0].action, "weekly")
 
-        # 「自分の操作」が押された未登録ログインのセッションは、登録済みと同じに扱う
+        # Issue を閉じて「自分の操作」とした未登録ログインのセッションは、登録済みと同じに扱う
         a = FakeApi()
         t_u = NOW - timedelta(minutes=2)
         a.prod_logs.extend([
@@ -1054,7 +1072,7 @@ class ProdDetectFileTest(unittest.TestCase):
         ])
         self.assertEqual(a.run(), 200)
         aid, _ = first_alert(a)
-        a.button_state["acks"][aid] = format_utc(a.now)
+        a.close_alert_issue(aid)
         a.advance(minutes=5)
         a.prod_logs.append(
             file_event(
@@ -1386,7 +1404,7 @@ class ProdDetectOperationsTest(unittest.TestCase):
         self.assertEqual(a.run(), 200)
         self.assertEqual(len(a.slack_messages), 1)
         aid, _ = first_alert(a)
-        a.button_state["acks"][aid] = format_utc(a.now)
+        a.close_alert_issue(aid)
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual((len(a.slack_messages), len(a.state["alerts"])), (1, 1))
@@ -1471,7 +1489,7 @@ class ProdDetectOperationsTest(unittest.TestCase):
 
         # さらに次の回で二重通知にならない（1 件目は自分の操作で確定させる）
         aid, _ = first_alert(a)
-        a.button_state["acks"][aid] = format_utc(a.now)
+        a.close_alert_issue(aid)
         a.advance(minutes=5)
         self.assertEqual(a.run(), 200)
         self.assertEqual((len(a.slack_messages), len(a.state["alerts"])), (1, 1))
@@ -1487,7 +1505,7 @@ class ProdDetectOperationsTest(unittest.TestCase):
         self.assertEqual((a.pings, a.state["outage"]["count"], len(a.slack_messages)), (0, 1, 1))
         # 1 件目を自分の操作にしたあと、もう一度 prodDetect が壊れても既通知キーは重複通知しない
         aid, _ = first_alert(a)
-        a.button_state["acks"][aid] = format_utc(a.now)
+        a.close_alert_issue(aid)
         a.site_ok = True
         a.state["prodDetect"] = "broken"
         a.advance(minutes=5)
@@ -1612,7 +1630,6 @@ Issue: 未作成（この通知の後に作る）
 
         # PROD_DETECT=true の不正な設定は 500 かつログに KNOWN_LOGINS の値が出ない
         bad_envs = [
-            ENV | {"BUTTON_URL": "", "AUTO_STOP": "false"},
             ENV | {"LOG_HEARTBEAT_FILTER": ""},
             ENV | {"LOG_HEARTBEAT_FILTER": "   "},
             ENV | {"KNOWN_LOGINS": "[]"},
@@ -1666,7 +1683,7 @@ Issue: 未作成（この通知の後に作る）
         self.assertLess(progressed, NOW - timedelta(seconds=15))
 
         # 次の回で後半の seg-2 を読み、seg-1 は重複通知しない
-        a.button_state["acks"][aid1] = format_utc(a.now)
+        a.close_alert_issue(aid1)
         a.prod_logs_on_call = None
         a.prod_logs_max_per_call = None
         a.advance(minutes=5)
@@ -1914,7 +1931,7 @@ Issue: 未作成（この通知の後に作る）
         self.assertLess(cursor_after_run2, a.now - timedelta(seconds=15))
 
         # 3 回目（5 分後）：重なり区間（prev_cursor 以前）だけ読めて次で締め切りに達した場合も持ち越す
-        a.button_state["acks"][aid1] = format_utc(a.now)
+        a.close_alert_issue(aid1)
         a.advance(minutes=5)
         run3_calls = 0
 

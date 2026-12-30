@@ -107,7 +107,6 @@ AUTO_CLOSE_KINDS = frozenset({
     "outage",
     "guard_stop",
     "log_gap",
-    "button_flood",
     "log_loss",
     "account_gap",
 })
@@ -129,7 +128,6 @@ ISSUE_KIND_LABELS = {
     "outage": "サイト停止",
     "guard_stop": "自動停止による VM 停止",
     "log_gap": "調査用のログの途絶",
-    "button_flood": "ops-button へのリクエスト数の急増",
     "log_loss": "検知用ログの欠落",
     "account_gap": "アカウント変更の検知不能",
     "guard_permission": "止める仕組みの権限削除",
@@ -141,7 +139,6 @@ NOTICE_KIND_LABELS = {
     "outage": "サイト停止",
     "log_gap": "ログの途絶",
     "log_loss": "ログの欠落",
-    "button_flood": "リクエスト数の急増",
     "account_gap": "検知不能",
     "guard_permission": "権限削除",
     "intrusion": "見覚えのない変更・ログイン",
@@ -1994,6 +1991,7 @@ def build_weekly_report(
             prev_outage_count += 1
     outage_count, outage_minutes = outage_stats["outage"]
     ack_events: list[dict[str, Any]] = []
+    closed_review_events: list[dict[str, Any]] = []
     for h in history:
         if not isinstance(h, dict):
             continue
@@ -2005,6 +2003,8 @@ def build_weekly_report(
             continue
         if h.get("k") == "ack":
             ack_events.append(h)
+        elif h.get("k") == "closed_review":
+            closed_review_events.append(h)
 
     recurring_outage = outage_count >= RECURRING_OUTAGE_THRESHOLD
     close_candidates, new_keep_open = find_close_candidates(
@@ -2253,6 +2253,19 @@ def build_weekly_report(
         if len(ack_events) > ACK_LIST_LIMIT:
             shown_acks.append(f"ほか {len(ack_events) - ACK_LIST_LIMIT} 件")
         own_lines.append(f"• 「自分の操作」としてクローズした通知: {len(ack_events)} 件（{'、'.join(shown_acks)}）")
+    if closed_review_events:
+        shown_reviews = []
+        for ev in closed_review_events[:ACK_LIST_LIMIT]:
+            cats = ev.get("cat") or []
+            cat_label = (
+                "アカウント"
+                if all(c >= 5 for c in cats)
+                else "本番環境"
+            )
+            shown_reviews.append(f"{_format_short_jst(parse_timestamp(ev['at']))} {cat_label}")
+        if len(closed_review_events) > ACK_LIST_LIMIT:
+            shown_reviews.append(f"ほか {len(closed_review_events) - ACK_LIST_LIMIT} 件")
+        own_lines.append(f"• 調査を終えてクローズした通知: {len(closed_review_events)} 件（{'、'.join(shown_reviews)}）")
 
     if outage_stats["manual"][0] > 0:
         own_lines.append(

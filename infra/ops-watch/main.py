@@ -32,7 +32,7 @@ from account_detect import (
     strip_cloudflare_entry,
 )
 from decide import Config, StateConflictError, handle_request, parse_notify
-from issues import format_utc, parse_timestamp
+from issues import IssueDeletedError, format_utc, parse_timestamp, validate_issue_status
 from prod_detect import (
     LOG_MAX_PAGES,
     LOG_PAGE_SIZE,
@@ -44,13 +44,14 @@ from prod_detect import (
 
 _GCS = {"timeout": 10, "retry": DEFAULT_RETRY.with_timeout(20.0)}
 _TIMEOUT = 15
-_BUTTON_HEALTH_TIMEOUT = 10
+_ALERT_GITHUB_TIMEOUT = 10
 _SITE_MAX_BYTES = 1024
 _USER_AGENT = "portfolio-ops-watch"
 _GITHUB_API_VERSION = "2026-03-10"
 _CONFIG_CACHE_TTL_SECONDS = 3600
 _MAX_LOG_PAGES = 10
 _MAX_ISSUE_PAGES = 10
+_CLOSED_ISSUE_MAX_PAGES = 3
 _ISSUES_PER_PAGE = 100
 _WEEKLY_CALL_TIMEOUT_SECONDS = 10.0
 _TAILSCALE_TOKEN_MARGIN_SECONDS = 300.0
@@ -245,15 +246,6 @@ class Api:
     def stop_vm(self) -> None:
         self._gcp_request("POST", f"{self.instance_url}/stop", retry=False)
 
-    def check_button_health(self, url: str) -> bool:
-        response = requests.get(
-            url,
-            headers={"User-Agent": _USER_AGENT},
-            timeout=_BUTTON_HEALTH_TIMEOUT,
-            allow_redirects=False,
-        )
-        return response.status_code == 200
-
     def _list_log_entries(
         self,
         filter_expr: str,
@@ -351,9 +343,8 @@ class Api:
         page = self._gcp_request("POST", url, json_body=body, retry=True).json()
         return bool(page.get("entries"))
 
-    def _time_series(self, params: dict[str, Any], *, project: str | None = None):
-        target_project = self.cfg.prod if project is None else project
-        url = f"https://monitoring.googleapis.com/v3/projects/{target_project}/timeSeries"
+    def _time_series(self, params: dict[str, Any]):
+        url = f"https://monitoring.googleapis.com/v3/projects/{self.cfg.prod}/timeSeries"
         query = dict(params)
         while True:
             page = self._gcp_request("GET", url, params=query, retry=True).json()
@@ -439,30 +430,6 @@ class Api:
                     total += int(val_obj["doubleValue"])
         return total
 
-    def read_button_request_count(self, start: datetime, end: datetime) -> int:
-        params = {
-            "filter": (
-                'metric.type="run.googleapis.com/request_count" '
-                'AND resource.type="cloud_run_revision" '
-                'AND resource.labels.service_name="ops-button"'
-            ),
-            "interval.startTime": format_utc(start),
-            "interval.endTime": format_utc(end),
-            "aggregation.alignmentPeriod": "3600s",
-            "aggregation.perSeriesAligner": "ALIGN_DELTA",
-            "aggregation.crossSeriesReducer": "REDUCE_SUM",
-            "view": "FULL",
-        }
-        total = 0
-        for series in self._time_series(params, project=self.cfg.admin):
-            for point in series.get("points", []):
-                val_obj = point.get("value", {})
-                if "int64Value" in val_obj:
-                    total += int(val_obj["int64Value"])
-                elif "doubleValue" in val_obj:
-                    total += int(val_obj["doubleValue"])
-        return total
-
     def read_config(self, name: str = "ops-notify.json") -> dict[str, str | None]:
         cache_key = (self.cfg.config_bucket, name)
         now_mono = self._clock()
@@ -488,11 +455,6 @@ class Api:
 
     def read_month_state(self) -> dict[str, Any] | None:
         return self._read_other_state("month-state.json")
-
-    def read_button_state(self) -> dict[str, Any]:
-        blob = self.storage.bucket(self.cfg.state_bucket).blob("ops-button-state.json")
-        content = blob.download_as_text(encoding="utf-8", **_GCS)
-        return json.loads(content)
 
     def _read_other_state(self, name: str) -> dict[str, Any] | None:
         blob = self.storage.bucket(self.cfg.state_bucket).blob(name)
@@ -679,7 +641,75 @@ class Api:
         )
         return response.headers.get("GitHub-Authentication-Token-Expiration")
 
-    def find_issue(self, token: str, marker_tag: str) -> int | None:
+    def get_issue(self, token: str, number: int) -> dict[str, Any]:
+        """Issue 1 件の状態をリトライなしで取得する。削除済み（410）は IssueDeletedError。"""
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues/{number}"
+        try:
+            response = self._github_request(
+                "GET",
+                url,
+                token,
+                retry=False,
+                timeout=_ALERT_GITHUB_TIMEOUT,
+            )
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 410:
+                raise IssueDeletedError(f"issue_deleted:{number}") from exc
+            raise
+        return validate_issue_status(response.json(), expected_number=number)
+
+    def list_closed_issues(
+        self,
+        token: str,
+        since: datetime,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """閉じた Issue 一覧を最大 3 ページまでリトライなしで取得する。
+
+        戻り値: (PR を除いた Issue 一覧, 3 ページ目も 100 件で読み残しの可能性があるか)
+        """
+        url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
+        since_str = format_utc(since)
+        collected: list[dict[str, Any]] = []
+        truncated = False
+        for page in range(1, _CLOSED_ISSUE_MAX_PAGES + 1):
+            params = {
+                "state": "closed",
+                "since": since_str,
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": _ISSUES_PER_PAGE,
+                "page": page,
+            }
+            items = self._github_request(
+                "GET",
+                url,
+                token,
+                params=params,
+                retry=False,
+                timeout=_ALERT_GITHUB_TIMEOUT,
+            ).json()
+            if not isinstance(items, list):
+                raise ValueError("closed_issues_response")
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError("closed_issues_item")
+                if "pull_request" in item:
+                    continue
+                collected.append(validate_issue_status(item))
+            if len(items) < _ISSUES_PER_PAGE:
+                return collected, False
+            if page == _CLOSED_ISSUE_MAX_PAGES:
+                truncated = True
+        return collected, truncated
+
+    def find_issue(
+        self,
+        token: str,
+        marker_tag: str,
+        *,
+        timeout: int | float = _TIMEOUT,
+        retry: bool = True,
+    ) -> int | None:
         """本文に目印がある Issue の番号を、新しいものから順に探す。"""
         url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
         for page in range(1, _MAX_ISSUE_PAGES + 1):
@@ -690,7 +720,14 @@ class Api:
                 "per_page": _ISSUES_PER_PAGE,
                 "page": page,
             }
-            items = self._github_request("GET", url, token, params=params, retry=True).json()
+            items = self._github_request(
+                "GET",
+                url,
+                token,
+                params=params,
+                retry=retry,
+                timeout=timeout,
+            ).json()
             for item in items:
                 if "pull_request" not in item and marker_tag in (item.get("body") or ""):
                     return item["number"]
@@ -698,7 +735,14 @@ class Api:
                 break
         return None
 
-    def create_issue(self, token: str, title: str, body: str) -> dict[str, Any]:
+    def create_issue(
+        self,
+        token: str,
+        title: str,
+        body: str,
+        *,
+        timeout: int | float = _TIMEOUT,
+    ) -> dict[str, Any]:
         url = f"https://api.github.com/repos/{self.cfg.issue_repo}/issues"
         response = self._github_request(
             "POST",
@@ -706,6 +750,7 @@ class Api:
             token,
             json_body={"title": title, "body": body},
             retry=False,
+            timeout=timeout,
         )
         data = response.json()
         return {"number": data["number"]}

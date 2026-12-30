@@ -1,4 +1,4 @@
-"""見覚えのない変更・ログインの通知、返事待ち、自動停止、ops-button リクエスト数監視。
+"""見覚えのない変更・ログインの通知、Issue での返事待ち、自動停止。
 
 標準ライブラリのみを使い、外部の呼び出しは引数で受け取る。
 """
@@ -26,13 +26,16 @@ from account_detect import (
 from issues import (
     JST,
     STOPPED_STATUSES,
+    IssueDeletedError,
     append_history,
+    ensure_issue_created,
     format_jst,
     format_utc,
     marker_comment,
     needs_new_issue,
     parse_timestamp,
     sanitize_vm_status,
+    validate_issue_status,
 )
 from prod_detect import (
     LOG_LOSS_RECOVERY_WINDOW,
@@ -45,11 +48,12 @@ from prod_detect import (
 SECOND_NOTIFY_DELAY = timedelta(minutes=4)
 AUTO_STOP_FROM_FIRST = timedelta(minutes=9)
 AUTO_STOP_FROM_SECOND = timedelta(minutes=4)
+ISSUE_READABLE_MIN = timedelta(minutes=4)
 STOP_VERIFY_LIMIT = timedelta(minutes=4)
-BUTTON_STOP_GRACE = timedelta(minutes=30)
+AUTO_STOP_GRACE = timedelta(minutes=30)
 ALERT_RETENTION = timedelta(days=7)
 WOULD_STOP_RETENTION = timedelta(days=60)
-BUTTON_FLOOD_THRESHOLD = 600
+ALERT_GITHUB_TIMEOUT = 10
 MAX_DESCRIPTION_CHARS = 120
 MAX_DETAILS_BLOCK_CHARS = 1500
 
@@ -60,13 +64,15 @@ ALL_CATEGORIES = VM_CATEGORIES | ACCOUNT_CATEGORIES
 
 FINISHED_ALERT_STAGES = frozenset({
     "acked",
+    "closed_review",
+    "issue_deleted",
     "stopped",
     "vm_changed",
     "would_stop",
     "notified_only",
 })
 VALID_ALERT_STAGES = (
-    frozenset({"pending_first", "waiting_second", "waiting_stop", "stopping"})
+    frozenset({"pending_first", "waiting_link", "waiting_second", "waiting_stop", "stopping"})
     | FINISHED_ALERT_STAGES
 )
 
@@ -89,9 +95,6 @@ SERVICE_NAMES = {
     8: "Cloudflare",
     9: "Tailscale",
 }
-
-ACTION_STOP_VM = "ops_stop_vm"
-ACTION_OWN_ACTION = "ops_own_action"
 
 _ISSUE_KEY_RE = re.compile(r"^intrusion-[A-Za-z0-9_-]{8,64}$")
 _ALERT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -189,44 +192,6 @@ def build_details_text(descriptions: list[str]) -> str:
     return "\n".join(lines)
 
 
-def validate_button_state(data: Any) -> dict[str, Any]:
-    if not isinstance(data, dict):
-        raise ValueError("button_state")
-    acks = data.get("acks")
-    if acks is not None:
-        if not isinstance(acks, dict):
-            raise ValueError("button_state.acks")
-        for key, val in acks.items():
-            if not isinstance(key, str) or not isinstance(val, str):
-                raise ValueError("button_state.acks.item")
-            parse_timestamp(val)
-    stops = data.get("stops")
-    if stops is not None:
-        if not isinstance(stops, list):
-            raise ValueError("button_state.stops")
-        for item in stops:
-            if not isinstance(item, dict):
-                raise ValueError("button_state.stops.item")
-            if not isinstance(item.get("at"), str) or not isinstance(item.get("alertId"), str):
-                raise ValueError("button_state.stops.fields")
-            if item.get("result") not in ("pending", "accepted", "failed", "simulated"):
-                raise ValueError("button_state.stops.result")
-            parse_timestamp(item["at"])
-    seen = data.get("seen")
-    if seen is not None:
-        if not isinstance(seen, dict):
-            raise ValueError("button_state.seen")
-        for key, val in seen.items():
-            if not isinstance(key, str) or not isinstance(val, str):
-                raise ValueError("button_state.seen.item")
-            parse_timestamp(val)
-    return {
-        "acks": dict(acks) if acks is not None else {},
-        "stops": [dict(item) for item in stops] if stops is not None else [],
-        "seen": dict(seen) if seen is not None else {},
-    }
-
-
 def validate_alerts_state(data: dict[str, Any]) -> None:
     if "alerts" in data and data["alerts"] is not None:
         alerts = data["alerts"]
@@ -258,36 +223,37 @@ def validate_alerts_state(data: dict[str, Any]) -> None:
                 raise ValueError("alerts.issueKey")
             if rec.get("stage") not in VALID_ALERT_STAGES:
                 raise ValueError("alerts.stage")
-            for ts_key in ("firstNotifiedAt", "secondNotifiedAt", "stopRequestedAt", "ackedAt", "stoppedAt"):
+            for required_ts in ("linkSentAt", "readableSince", "closedReviewAt"):
+                if required_ts not in rec:
+                    raise ValueError(f"alerts.{required_ts}")
+            for ts_key in (
+                "firstNotifiedAt",
+                "linkSentAt",
+                "secondNotifiedAt",
+                "stopRequestedAt",
+                "ackedAt",
+                "closedReviewAt",
+                "stoppedAt",
+                "readableSince",
+            ):
                 if rec.get(ts_key) is not None:
+                    if not isinstance(rec[ts_key], str):
+                        raise ValueError(f"alerts.{ts_key}")
                     parse_timestamp(rec[ts_key])
+            if (
+                "readFailures" not in rec
+                or type(rec["readFailures"]) is not int
+                or rec["readFailures"] < 0
+            ):
+                raise ValueError("alerts.readFailures")
+            if (
+                "readFailureNotified" not in rec
+                or not isinstance(rec["readFailureNotified"], bool)
+            ):
+                raise ValueError("alerts.readFailureNotified")
             test_src = rec.get("testSource")
             if test_src is not None and test_src != "test_alert":
                 raise ValueError("alerts.testSource")
-
-    if "buttonFailures" in data and data["buttonFailures"] is not None:
-        bf = data["buttonFailures"]
-        if not isinstance(bf, dict):
-            raise ValueError("buttonFailures")
-        if type(bf.get("count")) is not int or bf["count"] < 1:
-            raise ValueError("buttonFailures.count")
-        if bf.get("notifiedAt") is not None:
-            parse_timestamp(bf["notifiedAt"])
-        if bf.get("reason") not in ("状態を読めない", "応答がない"):
-            raise ValueError("buttonFailures.reason")
-
-    if "buttonStop" in data and data["buttonStop"] is not None:
-        bs = data["buttonStop"]
-        if not isinstance(bs, dict):
-            raise ValueError("buttonStop")
-        parse_timestamp(bs["at"])
-        if not isinstance(bs.get("alertId"), str) or not bs["alertId"]:
-            raise ValueError("buttonStop.alertId")
-        if bs.get("status") not in ("tracking", "stopped"):
-            raise ValueError("buttonStop.status")
-        for flag in ("notStoppedNotified", "stoppedNotified"):
-            if not isinstance(bs.get(flag), bool):
-                raise ValueError(f"buttonStop.{flag}")
 
     if "wouldStop" in data and data["wouldStop"] is not None:
         ws = data["wouldStop"]
@@ -295,16 +261,6 @@ def validate_alerts_state(data: dict[str, Any]) -> None:
             raise ValueError("wouldStop")
         for t in ws:
             parse_timestamp(t)
-
-    if "buttonFlood" in data and data["buttonFlood"] is not None:
-        fl = data["buttonFlood"]
-        if not isinstance(fl, dict):
-            raise ValueError("buttonFlood")
-        parse_timestamp(fl["detectedAt"])
-        if fl.get("notifiedAt") is not None:
-            parse_timestamp(fl["notifiedAt"])
-        if type(fl.get("count")) is not int or fl["count"] < 0:
-            raise ValueError("buttonFlood.count")
 
     if "logLoss" in data and data["logLoss"] is not None:
         ll = data["logLoss"]
@@ -331,52 +287,6 @@ def validate_alerts_state(data: dict[str, Any]) -> None:
     if "testAlertHandled" in data and data["testAlertHandled"] is not None:
         if not isinstance(data["testAlertHandled"], str):
             raise ValueError("testAlertHandled")
-
-
-def own_action_button(alert_id: str) -> dict[str, Any]:
-    return {
-        "type": "button",
-        "action_id": ACTION_OWN_ACTION,
-        "value": alert_id,
-        "text": {"type": "plain_text", "text": "自分の操作"},
-        "confirm": {
-            "title": {"type": "plain_text", "text": "自分の操作として記録しますか？"},
-            "text": {
-                "type": "plain_text",
-                "text": (
-                    "この通知を自分の操作として記録し、自動停止を中止します"
-                    "（対象 Issue は次の確認で閉じられ、週次レポートにも記録されます）。"
-                    "見覚えがない操作が 1 件でもあれば、キャンセルして内容を確認してください。"
-                ),
-            },
-            "confirm": {"type": "plain_text", "text": "自分の操作として記録"},
-            "deny": {"type": "plain_text", "text": "キャンセル"},
-        },
-    }
-
-
-def stop_vm_button(alert_id: str) -> dict[str, Any]:
-    return {
-        "type": "button",
-        "action_id": ACTION_STOP_VM,
-        "value": alert_id,
-        "style": "danger",
-        "text": {"type": "plain_text", "text": "VM を停止"},
-        "confirm": {
-            "title": {"type": "plain_text", "text": "prod の VM を停止しますか？"},
-            "text": {
-                "type": "plain_text",
-                "text": (
-                    "prod の VM の停止を要求します。サイトは表示されなくなりますが、ディスクのデータは残ります。"
-                    "侵入の疑いで止めた場合は起動せず、原因を確認してください"
-                    "（誤って押したか誤検知とわかったときだけ Google Cloud のコンソールから起動できます）。"
-                ),
-            },
-            "confirm": {"type": "plain_text", "text": "VM を停止する"},
-            "deny": {"type": "plain_text", "text": "キャンセル"},
-            "style": "danger",
-        },
-    }
 
 
 def apply_alert_test_wrapper(
@@ -408,7 +318,6 @@ def format_intrusion_first_slack(
     cfg: Any,
     *,
     now: datetime,
-    alert_id: str,
     categories: list[int],
     detected_at: datetime,
     details_text: str,
@@ -420,27 +329,48 @@ def format_intrusion_first_slack(
 ) -> tuple[str, list[dict[str, Any]]]:
     has_vm = any(c in VM_CATEGORIES for c in categories)
     category_text = format_alert_categories(categories)
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
+    issue_text = issue_url if issue_url else "未作成（作成できたら、リンクを知らせる）"
+    c_url = console_url(cfg)
 
     if has_vm:
-        stop_at_jst = format_jst(now + timedelta(minutes=10))
-        if will_auto_stop:
-            auto_sentence = (
-                f"まだ VM は停止していません。{stop_at_jst} ごろまでに「自分の操作」が押されなければ、"
-                "prod の VM を自動で停止します。"
+        if issue_url:
+            reply_sentence = (
+                f"急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。"
+                f"違うか、わからなければ、<{c_url}|Google Cloud のコンソール> を開いて prod の VM を停止してください。"
             )
-            auto_memo = f"通知のみ（返事がなければ {stop_at_jst} ごろに自動停止）"
-        elif stop_eligible:
-            auto_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
-            auto_memo = "通知のみ（自動停止は無効）"
+            if will_auto_stop:
+                stop_at_jst = format_jst(now + timedelta(minutes=10))
+                auto_sentence = (
+                    f"まだ VM は停止していません。{stop_at_jst} ごろまでにこの通知の Issue が閉じられなければ、"
+                    "prod の VM を自動で停止します。"
+                )
+                auto_memo = f"通知のみ（返事がなければ {stop_at_jst} ごろに自動停止）"
+            elif stop_eligible:
+                auto_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
+                auto_memo = "通知のみ（自動停止は無効）"
+            else:
+                auto_sentence = "自動停止の対象外のため、返事がなくても prod の VM は自動では停止しません。"
+                auto_memo = "通知のみ（自動停止の対象外）"
         else:
-            auto_sentence = "自動停止の対象外のため、返事がなくても prod の VM は自動では停止しません。"
-            auto_memo = "通知のみ（自動停止の対象外）"
+            reply_sentence = (
+                "急ぎで確認してください。Issue を作れなかったため、返事はまだ受け取れません"
+                "（作成できたら、別の投稿でリンクを知らせます）。"
+                f"自分の操作でないか、わからなければ、<{c_url}|Google Cloud のコンソール> を開いて prod の VM を停止してください。"
+            )
+            if will_auto_stop:
+                auto_sentence = "Issue のリンクを知らせるまで、prod の VM は自動では停止しません。"
+                auto_memo = "通知のみ（Issue のリンクを知らせるまで自動では停止しない）"
+            elif stop_eligible:
+                auto_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
+                auto_memo = "通知のみ（自動停止は無効）"
+            else:
+                auto_sentence = "自動停止の対象外のため、返事がなくても prod の VM は自動では停止しません。"
+                auto_memo = "通知のみ（自動停止の対象外）"
 
         main_text = f"""<!channel> 🚨 *[ops-watch] prod の VM で見覚えのない変更・ログインを検知しました*
 
 prod の VM で、見覚えのない変更またはログインを検知しました（下の検知内容を確認してください）。{auto_sentence}
-急ぎで確認してください。自分の操作なら「自分の操作」、違うか判断できなければ「VM を停止」を押してください。
+{reply_sentence}
 
 ```
 日時: {format_jst(now)}
@@ -450,7 +380,6 @@ prod の VM で、見覚えのない変更またはログインを検知しま�
 Issue: {issue_text}
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
 ```"""
-        buttons = [own_action_button(alert_id), stop_vm_button(alert_id)]
     else:
         links_parts: list[str] = []
         seen_links: set[tuple[int, str]] = set()
@@ -461,10 +390,22 @@ Issue: {issue_text}
                 links_parts.append(f"<{url}|{label}>")
         links_text = "、".join(links_parts) if links_parts else "各サービスの管理画面"
 
+        if issue_url:
+            reply_sentence = (
+                f"急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。"
+                f"違えば、次の画面で、見覚えのないセッションをログアウトするか、端末を削除してください：{links_text}"
+            )
+        else:
+            reply_sentence = (
+                "急ぎで確認してください。Issue を作れなかったため、返事はまだ受け取れません"
+                "（作成できたら、別の投稿でリンクを知らせます）。"
+                f"自分の操作でなければ、次の画面で、見覚えのないセッションをログアウトするか、端末を削除してください：{links_text}"
+            )
+
         main_text = f"""<!channel> 🚨 *[ops-watch] アカウントの権限・重要な設定が変更されました*
 
 各サービスのアカウントで、権限や重要な設定の変更を検知しました（下の検知内容を確認してください）。自動停止は行っていません（prod の VM を止めても防げないため）。
-急ぎで確認してください。自分の操作なら「自分の操作」を押し、違えば、次の画面で、見覚えのないセッションをログアウトするか、端末を削除してください：{links_text}
+{reply_sentence}
 
 ```
 日時: {format_jst(now)}
@@ -474,7 +415,6 @@ Issue: {issue_text}
 Issue: {issue_text}
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
 ```"""
-        buttons = [own_action_button(alert_id)]
 
     wrapped = apply_alert_test_wrapper(
         main_text,
@@ -485,7 +425,6 @@ Issue: {issue_text}
     blocks: list[dict[str, Any]] = [
         {"type": "section", "text": {"type": "mrkdwn", "text": wrapped}},
         {"type": "section", "text": {"type": "mrkdwn", "text": details_text, "verbatim": True}},
-        {"type": "actions", "elements": buttons},
     ]
     return wrapped.split("\n", 1)[0], blocks
 
@@ -493,36 +432,32 @@ Issue: {issue_text}
 def format_intrusion_second_slack(
     cfg: Any,
     *,
-    alert_id: str,
-    first_notified_at: datetime,
+    link_sent_at: datetime,
+    issue_url: str,
     will_auto_stop: bool,
     is_test_alert: bool = False,
-) -> tuple[str, list[dict[str, Any]]]:
-    first_jst = format_jst(first_notified_at)
+) -> str:
+    link_jst = format_jst(link_sent_at)
+    c_url = console_url(cfg)
     if will_auto_stop:
-        stop_at_jst = format_jst(first_notified_at + timedelta(minutes=10))
+        stop_at_jst = format_jst(link_sent_at + timedelta(minutes=10))
         second_sentence = (
-            f"{stop_at_jst} ごろまでに「自分の操作」が押されなければ、prod の VM を自動で停止します。"
+            f"{stop_at_jst} ごろまでにこの通知の Issue が閉じられなければ、prod の VM を自動で停止します。"
         )
     else:
         second_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
 
-    main_text = f"""<!channel> 🚨 *[ops-watch] 【再通知】見覚えのない変更・ログインへの返事がありません*
+    text = f"""<!channel> 🚨 *[ops-watch] 【再通知】見覚えのない変更・ログインへの返事がありません*
 
-{first_jst} の通知から約 5 分経過しましたが、返事がありません。{second_sentence}
-急ぎで確認し、「自分の操作」または「VM を停止」を押してください。"""
+{link_jst} の通知から約 5 分経過しましたが、返事がありません。{second_sentence}
+急ぎで確認してください。自分の操作なら、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、<{c_url}|Google Cloud のコンソール> を開いて prod の VM を停止してください。"""
 
-    wrapped = apply_alert_test_wrapper(
-        main_text,
+    return apply_alert_test_wrapper(
+        text,
         simulate=cfg.simulate,
         is_test_alert=is_test_alert,
         will_auto_stop=will_auto_stop,
     )
-    blocks: list[dict[str, Any]] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": wrapped}},
-        {"type": "actions", "elements": [own_action_button(alert_id), stop_vm_button(alert_id)]},
-    ]
-    return wrapped.split("\n", 1)[0], blocks
 
 
 def format_auto_stop_requested_slack(
@@ -535,7 +470,7 @@ def format_auto_stop_requested_slack(
     will_auto_stop: bool = True,
 ) -> str:
     first_jst = format_jst(first_notified_at)
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
+    issue_text = issue_url if issue_url else "未作成（作成できたら、リンクを知らせる）"
     text = f"""<!channel> 🚨 *[ops-watch] 返事がなかったため、prod の VM の停止を要求しました*
 
 {first_jst} の通知に返事がなかったため、prod の VM の停止を要求しました。停止できたかは約 5 分以内に投稿します（自動では起動しません）。
@@ -563,7 +498,6 @@ def format_stop_not_completed_slack(
     now: datetime,
     stop_requested_at: datetime,
     vm_status: str,
-    source: str,
     issue_url: str | None = None,
     is_test_alert: bool = False,
     will_auto_stop: bool = True,
@@ -571,30 +505,17 @@ def format_stop_not_completed_slack(
     safe_status = sanitize_vm_status(vm_status)
     req_jst = format_jst(stop_requested_at)
     c_url = console_url(cfg)
-    if source == "auto":
-        retry_sentence = "止まるまで 5 分ごとに停止の要求を続けます。"
-        first_action = f"<{c_url}|Google Cloud のコンソール> から手動で prod の VM を停止してください。"
-        stop_source = "自動停止"
-        retry_memo = "5 分ごとに停止要求を継続中"
-    else:
-        retry_sentence = "自動での再試行は行っていません。"
-        first_action = (
-            f"「VM を停止」ボタンをもう一度押すか、<{c_url}|Google Cloud のコンソール> から手動で停止してください。"
-        )
-        stop_source = "Slack ボタン"
-        retry_memo = "自動再試行なし（通知のみ）"
-
-    issue_text = issue_url if issue_url is not None else "未作成（この通知の後に作る）"
+    issue_text = issue_url if issue_url is not None else "未作成（作成できたら、リンクを知らせる）"
     text = f"""<!channel> 🚨 *[ops-watch] 停止を要求しましたが、prod の VM が止まっていません*
 
-{req_jst} に停止を要求してから 4 分以上経過しましたが、prod の VM が停止していません（現在の状態: `{safe_status}`）。{retry_sentence}
-急ぎで対応してください。{first_action}その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
+{req_jst} に停止を要求してから 4 分以上経過しましたが、prod の VM が停止していません（現在の状態: `{safe_status}`）。止まるまで 5 分ごとに停止の要求を続けます。
+急ぎで対応してください。<{c_url}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
 
 ```
 日時: {format_jst(now)}
 対象: {cfg.prod} / {cfg.zone} / {cfg.name}
-状態: 停止要求から 4 分以上経過後も未停止（要求: {req_jst} / VM: {safe_status} / 契機: {stop_source}）
-行ったこと: {retry_memo}
+状態: 停止要求から 4 分以上経過後も未停止（要求: {req_jst} / VM: {safe_status}）
+行ったこと: 5 分ごとに停止要求を継続中
 Issue: {issue_text}
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
 ```"""
@@ -606,34 +527,42 @@ Issue: {issue_text}
     )
 
 
-def format_button_unhealthy_slack(
+def format_issue_unreadable_slack(
     cfg: Any,
     *,
     now: datetime,
     first_notified_at: datetime,
-    reason: str,
+    problem: str,
     issue_url: str | None = None,
     is_test_alert: bool = False,
     will_auto_stop: bool = False,
 ) -> str:
     first_jst = format_jst(first_notified_at)
-    safe_reason = reason if reason in ("状態を読めない", "応答がない") else "状態を読めない"
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
-    if will_auto_stop:
-        sentence = "返事を受け取れないため、ボタンが使えるようになるまで prod の VM は自動では停止しません。"
-        memo = "通知のみ（ボタンが使えるようになるまで自動では停止しない）"
+    issue_text = issue_url if issue_url else "未作成（作成できたら、リンクを知らせる）"
+    if problem == "deleted":
+        issue_problem = "が削除されています"
+    else:
+        issue_problem = "を 2 回続けて確認できませんでした"
+
+    if will_auto_stop and problem == "deleted":
+        sentence = "返事を受け取れないため、prod の VM は自動では停止しません。"
+        memo = "通知のみ（Issue が削除されたため自動では停止しない）"
+    elif will_auto_stop:
+        sentence = "返事を受け取れないため、Issue を確認できるようになるまで prod の VM は自動では停止しません。"
+        memo = "通知のみ（Issue を確認できるようになるまで自動では停止しない）"
     else:
         sentence = "自動停止は無効のため、prod の VM は自動では停止しません。"
         memo = "通知のみ（自動停止は無効）"
-    text = f"""<!channel> 🚨 *[ops-watch] 返事待ちの通知がありますが、停止ボタンを使えません*
 
-返事待ちの通知（{first_jst}）がありますが、`ops-button` の動作を 2 回続けて確認できませんでした。{sentence}
+    text = f"""<!channel> 🚨 *[ops-watch] 返事待ちの通知がありますが、Issue を確認できません*
+
+返事待ちの通知（{first_jst}）の Issue {issue_problem}。{sentence}
 急ぎで確認してください。自分の操作でなければ、<{console_url(cfg)}|Google Cloud のコンソール> から手動で prod の VM を停止してください。その後、Claude のスレッドに「この通知を調べて」と書いてこの通知を貼ってください。
 
 ```
 日時: {format_jst(now)}
-対象: {cfg.prod} / {cfg.zone} / {cfg.name}（ops-button）
-状態: 返事待ちの通知あり、ops-button を 2 回続けて確認できず（{safe_reason}）
+対象: {cfg.prod} / {cfg.zone} / {cfg.name}
+状態: 返事待ちの通知あり、Issue {issue_problem}
 行ったこと: {memo}
 Issue: {issue_text}
 ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
@@ -651,26 +580,17 @@ def format_vm_stopped_slack(
     *,
     now: datetime,
     vm_status: str,
-    source: str,
     is_test_alert: bool = False,
     will_auto_stop: bool = True,
 ) -> str:
     safe_status = sanitize_vm_status(vm_status)
     c_url = console_url(cfg)
-    if source == "button":
-        text = (
-            "🚨 *[ops-watch] prod の VM の停止を確認しました（ボタン操作）*\n"
-            f"{format_jst(now)} 時点で状態は `{safe_status}` です。"
-            "侵入の疑いで止めた場合は起動せず、Claude と残りの手順を進めてください"
-            f"（誤って押したか誤検知とわかったときだけ <{c_url}|Google Cloud のコンソール> から起動できます）。"
-        )
-    else:
-        text = (
-            "🚨 *[ops-watch] prod の VM の停止を確認しました（自動停止）*\n"
-            f"{format_jst(now)} 時点で状態は `{safe_status}` です。"
-            "原因を確認するまで起動せず、Claude と残りの手順を進めてください"
-            f"（誤検知とわかったときだけ <{c_url}|Google Cloud のコンソール> から起動できます）。"
-        )
+    text = (
+        "🚨 *[ops-watch] prod の VM の停止を確認しました（自動停止）*\n"
+        f"{format_jst(now)} 時点で状態は `{safe_status}` です。"
+        "原因を確認するまで起動せず、Claude と残りの手順を進めてください"
+        f"（誤検知とわかったときだけ <{c_url}|Google Cloud のコンソール> から起動できます）。"
+    )
     return apply_alert_test_wrapper(
         text,
         simulate=cfg.simulate,
@@ -679,33 +599,35 @@ def format_vm_stopped_slack(
     )
 
 
-def format_button_flood_slack(
+def format_issue_link_slack(
     cfg: Any,
     *,
     now: datetime,
-    count: int,
-    issue_url: str | None = None,
+    first_notified_at: datetime,
+    issue_url: str,
+    stop_eligible: bool,
+    will_auto_stop: bool,
+    is_test_alert: bool = False,
 ) -> str:
-    issue_text = issue_url if issue_url else "未作成（この通知の後に作る）"
-    text = f"""<!channel> ⚠️ *[ops-watch] ops-button へのリクエスト数が急増しています*
+    first_jst = format_jst(first_notified_at)
+    if will_auto_stop:
+        stop_at_jst = format_jst(now + timedelta(minutes=10))
+        auto_sentence = f"{stop_at_jst} ごろまでに閉じられなければ、prod の VM を自動で停止します。"
+    elif stop_eligible:
+        auto_sentence = "自動停止は無効のため、返事がなくても prod の VM は自動では停止しません。"
+    else:
+        auto_sentence = "自動停止の対象外のため、返事がなくても prod の VM は自動では停止しません。"
 
-`ops-button` へのリクエストが直近 60 分で {count} 回に達しました（普段は 12 回ほど）。自動では何もしていません。
-続くと費用が増え、`billing-guard` が prod の課金を止めるおそれがあります。今日中に対応してください。
-まず、Claude のスレッドに「この通知を調べて」と書いて、この通知を貼ってください。
+    text = f"""<!channel> 🚨 *[ops-watch] 返事に使う Issue を作成しました*
 
-```
-日時: {format_jst(now)}
-対象: {cfg.admin} / ops-button
-状態: 直近 60 分のリクエスト数が {count} 回（しきい値: 600 回 / 普段: 12 回ほど）
-行ったこと: 通知のみ
-Issue: {issue_text}
-ログ確認: gcloud logging read 'resource.labels.service_name="ops-watch"' --project {cfg.admin} --freshness=1d
-```"""
+{first_jst} の通知の Issue を作成しました。{auto_sentence}
+自分の操作のときだけ、<{issue_url}|この通知の Issue> を開いて閉じてください。違うか、わからなければ、閉じずに 1 通目の手順を進めてください。"""
+
     return apply_alert_test_wrapper(
         text,
         simulate=cfg.simulate,
-        is_test_alert=False,
-        will_auto_stop=False,
+        is_test_alert=is_test_alert,
+        will_auto_stop=will_auto_stop,
     )
 
 
@@ -891,12 +813,17 @@ def format_intrusion_issue_body(
     second_notified_at: datetime | None = None,
     stop_requested_at: datetime | None = None,
     stopped_at: datetime | None = None,
-    acked_at: datetime | None = None,
     marker: str | None = None,
     record: bool = False,
 ) -> str:
     """見覚えのない変更・ログイン用の Issue 本文を生成する。説明や通知 ID は含めない。"""
     lines: list[str] = []
+    if marker is not None and not record:
+        lines.append(
+            "自分の操作なら、この Issue を閉じてください。違うか、わからなければ、閉じずに Slack の通知の手順を進めてください。"
+        )
+        lines.append("調査が終わって閉じるときは、閉じる理由に「not planned」を選んでください。")
+        lines.append("")
     if is_test_alert:
         lines.append("試験用の入力（ops_test_alert）によるテスト記録です。")
         lines.append("")
@@ -920,8 +847,6 @@ def format_intrusion_issue_body(
         lines.append(f"- 停止要求: {format_jst(stop_requested_at)}")
     if stopped_at is not None:
         lines.append(f"- 停止確認: {format_jst(stopped_at)}")
-    if acked_at is not None:
-        lines.append(f"- 返事（「自分の操作」）: {format_jst(acked_at)}")
 
     if marker is not None:
         lines.append("")
@@ -937,7 +862,6 @@ def queue_intrusion_issue_update(
     now: datetime,
     simulate: bool,
     event_summary: str,
-    close: bool = False,
     record: bool = False,
 ) -> None:
     issue_key = alert["issueKey"]
@@ -993,16 +917,13 @@ def queue_intrusion_issue_update(
         stopped_at=(
             parse_timestamp(alert["stoppedAt"]) if alert.get("stoppedAt") else None
         ),
-        acked_at=parse_timestamp(alert["ackedAt"]) if alert.get("ackedAt") else None,
         marker=rec["marker"] if needs_marker else None,
         record=record,
     )
     rec.setdefault("pending", []).append(body)
-    if close:
-        rec["closePending"] = True
 
 
-def _issue_url_for_key(state: dict[str, Any], issue_repo: str, issue_key: str) -> str | None:
+def _issue_number_for_key(state: dict[str, Any], issue_key: str) -> int | None:
     issues = state.get("issues")
     if not isinstance(issues, dict):
         return None
@@ -1010,25 +931,29 @@ def _issue_url_for_key(state: dict[str, Any], issue_repo: str, issue_key: str) -
     if not isinstance(rec, dict):
         return None
     num = rec.get("number")
-    if isinstance(num, int):
+    if type(num) is int and num >= 1:
+        return num
+    return None
+
+
+def _issue_url_for_key(state: dict[str, Any], issue_repo: str, issue_key: str) -> str | None:
+    num = _issue_number_for_key(state, issue_key)
+    if num is not None:
         return f"https://github.com/{issue_repo}/issues/{num}"
     return None
 
 
 def get_recent_ops_stop_status(
     state: dict[str, Any],
-    button_state_ok: bool,
-    button_state: dict[str, Any],
     last_start: datetime | None,
     now: datetime,
 ) -> tuple[bool, datetime | None]:
-    """VM の最終起動より後にボタン停止または自動停止要求があったかを返す。
+    """VM の最終起動より後に自動停止要求があったかを返す。
 
     戻り値: (active_auto_stop, latest_stop_at)
       - active_auto_stop: 現在も自動停止の要求を継続中か（30 分を過ぎてもリセットしない）
-      - latest_stop_at: 最終起動より後の最新のボタン停止（simulated 除く）または自動停止要求の時刻
-    失敗したボタン停止、止まらないまま追跡を終えたボタン停止、途中でやめた自動停止は、
-    要求から 30 分までだけ数える。
+      - latest_stop_at: 最終起動より後の最新の自動停止要求の時刻
+    途中でやめた自動停止は、要求から 30 分までだけ数える。
     後で VM が別の理由で止まったときに、要求した停止とみなして通知を省かないため。
     """
     active_auto_stop = False
@@ -1047,44 +972,21 @@ def get_recent_ops_stop_status(
                 continue
             if alert.get("stage") == "stopping":
                 active_auto_stop = True
-            elif alert.get("stage") != "stopped" and now - stop_req_at > BUTTON_STOP_GRACE:
+            elif alert.get("stage") != "stopped" and now - stop_req_at > AUTO_STOP_GRACE:
                 continue
             if latest_stop_at is None or stop_req_at > latest_stop_at:
                 latest_stop_at = stop_req_at
-
-    if button_state_ok:
-        tracked = state.get("buttonStop")
-        ended_at = (
-            parse_timestamp(tracked["at"])
-            if isinstance(tracked, dict) and tracked.get("endedWithoutStop")
-            else None
-        )
-        for item in button_state.get("stops", []):
-            if item.get("result") == "simulated":
-                continue
-            at = parse_timestamp(item["at"])
-            if ended_at is not None and at <= ended_at:
-                continue
-            if last_start is not None and at <= last_start:
-                continue
-            if item.get("result") == "failed" and now - at > BUTTON_STOP_GRACE:
-                continue
-            if latest_stop_at is None or at > latest_stop_at:
-                latest_stop_at = at
 
     return active_auto_stop, latest_stop_at
 
 
 class AlertCoordinator:
-    """Watch から呼び出され、ボタン確認・返事待ち・自動停止・検知・リクエスト数監視を行う。"""
+    """Watch から呼び出され、Issue での返事確認・返事待ち・自動停止・検知を行う。"""
 
     def __init__(self, watch: Any):
         self.watch = watch
-        self.button_state_ok = False
-        self.button_state: dict[str, Any] = {"acks": {}, "stops": [], "seen": {}}
-        self.button_get_ok = False
-        self.button_ok = False
-        self.button_fail_reason = "状態を読めない"
+        self._issue_read_ok: set[str] = set()
+        self._issue_create_failed = False
 
         self._pending_alert_sends: list[dict[str, Any]] = []
         self._new_alerts_queue: list[tuple[str, dict[str, Any], str, list[tuple[int, str]], str | None]] = []
@@ -1093,95 +995,192 @@ class AlertCoordinator:
         self._pending_account_result: AccountDetectRunResult | None = None
         self._clear_account_detect_state = False
 
-    def check_button_health_and_state(self) -> None:
-        w = self.watch
-        if not w.cfg.button_url:
+    def _clear_pending_issue_comments(self, issue_key: str) -> None:
+        issues = self.watch.state.get("issues")
+        if not isinstance(issues, dict):
             return
+        rec = issues.get(issue_key)
+        if isinstance(rec, dict):
+            rec["pending"] = []
+            rec.pop("closePending", None)
 
-        if w.past_deadline():
-            w.error("button_state_deadline")
-            self.button_fail_reason = "状態を読めない"
+    def _mark_alert_closed(self, alert: dict[str, Any], state_reason: str | None, now: datetime) -> None:
+        keep_stages = ("stopped", "vm_changed", "would_stop", "notified_only")
+        is_own_action = state_reason in ("completed", None)
+        if is_own_action:
+            alert["ackedAt"] = format_utc(now)
+            if alert["stage"] not in keep_stages:
+                alert["stage"] = "acked"
+            if alert.get("testSource") != "test_alert":
+                append_history(
+                    self.watch.state,
+                    "ack",
+                    now,
+                    cat=sorted({int(c) for c in alert["categories"]}),
+                )
         else:
-            try:
-                raw = w.api.read_button_state()
-                if raw is None:
-                    raise FileNotFoundError("ops-button-state.json")
-                self.button_state = validate_button_state(raw)
-                self.button_state_ok = True
-            except Exception as exc:
-                w.error("read_button_state", exc)
-                self.button_state_ok = False
-                self.button_fail_reason = "状態を読めない"
-
-        if w.past_deadline():
-            w.error("button_health_deadline")
-            if self.button_state_ok:
-                self.button_fail_reason = "応答がない"
-        else:
-            try:
-                if w.api.check_button_health(w.cfg.button_url):
-                    self.button_get_ok = True
-                else:
-                    w.error("check_button_health")
-                    if self.button_state_ok:
-                        self.button_fail_reason = "応答がない"
-            except Exception as exc:
-                w.error("check_button_health", exc)
-                if self.button_state_ok:
-                    self.button_fail_reason = "応答がない"
-
-        self.button_ok = self.button_state_ok and self.button_get_ok
-
-    def _read_button_state_fresh(self) -> tuple[bool, dict[str, Any]]:
-        w = self.watch
-        if w.past_deadline():
-            w.error("button_state_fresh_deadline")
-            return False, {}
-        try:
-            raw = w.api.read_button_state()
-            if raw is None:
-                raise FileNotFoundError("ops-button-state.json")
-            fresh = validate_button_state(raw)
-            self.button_state = fresh
-            self.button_state_ok = True
-            return True, fresh
-        except Exception as exc:
-            w.error("read_button_state_fresh", exc)
-            return False, {}
-
-    def _mark_alert_acked(self, alert: dict[str, Any], ack_ts: str, now: datetime) -> None:
-        if alert["stage"] not in ("stopped", "vm_changed"):
-            alert["stage"] = "acked"
-        alert["ackedAt"] = ack_ts
+            alert["closedReviewAt"] = format_utc(now)
+            if alert["stage"] not in keep_stages:
+                alert["stage"] = "closed_review"
+            if alert.get("testSource") != "test_alert":
+                append_history(
+                    self.watch.state,
+                    "closed_review",
+                    now,
+                    cat=sorted({int(c) for c in alert["categories"]}),
+                )
         alert.pop("pendingDetails", None)
         alert.pop("pendingServiceLinks", None)
-        if alert.get("testSource") != "test_alert":
-            append_history(
-                self.watch.state,
-                "ack",
-                now,
-                cat=sorted({int(c) for c in alert["categories"]}),
-            )
-        queue_intrusion_issue_update(
-            self.watch.state,
-            alert,
-            now=now,
-            simulate=self.watch.cfg.simulate,
-            event_summary="「自分の操作」が押されたため、Issue を閉じます。",
-            close=True,
-            record=self.watch.cfg.record,
-        )
+        self._clear_pending_issue_comments(alert["issueKey"])
+
+    def _mark_alert_issue_deleted(self, alert: dict[str, Any]) -> None:
+        alert["stage"] = "issue_deleted"
+        alert.pop("pendingDetails", None)
+        alert.pop("pendingServiceLinks", None)
+        self._clear_pending_issue_comments(alert["issueKey"])
+
+    def _record_issue_read_failure(self, alert: dict[str, Any]) -> None:
+        alert["readFailures"] = int(alert.get("readFailures", 0)) + 1
+        alert["readableSince"] = None
+
+    def check_issue_replies(self) -> None:
+        w = self.watch
+        now = w.now()
+        self._issue_read_ok.clear()
+        self._prune_old_alerts_and_would_stop(now)
+
+        alerts = w.state.get("alerts")
+        if not isinstance(alerts, dict) or not alerts:
+            return
+
+        individual_alerts: list[tuple[str, dict[str, Any], int | None]] = []
+        batch_alerts: list[tuple[str, dict[str, Any], int]] = []
+
+        for alert_id, alert in list(alerts.items()):
+            if not isinstance(alert, dict):
+                continue
+            if alert.get("ackedAt") is not None or alert.get("closedReviewAt") is not None:
+                continue
+            stage = alert.get("stage")
+            if stage == "issue_deleted":
+                continue
+            issue_num = _issue_number_for_key(w.state, alert["issueKey"])
+            if alert.get("stopEligible") and stage in ("waiting_second", "waiting_stop", "stopping"):
+                individual_alerts.append((alert_id, alert, issue_num))
+            elif issue_num is not None:
+                batch_alerts.append((alert_id, alert, issue_num))
+
+        if not individual_alerts and not batch_alerts:
+            return
+
+        notify_cfg = w.load_notify()
+        token = notify_cfg["github_token"] if notify_cfg else None
+        if not token:
+            if not w.notify_load_failed:
+                w.error("github_token_missing")
+            for _, alert, _ in individual_alerts:
+                self._record_issue_read_failure(alert)
+            return
+
+        abort_remaining = False
+        for alert_id, alert, issue_num in individual_alerts:
+            if abort_remaining:
+                self._record_issue_read_failure(alert)
+                continue
+            if w.past_deadline():
+                w.error("github_issue_deadline")
+                self._record_issue_read_failure(alert)
+                abort_remaining = True
+                continue
+            if issue_num is None:
+                w.error("github_issue_number_missing")
+                self._record_issue_read_failure(alert)
+                continue
+            try:
+                raw = w.api.get_issue(token, issue_num)
+                info = validate_issue_status(raw, expected_number=issue_num)
+            except IssueDeletedError:
+                self._mark_alert_issue_deleted(alert)
+                continue
+            except Exception as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                w.error("github_get_issue", exc)
+                self._record_issue_read_failure(alert)
+                if status != 404:
+                    abort_remaining = True
+                continue
+
+            alert["readFailures"] = 0
+            if alert.get("readableSince") is None:
+                alert["readableSince"] = format_utc(now)
+            self._issue_read_ok.add(alert_id)
+            if info["state"] == "closed":
+                self._mark_alert_closed(alert, info["state_reason"], now)
+
+        if batch_alerts and not abort_remaining:
+            if w.past_deadline():
+                w.error("github_closed_issues_deadline")
+                return
+            since = min(parse_timestamp(a["detectedAt"]) for _, a, _ in batch_alerts)
+            try:
+                res = w.api.list_closed_issues(token, since)
+                if not isinstance(res, tuple) or len(res) != 2:
+                    raise ValueError("closed_issues_tuple")
+                items, truncated = res
+                if not isinstance(items, list) or not isinstance(truncated, bool):
+                    raise ValueError("closed_issues_tuple")
+                closed_by_num: dict[int, dict[str, Any]] = {}
+                for item in items:
+                    if not isinstance(item, dict):
+                        raise ValueError("closed_issues_item")
+                    if "pull_request" in item:
+                        continue
+                    info = validate_issue_status(item)
+                    if info["state"] == "closed":
+                        closed_by_num[info["number"]] = info
+            except Exception as exc:
+                w.error("github_list_closed_issues", exc)
+                return
+            if truncated:
+                w.error("github_closed_issues_limit")
+            for _, alert, issue_num in batch_alerts:
+                if issue_num in closed_by_num:
+                    self._mark_alert_closed(alert, closed_by_num[issue_num]["state_reason"], now)
 
     def _attempt_auto_stop(self, alert_id: str, alert: dict[str, Any], *, is_retry: bool) -> None:
         w = self.watch
         now = w.now()
 
-        # 停止の直前に必ず最新の ops-button-state.json を読み直す（実行内キャッシュは使わない）。
-        fresh_ok, fresh_state = self._read_button_state_fresh()
-        if not fresh_ok:
+        # 停止を要求するたびに、直前に必ず Issue を読み直す。
+        if w.past_deadline():
+            w.error("stop_vm_issue_deadline")
+            self._record_issue_read_failure(alert)
             return
-        if alert_id in fresh_state["acks"]:
-            self._mark_alert_acked(alert, fresh_state["acks"][alert_id], now)
+        notify_cfg = w.load_notify()
+        token = notify_cfg["github_token"] if notify_cfg else None
+        if not token:
+            if not w.notify_load_failed:
+                w.error("github_token_missing")
+            self._record_issue_read_failure(alert)
+            return
+        issue_num = _issue_number_for_key(w.state, alert["issueKey"])
+        if issue_num is None:
+            w.error("github_issue_number_missing")
+            self._record_issue_read_failure(alert)
+            return
+        try:
+            raw = w.api.get_issue(token, issue_num)
+            info = validate_issue_status(raw, expected_number=issue_num)
+        except IssueDeletedError:
+            self._mark_alert_issue_deleted(alert)
+            return
+        except Exception as exc:
+            w.error("github_get_issue_fresh", exc)
+            self._record_issue_read_failure(alert)
+            return
+
+        if info["state"] == "closed":
+            self._mark_alert_closed(alert, info["state_reason"], now)
             return
 
         if w.past_deadline():
@@ -1232,46 +1231,71 @@ class AlertCoordinator:
 
     def process_ongoing(self) -> None:
         w = self.watch
-        if not w.cfg.button_url:
-            return
-
         now = w.now()
-        self._prune_old_alerts_and_would_stop(now)
 
         alerts = w.state.get("alerts")
         if isinstance(alerts, dict):
             for alert_id, alert in list(alerts.items()):
                 self._process_single_alert(alert_id, alert, now)
 
-        self._update_button_failures(now)
-        self._process_button_stops(now)
+        self._queue_read_failure_notifications()
 
     def _process_single_alert(self, alert_id: str, alert: dict[str, Any], now: datetime) -> None:
         w = self.watch
         stage = alert["stage"]
 
-        # 1. 「自分の操作」が押されていれば最優先で反映する。停止した後に押されたときも Issue を閉じる。
-        if (
-            self.button_state_ok
-            and alert_id in self.button_state["acks"]
-            and alert.get("ackedAt") is None
-        ):
-            self._mark_alert_acked(alert, self.button_state["acks"][alert_id], now)
-            stage = alert["stage"]
-
         # 返事を待つ間に自動停止が無効にされたら、この通知では停止しない。
-        if not w.cfg.auto_stop and stage in ("pending_first", "waiting_second", "waiting_stop"):
+        if not w.cfg.auto_stop and stage in (
+            "pending_first",
+            "waiting_link",
+            "waiting_second",
+            "waiting_stop",
+        ):
             alert["willAutoStop"] = False
 
-        # 2. 1 通目の再送待ち
+        # 1. 1 通目の再送待ち
         if stage == "pending_first":
             self._pending_alert_sends.append({"kind": "first_retry", "alertId": alert_id})
+            return
+
+        # 2. Issue のリンク通知待ち
+        if stage == "waiting_link":
+            if alert["stopEligible"]:
+                vm, _ = w.get_vm()
+                first_at = parse_timestamp(alert["firstNotifiedAt"])
+                if vm is not None:
+                    vm_status = vm.get("status")
+                    last_start = w._vm_last_start(vm)
+                    if vm_status in STOPPED_STATUSES:
+                        alert["stage"] = "vm_changed"
+                        queue_intrusion_issue_update(
+                            w.state,
+                            alert,
+                            now=now,
+                            simulate=w.cfg.simulate,
+                            event_summary="確認時点で prod の VM が停止していたため、自動停止の待機を終了しました。",
+                            record=w.cfg.record,
+                        )
+                        return
+                    if last_start is not None and last_start > first_at:
+                        alert["stage"] = "vm_changed"
+                        queue_intrusion_issue_update(
+                            w.state,
+                            alert,
+                            now=now,
+                            simulate=w.cfg.simulate,
+                            event_summary="初回通知より後に prod の VM が起動していたため、自動停止の待機を終了しました。",
+                            record=w.cfg.record,
+                        )
+                        return
+            self._pending_alert_sends.append({"kind": "issue_link", "alertId": alert_id})
             return
 
         # 3. 返事待ち（2 通目 / 自動停止）
         if stage in ("waiting_second", "waiting_stop"):
             vm, _ = w.get_vm()
             first_at = parse_timestamp(alert["firstNotifiedAt"])
+            link_at = parse_timestamp(alert["linkSentAt"])
             if vm is not None:
                 vm_status = vm.get("status")
                 last_start = w._vm_last_start(vm)
@@ -1299,15 +1323,22 @@ class AlertCoordinator:
                     return
 
             if stage == "waiting_second":
-                if now - first_at >= SECOND_NOTIFY_DELAY:
+                # Issue を読めない実行では、返事がないとは言えないので送らない。
+                if alert_id in self._issue_read_ok and now - link_at >= SECOND_NOTIFY_DELAY:
                     self._pending_alert_sends.append({"kind": "second", "alertId": alert_id})
                 return
 
             # stage == "waiting_stop"
             second_at = parse_timestamp(alert["secondNotifiedAt"])
-            if now - first_at < AUTO_STOP_FROM_FIRST or now - second_at < AUTO_STOP_FROM_SECOND:
+            readable_raw = alert.get("readableSince")
+            if (
+                now - link_at < AUTO_STOP_FROM_FIRST
+                or now - second_at < AUTO_STOP_FROM_SECOND
+                or readable_raw is None
+                or now - parse_timestamp(readable_raw) < ISSUE_READABLE_MIN
+            ):
                 return
-            if not self.button_ok or vm is None:
+            if alert_id not in self._issue_read_ok or vm is None:
                 return
 
             if not alert["willAutoStop"]:
@@ -1389,7 +1420,14 @@ class AlertCoordinator:
                     "vmStatus": vm_status_str,
                 })
 
-            if self.button_ok and vm is not None and vm.get("status") not in STOPPING_STATUSES:
+            readable_raw = alert.get("readableSince")
+            if (
+                alert_id in self._issue_read_ok
+                and readable_raw is not None
+                and now - parse_timestamp(readable_raw) >= ISSUE_READABLE_MIN
+                and vm is not None
+                and vm.get("status") not in STOPPING_STATUSES
+            ):
                 self._attempt_auto_stop(alert_id, alert, is_retry=True)
             return
 
@@ -1397,102 +1435,44 @@ class AlertCoordinator:
         if stage == "stopped" and not alert.get("stoppedNotified"):
             self._pending_alert_sends.append({"kind": "auto_stopped", "alertId": alert_id})
 
-    def _update_button_failures(self, now: datetime) -> None:
+    def _queue_read_failure_notifications(self) -> None:
         w = self.watch
         alerts = w.state.get("alerts")
-        waiting_alerts = [
-            alert
-            for alert in (alerts.values() if isinstance(alerts, dict) else [])
-            if isinstance(alert, dict)
-            and alert.get("stopEligible")
-            and alert.get("stage") in ("waiting_second", "waiting_stop")
-            and alert.get("firstNotifiedAt") is not None
-        ]
-
-        if not waiting_alerts or self.button_ok:
-            if "buttonFailures" in w.state:
-                del w.state["buttonFailures"]
+        if not isinstance(alerts, dict):
             return
 
-        bf = w.state.get("buttonFailures")
-        prev_count = bf["count"] if isinstance(bf, dict) else 0
-        prev_notified = bf.get("notifiedAt") if isinstance(bf, dict) else None
-        w.state["buttonFailures"] = {
-            "count": prev_count + 1,
-            "notifiedAt": prev_notified,
-            "reason": self.button_fail_reason,
-        }
-        if prev_count + 1 >= 2 and prev_notified is None:
-            earliest = min(
-                waiting_alerts,
-                key=lambda a: parse_timestamp(a["firstNotifiedAt"]),
+        unreadable: list[tuple[str, dict[str, Any]]] = []
+        deleted: list[tuple[str, dict[str, Any]]] = []
+        for alert_id, alert in alerts.items():
+            if not isinstance(alert, dict):
+                continue
+            if alert.get("readFailureNotified") or alert.get("firstNotifiedAt") is None:
+                continue
+            stage = alert.get("stage")
+            if (
+                alert.get("stopEligible")
+                and stage in ("waiting_second", "waiting_stop", "stopping")
+                and int(alert.get("readFailures", 0)) >= 2
+            ):
+                unreadable.append((alert_id, alert))
+            elif stage == "issue_deleted":
+                deleted.append((alert_id, alert))
+
+        for problem, group in (("unreadable", unreadable), ("deleted", deleted)):
+            if not group:
+                continue
+            _, earliest = min(
+                group,
+                key=lambda pair: parse_timestamp(pair[1]["firstNotifiedAt"]),
             )
             self._pending_alert_sends.append({
-                "kind": "button_unhealthy",
+                "kind": "issue_unreadable",
+                "problem": problem,
+                "alertIds": [aid for aid, _ in group],
                 "firstNotifiedAt": earliest["firstNotifiedAt"],
                 "issueKey": earliest["issueKey"],
-                "reason": self.button_fail_reason,
-                "isTestAlert": all(a.get("testSource") == "test_alert" for a in waiting_alerts),
-                "willAutoStop": any(a.get("willAutoStop") for a in waiting_alerts),
-            })
-
-    def _process_button_stops(self, now: datetime) -> None:
-        w = self.watch
-        if self.button_state_ok:
-            real_stops = [
-                item for item in self.button_state.get("stops", [])
-                if item.get("result") != "simulated"
-            ]
-            if real_stops:
-                latest = max(real_stops, key=lambda item: parse_timestamp(item["at"]))
-                current = w.state.get("buttonStop")
-                if current is None or parse_timestamp(latest["at"]) > parse_timestamp(current["at"]):
-                    w.state["buttonStop"] = {
-                        "at": latest["at"],
-                        "alertId": latest["alertId"],
-                        "status": "tracking",
-                        "notStoppedNotified": False,
-                        "stoppedNotified": False,
-                    }
-
-        bs = w.state.get("buttonStop")
-        if not isinstance(bs, dict):
-            return
-
-        if bs["status"] == "stopped":
-            if not bs.get("stoppedNotified"):
-                self._pending_alert_sends.append({"kind": "button_stopped"})
-            return
-
-        # status == "tracking"
-        stop_at = parse_timestamp(bs["at"])
-        # 止まらないまま 30 分たったら終える。後の別の停止を、ボタンによる停止とみなさないため。
-        if now - stop_at > BUTTON_STOP_GRACE and bs.get("notStoppedNotified"):
-            bs["status"] = "stopped"
-            bs["stoppedNotified"] = True
-            bs["endedWithoutStop"] = True
-            return
-
-        vm, _ = w.get_vm()
-        if vm is not None:
-            vm_status = vm.get("status")
-            last_start = w._vm_last_start(vm)
-            if vm_status in STOPPED_STATUSES:
-                bs["status"] = "stopped"
-                bs["pendingStoppedStatus"] = sanitize_vm_status(vm_status)
-                append_history(w.state, "vm_stop", now, by="button")
-                self._pending_alert_sends.append({"kind": "button_stopped"})
-                return
-            if last_start is not None and last_start > stop_at:
-                bs["status"] = "stopped"
-                bs["stoppedNotified"] = True
-                return
-
-        if now - stop_at >= STOP_VERIFY_LIMIT and not bs.get("notStoppedNotified"):
-            vm_status_str = sanitize_vm_status(vm.get("status") if vm else None)
-            self._pending_alert_sends.append({
-                "kind": "button_not_stopped",
-                "vmStatus": vm_status_str,
+                "isTestAlert": all(a.get("testSource") == "test_alert" for _, a in group),
+                "willAutoStop": any(a.get("willAutoStop") for _, a in group),
             })
 
     def _prune_old_alerts_and_would_stop(self, now: datetime) -> None:
@@ -1571,10 +1551,15 @@ class AlertCoordinator:
             "issueKey": issue_key,
             "stage": "pending_first",
             "firstNotifiedAt": None,
+            "linkSentAt": None,
             "secondNotifiedAt": None,
             "stopRequestedAt": None,
             "ackedAt": None,
+            "closedReviewAt": None,
             "stoppedAt": None,
+            "readableSince": None,
+            "readFailures": 0,
+            "readFailureNotified": False,
             "pendingDetails": details_text,
             "pendingServiceLinks": [[cat, url] for cat, url in service_links],
         }
@@ -1650,9 +1635,6 @@ class AlertCoordinator:
 
     def run_detectors(self, detectors: tuple[Any, ...]) -> None:
         w = self.watch
-        if not w.cfg.button_url:
-            return
-
         now = w.now()
         dedup_keys = self._active_dedup_keys(now)
         accepted: list[Finding] = []
@@ -1754,58 +1736,52 @@ class AlertCoordinator:
                 test_alert_value=w.cfg.test_alert,
             )
 
-    def check_button_request_count(self) -> None:
+    def _create_alert_issue(self, alert: dict[str, Any], now: datetime) -> str | None:
         w = self.watch
-        if not w.cfg.button_url:
-            return
+        issue_key = alert["issueKey"]
+        existing_url = _issue_url_for_key(w.state, w.cfg.issue_repo, issue_key)
+        if existing_url is not None:
+            return existing_url
+        if self._issue_create_failed:
+            return None
+        issues = w.state.get("issues")
+        rec = issues.get(issue_key) if isinstance(issues, dict) else None
+        if not isinstance(rec, dict):
+            return None
         if w.past_deadline():
-            w.error("button_requests_deadline")
-            return
-
-        now = w.now()
-        try:
-            count = w.api.read_button_request_count(now - timedelta(hours=1), now)
-            if type(count) is not int or count < 0:
-                raise ValueError("button_request_count")
-        except Exception as exc:
-            w.error("read_button_requests", exc)
-            return
-
-        flood = w.state.get("buttonFlood")
-        if count > BUTTON_FLOOD_THRESHOLD:
-            if flood is None:
-                issues = w.state.get("issues")
-                existing_rec = issues.get("button_flood") if isinstance(issues, dict) else None
-                within_reopen = isinstance(existing_rec, dict) and not needs_new_issue(existing_rec, now)
-                w.state["buttonFlood"] = {
-                    "detectedAt": format_utc(now),
-                    "notifiedAt": format_utc(now) if within_reopen else None,
-                    "count": count,
-                }
-                summary = (
-                    f"ops-button へのリクエスト数が再び 600 回を超えました（直近 60 分: {count} 回）。"
-                    if within_reopen
-                    else f"ops-button へのリクエスト数が 600 回を超えました（直近 60 分: {count} 回）。"
-                )
-                w._queued_issue_events.append(("button_flood", summary, "通知のみ" if not within_reopen else "再発を記録（通知抑制）", False))
-            elif flood.get("notifiedAt") is None:
-                flood["count"] = count
-        else:
-            if flood is not None:
-                del w.state["buttonFlood"]
-                w._queued_issue_events.append((
-                    "button_flood",
-                    f"ops-button へのリクエスト数が 600 回以下に戻りました（直近 60 分: {count} 回）。",
-                    "復旧を確認（通知なし）",
-                    True,
-                ))
+            w.error("github_deadline")
+            self._issue_create_failed = True
+            return None
+        notify_cfg = w.load_notify()
+        token = notify_cfg["github_token"] if notify_cfg else None
+        if not token:
+            if not w.notify_load_failed:
+                w.error("github_token_missing")
+            self._issue_create_failed = True
+            return None
+        ok, _ = ensure_issue_created(
+            kind=issue_key,
+            rec=rec,
+            simulate=w.cfg.simulate,
+            api=w.api,
+            token=token,
+            now=now,
+            save_state=w.save_state,
+            past_deadline=w.past_deadline,
+            on_error=w.error,
+            record=w.cfg.record,
+            timeout=ALERT_GITHUB_TIMEOUT,
+            retry=False,
+        )
+        if not ok:
+            self._issue_create_failed = True
+            return None
+        return _issue_url_for_key(w.state, w.cfg.issue_repo, issue_key)
 
     def send_notifications(self) -> None:
         w = self.watch
-        if not w.cfg.button_url:
-            return
-
         now = w.now()
+        self._issue_create_failed = False
 
         # 1. 新しい通知と prodDetect / logLoss / accountDetect の状態は、1 回の書き込みでまとめて保存してから送る。
         has_new_alerts = bool(self._new_alerts_queue)
@@ -1839,6 +1815,14 @@ class AlertCoordinator:
                 alerts = w.state.setdefault("alerts", {})
                 for alert_id, record, _, _, test_alert_value in self._new_alerts_queue:
                     alerts[alert_id] = record
+                    queue_intrusion_issue_update(
+                        w.state,
+                        record,
+                        now=parse_timestamp(record["detectedAt"]),
+                        simulate=w.cfg.simulate,
+                        event_summary="検知しました。1 通目の通知を送信します。",
+                        record=w.cfg.record,
+                    )
                     if test_alert_value is not None:
                         w.state["testAlertHandled"] = test_alert_value
             if has_prod_state:
@@ -1908,11 +1892,13 @@ class AlertCoordinator:
                 self._new_alerts_queue.clear()
         self._pending_account_result = None
 
-        # 2. 継続中アラート・ボタン停止の通知を送る。
+        # 2. 継続中アラートの通知を送る。
         for item in self._pending_alert_sends:
             kind = item["kind"]
             if kind == "first_retry":
                 self._send_first_notification(item["alertId"], now)
+            elif kind == "issue_link":
+                self._send_issue_link(item["alertId"], now)
             elif kind == "second":
                 self._send_second_notification(item["alertId"], now)
             elif kind == "stop_requested":
@@ -1921,26 +1907,11 @@ class AlertCoordinator:
                 self._send_auto_not_stopped(item["alertId"], item["vmStatus"], now)
             elif kind == "auto_stopped":
                 self._send_auto_stopped(item["alertId"], now)
-            elif kind == "button_unhealthy":
-                self._send_button_unhealthy(item, now)
-            elif kind == "button_not_stopped":
-                self._send_button_not_stopped(item["vmStatus"], now)
-            elif kind == "button_stopped":
-                self._send_button_stopped(now)
+            elif kind == "issue_unreadable":
+                self._send_issue_unreadable(item, now)
         self._pending_alert_sends.clear()
 
-        # 3. リクエスト数急増（buttonFlood）とログの欠け（logLoss）の通知
-        flood = w.state.get("buttonFlood")
-        if isinstance(flood, dict) and flood.get("notifiedAt") is None:
-            text = format_button_flood_slack(
-                w.cfg,
-                now=now,
-                count=flood["count"],
-                issue_url=w._issue_url_for("button_flood"),
-            )
-            if w.send_slack(text, notice="button_flood"):
-                flood["notifiedAt"] = format_utc(now)
-
+        # 3. ログの欠け（logLoss）の通知
         loss = w.state.get("logLoss")
         if isinstance(loss, dict) and loss.get("notifiedAt") is None:
             summary_text = format_loss_summary(loss["counts"])
@@ -2061,6 +2032,8 @@ class AlertCoordinator:
         if alert.get("stage") != "pending_first":
             return
 
+        issue_url = self._create_alert_issue(alert, now)
+
         details_text = alert.get("pendingDetails", "")
         raw_links = alert.get("pendingServiceLinks") or []
         service_links = [(int(pair[0]), str(pair[1])) for pair in raw_links]
@@ -2068,7 +2041,6 @@ class AlertCoordinator:
         first_line, blocks = format_intrusion_first_slack(
             w.cfg,
             now=now,
-            alert_id=alert_id,
             categories=alert["categories"],
             detected_at=parse_timestamp(alert["detectedAt"]),
             details_text=details_text,
@@ -2076,7 +2048,7 @@ class AlertCoordinator:
             will_auto_stop=alert["willAutoStop"],
             is_test_alert=alert.get("testSource") == "test_alert",
             service_links=service_links,
-            issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"]),
+            issue_url=issue_url,
         )
         is_test_alert = alert.get("testSource") == "test_alert"
         if w.send_slack(
@@ -2085,8 +2057,14 @@ class AlertCoordinator:
             notice=None if is_test_alert else "intrusion",
             categories=None if is_test_alert else sorted({int(c) for c in alert["categories"]}),
         ):
-            alert["firstNotifiedAt"] = format_utc(now)
-            alert["stage"] = "waiting_second" if alert["stopEligible"] else "notified_only"
+            now_str = format_utc(now)
+            alert["firstNotifiedAt"] = now_str
+            if issue_url is not None:
+                alert["linkSentAt"] = now_str
+                alert["readableSince"] = now_str
+                alert["stage"] = "waiting_second" if alert["stopEligible"] else "notified_only"
+            else:
+                alert["stage"] = "waiting_link"
             alert.pop("pendingDetails", None)
             alert.pop("pendingServiceLinks", None)
             queue_intrusion_issue_update(
@@ -2098,23 +2076,62 @@ class AlertCoordinator:
                 record=w.cfg.record,
             )
 
+    def _send_issue_link(self, alert_id: str, now: datetime) -> None:
+        w = self.watch
+        alerts = w.state.get("alerts")
+        if not isinstance(alerts, dict) or alert_id not in alerts:
+            return
+        alert = alerts[alert_id]
+        if alert.get("stage") != "waiting_link" or alert.get("firstNotifiedAt") is None:
+            return
+
+        issue_url = self._create_alert_issue(alert, now)
+        if issue_url is None:
+            return
+
+        text = format_issue_link_slack(
+            w.cfg,
+            now=now,
+            first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
+            issue_url=issue_url,
+            stop_eligible=alert["stopEligible"],
+            will_auto_stop=alert["willAutoStop"],
+            is_test_alert=alert.get("testSource") == "test_alert",
+        )
+        if w.send_slack(text):
+            now_str = format_utc(now)
+            alert["linkSentAt"] = now_str
+            alert["readableSince"] = now_str
+            alert["stage"] = "waiting_second" if alert["stopEligible"] else "notified_only"
+            queue_intrusion_issue_update(
+                w.state,
+                alert,
+                now=now,
+                simulate=w.cfg.simulate,
+                event_summary="Issue のリンクを知らせました。",
+                record=w.cfg.record,
+            )
+
     def _send_second_notification(self, alert_id: str, now: datetime) -> None:
         w = self.watch
         alerts = w.state.get("alerts")
         if not isinstance(alerts, dict) or alert_id not in alerts:
             return
         alert = alerts[alert_id]
-        if alert.get("stage") != "waiting_second" or alert.get("firstNotifiedAt") is None:
+        if alert.get("stage") != "waiting_second" or alert.get("linkSentAt") is None:
+            return
+        issue_url = _issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"])
+        if issue_url is None:
             return
 
-        first_line, blocks = format_intrusion_second_slack(
+        text = format_intrusion_second_slack(
             w.cfg,
-            alert_id=alert_id,
-            first_notified_at=parse_timestamp(alert["firstNotifiedAt"]),
+            link_sent_at=parse_timestamp(alert["linkSentAt"]),
+            issue_url=issue_url,
             will_auto_stop=alert["willAutoStop"],
             is_test_alert=alert.get("testSource") == "test_alert",
         )
-        if w.send_slack(first_line, blocks=blocks):
+        if w.send_slack(text):
             alert["secondNotifiedAt"] = format_utc(now)
             alert["stage"] = "waiting_stop"
             queue_intrusion_issue_update(
@@ -2158,7 +2175,6 @@ class AlertCoordinator:
             now=now,
             stop_requested_at=parse_timestamp(alert["stopRequestedAt"]),
             vm_status=vm_status,
-            source="auto",
             issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"]),
             is_test_alert=alert.get("testSource") == "test_alert",
             will_auto_stop=alert["willAutoStop"],
@@ -2179,7 +2195,6 @@ class AlertCoordinator:
             w.cfg,
             now=now,
             vm_status=vm_status,
-            source="auto",
             is_test_alert=alert.get("testSource") == "test_alert",
             will_auto_stop=alert["willAutoStop"],
         )
@@ -2187,77 +2202,27 @@ class AlertCoordinator:
             alert["stoppedNotified"] = True
             alert.pop("pendingStoppedStatus", None)
 
-    def _send_button_unhealthy(self, item: dict[str, Any], now: datetime) -> None:
+    def _send_issue_unreadable(self, item: dict[str, Any], now: datetime) -> None:
         w = self.watch
-        bf = w.state.get("buttonFailures")
-        if not isinstance(bf, dict) or bf.get("notifiedAt") is not None:
+        alerts = w.state.get("alerts")
+        if not isinstance(alerts, dict):
             return
-        text = format_button_unhealthy_slack(
+        target_ids = [
+            aid
+            for aid in item["alertIds"]
+            if aid in alerts and not alerts[aid].get("readFailureNotified")
+        ]
+        if not target_ids:
+            return
+        text = format_issue_unreadable_slack(
             w.cfg,
             now=now,
             first_notified_at=parse_timestamp(item["firstNotifiedAt"]),
-            reason=item["reason"],
+            problem=item["problem"],
             issue_url=_issue_url_for_key(w.state, w.cfg.issue_repo, item["issueKey"]),
             is_test_alert=item["isTestAlert"],
             will_auto_stop=item["willAutoStop"],
         )
         if w.send_slack(text):
-            bf["notifiedAt"] = format_utc(now)
-
-    def _send_button_not_stopped(self, vm_status: str, now: datetime) -> None:
-        w = self.watch
-        bs = w.state.get("buttonStop")
-        if not isinstance(bs, dict) or bs.get("notStoppedNotified"):
-            return
-        alert_id = bs["alertId"]
-        if alert_id == "pinned":
-            issue_url: str | None = "なし"
-            is_test_alert = False
-            will_auto_stop = False
-        else:
-            alerts = w.state.get("alerts")
-            alert = alerts.get(alert_id) if isinstance(alerts, dict) else None
-            if isinstance(alert, dict):
-                issue_url = _issue_url_for_key(w.state, w.cfg.issue_repo, alert["issueKey"])
-                is_test_alert = alert.get("testSource") == "test_alert"
-                will_auto_stop = bool(alert.get("willAutoStop"))
-            else:
-                issue_url = "なし"
-                is_test_alert = False
-                will_auto_stop = False
-
-        text = format_stop_not_completed_slack(
-            w.cfg,
-            now=now,
-            stop_requested_at=parse_timestamp(bs["at"]),
-            vm_status=vm_status,
-            source="button",
-            issue_url=issue_url,
-            is_test_alert=is_test_alert,
-            will_auto_stop=will_auto_stop,
-        )
-        if w.send_slack(text):
-            bs["notStoppedNotified"] = True
-
-    def _send_button_stopped(self, now: datetime) -> None:
-        w = self.watch
-        bs = w.state.get("buttonStop")
-        if not isinstance(bs, dict) or bs.get("stoppedNotified"):
-            return
-        vm_status = bs.get("pendingStoppedStatus", "TERMINATED")
-        alert_id = bs.get("alertId")
-        alerts = w.state.get("alerts")
-        alert = alerts.get(alert_id) if isinstance(alerts, dict) and isinstance(alert_id, str) else None
-        is_test_alert = isinstance(alert, dict) and alert.get("testSource") == "test_alert"
-        will_auto_stop = isinstance(alert, dict) and bool(alert.get("willAutoStop"))
-        text = format_vm_stopped_slack(
-            w.cfg,
-            now=now,
-            vm_status=vm_status,
-            source="button",
-            is_test_alert=is_test_alert,
-            will_auto_stop=will_auto_stop,
-        )
-        if w.send_slack(text):
-            bs["stoppedNotified"] = True
-            bs.pop("pendingStoppedStatus", None)
+            for aid in target_ids:
+                alerts[aid]["readFailureNotified"] = True
