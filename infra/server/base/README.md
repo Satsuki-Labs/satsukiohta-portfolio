@@ -1,6 +1,6 @@
 # 本番 VM（portfolio-web）の初期設定手順
 
-本番の VM（`portfolio-web`）の初期設定（sshd、zram、journald、`tailscaled` の OOM 保護）と確認を行うスクリプトと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はここには書きません。
+本番の VM（`portfolio-web`）の初期設定（sshd、zram、journald、`tailscaled` の OOM 保護、`rsyslog` の停止）と確認を行うスクリプトと手順です。IP アドレス、ユーザー名、プロジェクト ID などの値はここには書きません。
 
 空の VM の構築は [`infra/server/rebuild/README.md`](../rebuild/README.md) のとおりに行います。
 
@@ -140,30 +140,26 @@ sudo bash ~/server/base/apply-rsyslog-off.sh
 
 `rsyslog` を止めた後は、今のファイルが空になった時点で logrotate のローテーションが止まり、古いファイルが残ります。削除は次の手順で手動で行います。
 
-1. `journald` の最も古い記録の日時を UTC で表示します。
+1. 1 行目に journald の最も古い記録の日時を、その下に、ファイルごとの最初の行の日時を古い順に表示します。日時はどちらも UTC です。行の中身は表示しません。
 
    ```bash
-   sudo journalctl -q --no-pager --utc -o short-iso | awk '{print $1; exit}'
+   sudo bash <<'EOF'
+   shopt -s nullglob
+   printf '%s  journald\n' "$(journalctl -q --no-pager --utc -o short-iso | awk '{print $1; exit}')"
+   for f in /var/log/{syslog,kern.log,auth.log,mail.log,mail.err,user.log,cron.log,ufw.log}*; do
+     [[ -f "${f}" && ! -L "${f}" ]] || continue
+     ts="$(zcat -f -- "${f}" | awk 'NF {print $1; exit}')"
+     if [[ -z "${ts}" ]]; then
+       printf '空                         %s\n' "${f}"
+     else
+       printf '%s  %s\n' "$(LC_ALL=C date -u -d "${ts}" +%Y-%m-%dT%H:%M:%S+00:00 2>/dev/null || echo 日時として読めない)" "${f}"
+     fi
+   done | LC_ALL=C sort
+   EOF
    ```
 
-2. `apply-rsyslog-off.sh` が表示した一覧のうち、いちばん古いファイルの最初の行の日時だけを UTC で表示します（行の中身は表示しません）。`.gz` のファイルは `zcat` で読みます。空だった場合や日時として解釈できない場合は、削除せずに確認します。
-
-   ```bash
-   # .gz のファイルの場合（ファイル名は実際のものに置き換える）
-   ts="$(sudo zcat -- /var/log/syslog.4.gz | awk 'NF {print $1; exit}')"
-   test -n "${ts}" && LC_ALL=C date -u -d "${ts}" +%Y-%m-%dT%H:%M:%SZ
-
-   # 圧縮されていないファイルの場合（ファイル名は実際のものに置き換える）
-   ts="$(sudo awk 'NF {print $1; exit}' -- /var/log/syslog.1)"
-   test -n "${ts}" && LC_ALL=C date -u -d "${ts}" +%Y-%m-%dT%H:%M:%SZ
-   ```
-
-3. 2 つの日時を比べ、**journald のほうが新しければ、消さずに止まります**。
-4. journald が同じか古ければ、今のファイル（`/var/log/syslog` など）も含め、`apply-rsyslog-off.sh` が表示したファイル名を並べて削除します（ワイルドカードで一括削除しない）。`--remove` で戻すと、`rsyslog` が今のファイルを作り直します。
-
-   ```bash
-   sudo rm -- /var/log/syslog /var/log/syslog.1 ...
-   ```
+2. **journald より古いファイルか、日時を読めないファイルがあれば、消さずに止まります。** journald に残っていないログが消えるためです。
+3. なければ、今のファイル（`/var/log/syslog` など）も含めて、表示されたファイルの名前を並べて `sudo rm --` で削除します。ワイルドカードは使いません。`--remove` で戻すと、`rsyslog` が今のファイルを作り直します。
 
 ## 自動ロールバック（`lib/rollback.sh`）の使い方と注意点
 

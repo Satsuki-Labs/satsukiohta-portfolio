@@ -112,7 +112,7 @@ cleanup() {
   set +e
   trap '' INT TERM HUP PIPE
   if [[ "${need_restore}" -eq 1 ]]; then
-    echo "rsyslog を実行前の状態に戻します。" >&2
+    echo "--remove と同じ処理で rsyslog を元に戻します。" >&2
     restore_rsyslog 1
   fi
   if [[ "${rc}" -ne 0 ]]; then
