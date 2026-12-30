@@ -1517,7 +1517,7 @@ class AccountDetectWorkflowTest(unittest.TestCase):
 *対応（急ぎ）*
 • 自分が外した → 作業の後に、外した権限を元に戻す
 • 外していない、わからない → <https://myaccount.google.com/device-activity|Google アカウントの「お使いのデバイス」> で、見覚えのないデバイスからログアウトする
-• ログアウトした後 → Claude のスレッドに「この通知を調べて。権限も元に戻したい」と書き、この通知を貼る
+• 確かめた後（見覚えのないものがなくても） → Claude のスレッドに「この通知を調べて。権限も元に戻したい」と書き、この通知を貼る
 
 *自動の処理*
 • なし

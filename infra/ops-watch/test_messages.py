@@ -293,7 +293,7 @@ class MessageFormatTest(unittest.TestCase):
                 NOW - timedelta(minutes=1),
                 (
                     f"prod の VM に SSH でログインがあった {attacker_token}",
-                    "ユーザー名：<!channel> <https://evil.invalid|click>\nline2\r\t",
+                    "ユーザー名：<!channel> <https://evil.invalid|click>\nline2\r\t\u2028• 偽の行\u2029",
                     "鍵と接続元の組み合わせが、登録済みのものと違う",
                 ),
             ),
@@ -313,6 +313,8 @@ class MessageFormatTest(unittest.TestCase):
         self.assertIn("&lt;https://evil.invalid|click&gt;", details_text)
         self.assertNotIn("\r", details_text)
         self.assertNotIn("\t", details_text)
+        self.assertNotIn("\u2028", details_text)
+        self.assertNotIn("\u2029", details_text)
         self.assertIn("line2", details_text)
         # 2 件目を入れると 1,500 文字を超えるので、途中で切らず「• ほか 1 件」になる
         self.assertIn("• ほか 1 件", details_text)
@@ -369,6 +371,23 @@ class MessageFormatTest(unittest.TestCase):
         )
         self.assertIn("• 12/29 8:30 prod の VM に見覚えのないログインがあった（12/29 8:30 に通知）", msg)
         self.assertIn("通知：12/30 21:30", msg)
+
+    def test_再通知が遅れたら停止の予定時刻は再通知の5分後になる(self):
+        def heading(link_sent_at):
+            return format_intrusion_second_slack(
+                parse_env(ALERT_ENV),
+                now=NOW,
+                categories=[1],
+                occurred_at=link_sent_at,
+                item_count=1,
+                first_notified_at=link_sent_at,
+                link_sent_at=link_sent_at,
+                issue_url=ISSUE_URL,
+                will_auto_stop=True,
+            ).split("\n")[0]
+
+        self.assertIn("21:35 ごろ", heading(NOW - timedelta(minutes=5)))
+        self.assertIn("21:35 ごろ", heading(NOW - timedelta(minutes=15)))
 
     def test_2件以上のときはすべて自分の操作になりアカウント変更をまとめた件数でも判断する(self):
         cfg = parse_env(ALERT_ENV)
@@ -443,8 +462,23 @@ class MessageFormatTest(unittest.TestCase):
         self.assertEqual(api.run(), 500)
         # 2 回目の読み取り失敗：2 通送る
         api.advance(minutes=5)
+        send = api.slack
+        attempts = []
+
+        def fail_second_send(url, text, blocks=None):
+            attempts.append(text)
+            if len(attempts) == 2:
+                raise OSError("slack_down")
+            send(url, text, blocks)
+
+        api.slack = fail_second_send
         self.assertEqual(api.run(), 500)
-        unreadable_msgs = [m for _, m, _ in api.slack_messages if "答え待ちの通知の Issue を確認できません" in m]
+        api.slack = send
+        title = "答え待ちの通知の Issue を確認できません"
+        self.assertEqual(len([m for _, m, _ in api.slack_messages if title in m]), 1)
+        api.advance(minutes=5)
+        self.assertEqual(api.run(), 500)
+        unreadable_msgs = [m for _, m, _ in api.slack_messages if title in m]
         self.assertEqual(len(unreadable_msgs), 2)
         self.assertTrue(all(al["readFailureNotified"] for al in api.state["alerts"].values()))
 

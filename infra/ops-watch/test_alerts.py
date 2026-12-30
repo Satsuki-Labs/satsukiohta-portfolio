@@ -972,7 +972,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertLessEqual(len(text), 3000)
         self.assertLessEqual(len(text), 1500)
 
-    def test_説明と通知IDがIssueと目印コメントとログに出ずrecord時は返事説明の2文を書かない(self):
+    def test_説明と通知IDがIssueと目印コメントとログに出ずrecord時は返事の説明を書かない(self):
         a = FakeApi()
         secret_desc = "ATTACKER_SECRET_DESC_987654"
         a.run(detectors=(lambda api, now: [vm_finding(key="sec-1", desc=secret_desc)],))
@@ -1209,13 +1209,13 @@ class OpsWatchAlertsTest(unittest.TestCase):
         self.assertEqual(
             blocks1_fail[2]["text"]["text"],
             f"""*対応（急ぎ。Issue のリンクを通知するまで、VM は自動では停止しない）*
-• 自分がログインした → 今は何もしなくてよい
+• 自分がログインした → Issue のリンクの通知を待ち、届いたら 10 分以内に閉じる（閉じないと VM が自動停止する）
 • ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する
 • VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知を貼る
 
 *自動の処理*
 • VM はまだ停止していない
-• Issue を作れなかった。作成できたら、リンクを通知する（自分のログインのときだけ、その Issue を閉じる）
+• Issue を作れなかった。作成できたら、リンクを通知する
 • 自動停止までの 10 分は、リンクを通知した時刻から数える
 
 *詳細*
@@ -1305,7 +1305,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
             f"""*対応（急ぎ。自動では元に戻らない）*
 • 自分が変更した → <{issue_url}|この通知の Issue> を閉じる
 • 変更していない、わからない → <https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）。Issue は閉じない
-• ログアウトした後 → Claude のスレッドに「この通知を調べて。変更の取り消しも手伝って」と書き、この通知を貼る
+• 確かめた後（見覚えのないものがなくても） → Claude のスレッドに「この通知を調べて。変更の取り消しも手伝って」と書き、この通知を貼る
 
 *自動の処理*
 • なし
@@ -1386,13 +1386,13 @@ class OpsWatchAlertsTest(unittest.TestCase):
 • この通知の Issue を、2 回続けて読めなかった
 
 *対応（急ぎ。Issue を確認できるまで、VM は自動では停止しない）*
-• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（開けなければ、後で閉じる）
+• 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（開けなければ、開けるまで試す）
 • ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない
 • VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
 
 *自動の処理*
 • VM はまだ停止していない
-• Issue を確認できるまで、VM は自動では停止しない
+• Issue を確認できるようになった時に開いていれば、約 5 分後に VM を停止する
 
 *詳細*
 • 通知：12/28 22:25"""
@@ -1417,10 +1417,10 @@ class OpsWatchAlertsTest(unittest.TestCase):
 • この通知の Issue が削除されていた
 
 *対応（急ぎ。VM は自動では停止しない）*
-• 自分がログインした → 何もしなくてよい
+• 自分がログインした → VM の対応はしなくてよい
 • ログインしていない、わからない → <{console}|Google Cloud のコンソール> で VM を停止する
-• Issue を削除した覚えがない → <https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）
-• VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
+• Issue を削除した覚えがない → <https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）。自分の操作だったときも確かめる
+• 上の対応をした後（見覚えのないものがなくても） → Claude のスレッドに「この通知を調べて」と書き、この通知と 22:15 の通知を貼る
 
 *自動の処理*
 • VM は停止していない
@@ -1480,7 +1480,7 @@ class OpsWatchAlertsTest(unittest.TestCase):
 
 *起きたこと*
 • 22:14 prod の VM に見覚えのないログインがあった（22:15 に通知）
-• 1 通目のときに作れなかった Issue を、今作成した
+• 22:15 の通知のときに作れなかった Issue を、今作成した
 
 *対応（急ぎ。22:30 ごろに VM を自動停止）*
 • 自分がログインした → <{issue_url}|この通知の Issue> を閉じる（自動停止も取り消される）

@@ -46,7 +46,7 @@ GUARD_EFFECT_LINES = {
 SERVICE_STEPS = {
     5: (
         "<https://myaccount.google.com/device-activity|Google アカウントの「お使いのデバイス」> で、見覚えのないデバイスからログアウトする",
-        "ログアウトした後",
+        "確かめた後（見覚えのないものがなくても）",
     ),
     6: (
         "<https://cloud.oracle.com/|Oracle の Domains → ユーザー> で、パスワードをリセットする",
@@ -54,15 +54,15 @@ SERVICE_STEPS = {
     ),
     7: (
         "<https://github.com/settings/sessions|GitHub のセッション一覧> で、見覚えのないセッションをログアウトする（See more → Revoke session）",
-        "ログアウトした後",
+        "確かめた後（見覚えのないものがなくても）",
     ),
     8: (
         "<https://dash.cloudflare.com/|Cloudflare の My Profile → Sessions> で、見覚えのないセッションをログアウトする（Revoke）",
-        "ログアウトした後",
+        "確かめた後（見覚えのないものがなくても）",
     ),
     9: (
         "<https://console.tailscale.com/admin/machines|Tailscale の端末一覧> で、見覚えのない端末を削除する（Remove）",
-        "端末を削除した後",
+        "確かめた後（見覚えのないものがなくても）",
     ),
 }
 
@@ -253,7 +253,7 @@ def sanitize_description(text: Any) -> str:
     raw = text if isinstance(text, str) else ""
     cleaned_chars = [
         " "
-        if (ord(ch) < 0x20 or ord(ch) == 0x7F or unicodedata.category(ch).startswith("C"))
+        if (ord(ch) < 0x20 or ord(ch) == 0x7F or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
         else ch
         for ch in raw
     ]
@@ -372,6 +372,11 @@ def _category_words(categories: list[int], item_count: int) -> dict[str, Any]:
             "mine_answer": "すべて自分の操作だという答え",
             "mine_only": "すべて自分の操作のときだけ",
         }
+
+    # 答えを待つ間の通知では、VM の停止とアカウントの対応を別の行に分ける
+    words["vm_not_mine"] = (
+        "VM の操作に心当たりがない、わからない" if has_vm and has_acct else words["not_mine"]
+    )
 
     return {
         **words,
@@ -638,9 +643,10 @@ def format_intrusion_first_slack(
             if will_auto_stop:
                 heading_prefix = "【自動停止は保留中】"
                 action_note = "急ぎ。Issue のリンクを通知するまで、VM は自動では停止しない"
+                mine_action = "Issue のリンクの通知を待ち、届いたら 10 分以内に閉じる（閉じないと VM が自動停止する）"
                 auto_lines = [
                     "VM はまだ停止していない",
-                    f"Issue を作れなかった。作成できたら、リンクを通知する（{words['mine_only']}、その Issue を閉じる）",
+                    "Issue を作れなかった。作成できたら、リンクを通知する",
                     "自動停止までの 10 分は、リンクを通知した時刻から数える",
                 ]
             elif stop_eligible:
@@ -660,15 +666,23 @@ def format_intrusion_first_slack(
 
         actions = [
             f"{words['mine']} → {mine_action}",
-            f"{words['not_mine']} → {not_mine_action}",
+            f"{words['vm_not_mine']} → {not_mine_action}",
         ]
+        close_clause = "。Issue は閉じない" if issue_url else ""
         if len(acct_cats) == 1:
-            actions.append(f"アカウントの変更に心当たりがない、わからない → {SERVICE_STEPS[acct_cats[0]][0]}")
+            actions.append(
+                f"アカウントの変更に心当たりがない、わからない → {SERVICE_STEPS[acct_cats[0]][0]}{close_clause}"
+            )
         elif len(acct_cats) >= 2:
-            actions.append("アカウントの変更に心当たりがない、わからない → 次の画面をすべて確かめる")
+            actions.append(f"アカウントの変更に心当たりがない、わからない → 次の画面をすべて確かめる{close_clause}")
             for cat in acct_cats:
                 actions.append(SERVICE_STEPS[cat][0])
-        actions.append("VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知を貼る")
+        if acct_cats:
+            actions.append(
+                "上の対応をした後（見覚えのないものがなくても） → Claude のスレッドに「この通知を調べて。変更の取り消しも手伝って」と書き、この通知を貼る"
+            )
+        else:
+            actions.append("VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知を貼る")
         suffix = "（アカウントの変更もあり）" if acct_cats else ""
         heading = f"{heading_prefix}prod の VM で{words['event']}を検知しました{suffix}"
     else:
@@ -697,7 +711,7 @@ def format_intrusion_first_slack(
                 f"{words['mine']} → {mine_action}",
                 f"{words['not_mine']} → 次の画面をすべて確かめる{close_clause}",
                 *(SERVICE_STEPS[cat][0] for cat in acct_cats),
-                "上の対応をした後 → Claude のスレッドに「この通知を調べて。変更の取り消しも手伝って」と書き、この通知を貼る",
+                "上の対応をした後（見覚えのないものがなくても） → Claude のスレッドに「この通知を調べて。変更の取り消しも手伝って」と書き、この通知を貼る",
             ]
 
     return _build_message_with_detection(
@@ -739,7 +753,10 @@ def format_intrusion_second_slack(
     c_url = console_url(cfg)
 
     if will_auto_stop:
-        stop_at = format_message_time(link_sent_at + timedelta(minutes=10), now)
+        # 再通知の送信が遅れたときは、停止も次の定期実行（約 5 分後）まで遅れる
+        stop_at = format_message_time(
+            max(link_sent_at + timedelta(minutes=10), now + timedelta(minutes=5)), now
+        )
         heading = f"【再通知】{stop_at} ごろに prod の VM を自動停止します"
         action_note = f"急ぎ。{stop_at} ごろに VM を自動停止"
         mine_action = f"<{issue_url}|この通知の Issue> を閉じる（自動停止も取り消される）"
@@ -753,6 +770,16 @@ def format_intrusion_second_slack(
         mine_action = f"<{issue_url}|この通知の Issue> を閉じる"
         auto_lines = ["VM は停止していない（自動停止が無効）"]
 
+    actions = [
+        f"{words['mine']} → {mine_action}",
+        f"{words['vm_not_mine']} → <{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
+    ]
+    if words["has_acct"]:
+        actions.append(f"アカウントの変更に心当たりがない、わからない → {first_time} の通知の対応を進める。Issue は閉じない")
+    actions.append(
+        f"VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る"
+    )
+
     return _build_message(
         cfg,
         now=now,
@@ -763,11 +790,7 @@ def format_intrusion_second_slack(
             f"{words['mine_question']}、まだ答えがない（Issue が開いたまま）",
         ],
         action_note=action_note,
-        actions=[
-            f"{words['mine']} → {mine_action}",
-            f"{words['not_mine']} → <{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
-            f"VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る",
-        ],
+        actions=actions,
         auto_actions=auto_lines,
         is_test_alert=is_test_alert,
         will_auto_stop=will_auto_stop,
@@ -910,11 +933,11 @@ def format_issue_unreadable_slack(
 
     if not is_deleted and will_auto_stop and not is_stopping:
         action_note = "急ぎ。Issue を確認できるまで、VM は自動では停止しない"
-        mine_action = f"{issue_link} を閉じる（開けなければ、後で閉じる）"
+        mine_action = f"{issue_link} を閉じる（開けなければ、開けるまで試す）"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない"
         auto_lines = [
             "VM はまだ停止していない",
-            "Issue を確認できるまで、VM は自動では停止しない",
+            "Issue を確認できるようになった時に開いていれば、約 5 分後に VM を停止する",
         ]
     elif not is_deleted and will_auto_stop and is_stopping:
         req_time = format_message_time(stop_requested_at, now)
@@ -932,7 +955,7 @@ def format_issue_unreadable_slack(
         auto_lines = ["VM は停止していない（自動停止が無効）"]
     elif will_auto_stop and not is_stopping:
         action_note = "急ぎ。VM は自動では停止しない"
-        mine_action = "何もしなくてよい"
+        mine_action = "VM の対応はしなくてよい"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM を停止する"
         auto_lines = [
             "VM は停止していない",
@@ -949,7 +972,7 @@ def format_issue_unreadable_slack(
         ]
     else:
         action_note = "急ぎ。VM は自動では停止しない"
-        mine_action = "何もしなくてよい"
+        mine_action = "VM の対応はしなくてよい"
         not_mine_action = f"<{c_url}|Google Cloud のコンソール> で VM を停止する"
         auto_lines = ["VM は停止していない（自動停止が無効）"]
 
@@ -958,9 +981,12 @@ def format_issue_unreadable_slack(
         f"{words['not_mine']} → {not_mine_action}",
     ]
     if is_deleted:
-        actions.append(f"Issue を削除した覚えがない → {SERVICE_STEPS[7][0]}")
+        actions.append(
+            f"Issue を削除した覚えがない → {SERVICE_STEPS[7][0]}。自分の操作だったときも確かめる"
+        )
+    after_action = "上の対応をした後（見覚えのないものがなくても）" if is_deleted else "VM を停止した後"
     actions.append(
-        f"VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る"
+        f"{after_action} → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る"
     )
 
     return _build_message(
@@ -1075,10 +1101,10 @@ def format_issue_link_slack(
 
         actions = [
             f"{words['mine']} → {mine_action}",
-            f"{words['not_mine']} → <{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
+            f"{words['vm_not_mine']} → <{c_url}|Google Cloud のコンソール> で VM を停止する。Issue は閉じない",
         ]
         if words["has_acct"]:
-            actions.append(f"アカウントの変更に心当たりがない、わからない → {first_time} の通知の対応を進める")
+            actions.append(f"アカウントの変更に心当たりがない、わからない → {first_time} の通知の対応を進める。Issue は閉じない")
         actions.append(
             f"VM を停止した後 → Claude のスレッドに「この通知を調べて」と書き、この通知と {first_time} の通知を貼る"
         )
@@ -1096,7 +1122,7 @@ def format_issue_link_slack(
         now=now,
         icon="🚨",
         heading=heading,
-        happened=[event_line, "1 通目のときに作れなかった Issue を、今作成した"],
+        happened=[event_line, f"{first_time} の通知のときに作れなかった Issue を、今作成した"],
         action_note=action_note,
         actions=actions,
         auto_actions=auto_lines,
@@ -1214,7 +1240,7 @@ def format_guard_permission_slack(
         actions=[
             "自分が外した → 作業の後に、外した権限を元に戻す",
             f"外していない、わからない → {SERVICE_STEPS[5][0]}",
-            "ログアウトした後 → Claude のスレッドに「この通知を調べて。権限も元に戻したい」と書き、この通知を貼る",
+            "確かめた後（見覚えのないものがなくても） → Claude のスレッドに「この通知を調べて。権限も元に戻したい」と書き、この通知を貼る",
         ],
         auto_actions=[],
         issue_url=issue_url,
