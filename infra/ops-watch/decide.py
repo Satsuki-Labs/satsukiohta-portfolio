@@ -22,11 +22,10 @@ from account_detect import (
     prepare_account_detect_for_mode_switch,
 )
 from alerts import (
-    BUTTON_STOP_GRACE,
+    AUTO_STOP_GRACE,
     STOPPING_STATUSES,
     AlertCoordinator,
     get_recent_ops_stop_status,
-    is_valid_https_url,
     validate_alerts_state,
 )
 from issues import (
@@ -97,7 +96,6 @@ class Config:
     egress_guard_email: str
     config_bucket: str
     state_bucket: str
-    button_url: str = ""
     auto_stop: bool = False
     test_alert: str = ""
     prod_detect: bool = False
@@ -176,21 +174,12 @@ def parse_env(env) -> Config:
 
     mode = required("MODE", r"simulate|record|on")
 
-    button_url = env.get("BUTTON_URL")
-    if not isinstance(button_url, str):
-        raise ValueError("BUTTON_URL")
-    button_url = button_url.strip()
-    if button_url and not is_valid_https_url(button_url):
-        raise ValueError("BUTTON_URL")
-
     weekly_raw = env.get("WEEKLY_REPORT")
     if weekly_raw is None:
         weekly_report = False
     elif weekly_raw in ("true", "false"):
         weekly_report = weekly_raw == "true"
     else:
-        raise ValueError("WEEKLY_REPORT")
-    if weekly_report and not button_url:
         raise ValueError("WEEKLY_REPORT")
 
     manual_expiries = parse_manual_expiries(env.get("MANUAL_EXPIRIES"))
@@ -199,7 +188,7 @@ def parse_env(env) -> Config:
     if auto_stop_raw not in ("true", "false"):
         raise ValueError("AUTO_STOP")
     auto_stop = auto_stop_raw == "true"
-    if auto_stop and (mode != "on" or not button_url):
+    if auto_stop and mode != "on":
         raise ValueError("AUTO_STOP")
 
     test_alert = env.get("TEST_ALERT")
@@ -214,7 +203,7 @@ def parse_env(env) -> Config:
     prod_detect = prod_detect_raw == "true"
 
     if prod_detect:
-        if not button_url or not log_filter:
+        if not log_filter:
             raise ValueError("PROD_DETECT")
         known_logins = parse_known_logins(env.get("KNOWN_LOGINS"))
         release_repo = required("RELEASE_REPO", _REPO_RE)
@@ -234,7 +223,6 @@ def parse_env(env) -> Config:
     account_detect, known_principals = parse_account_detect_env(
         env.get("ACCOUNT_DETECT"),
         env.get("KNOWN_PRINCIPALS"),
-        button_url=button_url,
     )
 
     return Config(
@@ -249,7 +237,6 @@ def parse_env(env) -> Config:
         egress_guard_email=required("EGRESS_GUARD_EMAIL", _EMAIL_RE),
         config_bucket=required("CONFIG_BUCKET", _BUCKET_RE),
         state_bucket=required("STATE_BUCKET", _BUCKET_RE),
-        button_url=button_url,
         auto_stop=auto_stop,
         test_alert=test_alert,
         prod_detect=prod_detect,
@@ -517,16 +504,6 @@ def outage_auto_action_text(
             "`egress-guard` か `billing-guard` の状態を確認できないため、リセットしていません。",
             "リセットなし（egress-guard か billing-guard の状態を確認できず）",
         )
-    if reason == "button_state_unavailable":
-        return (
-            "`ops-button` の状態を確認できないため、リセットしていません。",
-            "リセットなし（ops-button の状態を確認できず）",
-        )
-    if reason == "stop_reason_button_unavailable":
-        return (
-            f"prod の VM が停止（`{safe_status}`）していますが、監査ログに停止操作の記録がなく、`ops-button` の状態も読めないため、止まった理由を確認できません。リセットはしていません。",
-            "リセットなし（VM 停止中・止まった理由を確認できず）",
-        )
     if reason == "stop_reason_unknown":
         return (
             f"prod の VM が停止（`{safe_status}`）していますが、監査ログか `billing-guard` の状態を読めず、止まった理由を確認できません。リセットはしていません。",
@@ -705,12 +682,11 @@ class Watch:
 
         prev_mode = data.get("mode")
         if prev_mode is not None and prev_mode != self.cfg.mode:
-            # mode が変わったら引き継ぐべき項目だけ残し、alerts や buttonFlood・logLoss 等は捨てる。
+            # mode が変わったら引き継ぐべき項目だけ残し、alerts や logLoss 等は捨てる。
             kept: dict[str, Any] = {}
             for keep_key in (
                 "lastResetAt",
                 "testAlertHandled",
-                "buttonStop",
                 "wouldStop",
                 "prodDetect",
                 "history",
@@ -1178,16 +1154,11 @@ class Watch:
             return
 
         last_start = self._vm_last_start(vm)
-        active_auto_stop = False
-        latest_ops_stop_at: datetime | None = None
-        if self.cfg.button_url:
-            active_auto_stop, latest_ops_stop_at = get_recent_ops_stop_status(
-                self.state,
-                self._alerts.button_state_ok,
-                self._alerts.button_state,
-                last_start,
-                now,
-            )
+        active_auto_stop, latest_ops_stop_at = get_recent_ops_stop_status(
+            self.state,
+            last_start,
+            now,
+        )
 
         # 2. 移行中
         if vm_status in TRANSITION_STATUSES:
@@ -1267,28 +1238,6 @@ class Watch:
                 self.action = "manual_stop"
                 return
 
-            if self.cfg.button_url and not self._alerts.button_state_ok:
-                if (
-                    outage.get("stage") == "waiting"
-                    and outage.get("waitReason") == "stop_reason_button_unavailable"
-                ):
-                    self._schedule_outage_notify(
-                        outage,
-                        "stop_reason_button_unavailable",
-                        vm_status,
-                        error_type,
-                        (
-                            f"VM が停止（{vm_status}）していますが、監査ログに停止操作の記録がなく ops-button の状態も読めません。",
-                            "リセットなし・通知",
-                        ),
-                    )
-                else:
-                    outage["stage"] = "waiting"
-                    outage["waitReason"] = "stop_reason_button_unavailable"
-                    outage["lastFailedAt"] = format_utc(now)
-                    self.action = "wait_stop_reason_button"
-                return
-
             # 停止の操作の記録がない（VM 内からのシャットダウン、Google 側の障害など）
             self._schedule_outage_notify(
                 outage,
@@ -1304,7 +1253,7 @@ class Watch:
 
         # 4. 稼働中（RUNNING）
         if active_auto_stop or (
-            latest_ops_stop_at is not None and now - latest_ops_stop_at <= BUTTON_STOP_GRACE
+            latest_ops_stop_at is not None and now - latest_ops_stop_at <= AUTO_STOP_GRACE
         ):
             if outage.get("stage") != "waiting" or outage.get("waitReason") != "ops_stop_pending":
                 outage["stage"] = "waiting"
@@ -1312,18 +1261,6 @@ class Watch:
             self.action = "wait_ops_stop"
             return
 
-        if self.cfg.button_url and not self._alerts.button_state_ok:
-            self._schedule_outage_notify(
-                outage,
-                "button_state_unavailable",
-                vm_status,
-                error_type,
-                (
-                    "ops-button の状態を確認できないためリセットを見送りました。",
-                    "リセットなし・通知",
-                ),
-            )
-            return
         egress_ok, egress_state = self.get_egress_state()
         month_ok, month_state = self.get_month_state()
         egress_pending = egress_ok and bool(egress_state.get("pendingStop"))
@@ -1557,7 +1494,6 @@ class Watch:
             "outage": isinstance(outage, dict) and outage.get("stage") in ("reset", "notified", "waiting"),
             "guard_stop": isinstance(outage, dict) and outage.get("stage") == "guard",
             "log_gap": self.state.get("logGap") is not None,
-            "button_flood": self.state.get("buttonFlood") is not None,
             "log_loss": self.state.get("logLoss") is not None,
             "account_gap": account_gap_active,
             "guard_permission": guard_perm_active,
@@ -1566,7 +1502,6 @@ class Watch:
             "outage": "サイトの停止が継続しています（1 日 1 回の記録）。",
             "guard_stop": "自動停止による VM の停止が継続しています（1 日 1 回の記録）。",
             "log_gap": "VM からのハートビートログの途絶が継続しています（1 日 1 回の記録）。",
-            "button_flood": "ops-button へのリクエスト数の急増が継続しています（1 日 1 回の記録）。",
             "log_loss": "検知に使うログの一部の欠落が継続しています（1 日 1 回の記録）。",
             "account_gap": "アカウントの変更を検知できていない状態が継続しています（1 日 1 回の記録）。",
             "guard_permission": "止める仕組みの権限が外された状態が継続しています（1 日 1 回の記録）。",
@@ -1684,10 +1619,10 @@ class Watch:
             self._log_summary()
             return 500
 
-        # 2. ops-button の状態と動作の確認
-        self._alerts.check_button_health_and_state()
+        # 2. Issue での返事の確認
+        self._alerts.check_issue_replies()
 
-        # 3. 続いている通知の処理（返事、2 通目、停止、止まったかの確認）
+        # 3. 続いている通知の処理（リンク通知、2 通目、停止、止まったかの確認）
         self._alerts.process_ongoing()
         # 状態が変わっていれば、サイト確認（リセット前のロールバックがあり得る処理）の前に保存する。
         self.save_state()
@@ -1710,30 +1645,27 @@ class Watch:
         # 6. ログの途絶の確認
         self._check_log_gap()
 
-        # 7. ops-button のリクエスト数確認
-        self._alerts.check_button_request_count()
-
-        # 8. Slack 送信（新しい通知の前に状態を保存する）
+        # 7. Slack 送信（新しい通知の前に状態を保存する）
         self._send_pending_slack_notifications()
         self._alerts.send_notifications()
 
-        # 9. 状態を保存する（Slack 後、GitHub 前）
+        # 8. 状態を保存する（Slack 後、GitHub 前）
         self.save_state()
 
-        # 10. Issue とトークン確認
+        # 9. Issue とトークン確認
         self._process_issues_and_token()
 
-        # 11. 状態を保存する（GitHub 後）
+        # 10. 状態を保存する（GitHub 後）
         self.save_state()
 
-        # 12. ハートビート（週次レポートが有効なら、判定用に先に状態を読む）
+        # 11. ハートビート（週次レポートが有効なら、判定用に先に状態を読む）
         if self.cfg.weekly_report:
             import weekly
 
             weekly.prefetch_for_heartbeat(self)
         self._send_ping()
 
-        # 13. 週次レポート（例外は内部で捕捉し、戻り値に影響させない）
+        # 12. 週次レポート（例外は内部で捕捉し、戻り値に影響させない）
         if self.cfg.weekly_report:
             import weekly
 

@@ -41,7 +41,7 @@ TOKEN_EXPIRY_WARN = timedelta(days=7)
 VALID_SERVICES = frozenset({"gcp", "gcp_billing", "github", "cloudflare", "tailscale"})
 ALL_SOURCES = ("gcp_admin", "gcp_prod", "gcp_billing", "github", "cloudflare", "tailscale")
 LOG_SOURCES = frozenset({"gcp_admin", "gcp_prod", "gcp_billing", "cloudflare", "tailscale"})
-GUARD_NAMES = ("billing-guard", "egress-guard", "ops-watch", "ops-button")
+GUARD_NAMES = ("billing-guard", "egress-guard", "ops-watch")
 VALID_GUARD_NAMES = frozenset(GUARD_NAMES)
 
 SOURCE_DISPLAY_NAMES = {
@@ -90,7 +90,6 @@ GUARD_EFFECT_LINES = {
     "billing-guard": "`billing-guard`: 費用が上限に達しても、prod の課金を止められないおそれがあります。",
     "egress-guard": "`egress-guard`: 送信量の上限を超えても、prod の VM を停止できないおそれがあります。",
     "ops-watch": "`ops-watch`: サイトの障害からの復旧、侵入やアカウントの変更の検知、返事がないときの VM の自動停止ができないおそれがあります。",
-    "ops-button": "`ops-button`: Slack のボタンで、prod の VM を停止できないおそれがあります。",
 }
 
 WATCHED_METADATA_KEYS = frozenset({
@@ -300,8 +299,6 @@ def parse_known_principals(raw: Any, *, required: bool) -> frozenset[str]:
 def parse_account_detect_env(
     raw_account_detect: Any,
     raw_known_principals: Any,
-    *,
-    button_url: str,
 ) -> tuple[AccountDetectConfig | None, frozenset[str]]:
     """環境変数 ACCOUNT_DETECT と KNOWN_PRINCIPALS を検証する。"""
     if raw_account_detect is None or (
@@ -330,9 +327,6 @@ def parse_account_detect_env(
     if not services:
         known = parse_known_principals(raw_known_principals, required=False)
         return None, known
-
-    if not button_url:
-        raise ValueError("ACCOUNT_DETECT")
 
     if "gcp_billing" in services and "gcp" not in services:
         raise ValueError("ACCOUNT_DETECT.gcp_billing")
@@ -2616,7 +2610,7 @@ def run_account_detect(watch: Any) -> AccountDetectRunResult:
     """
     cfg = watch.cfg
     acct_cfg: AccountDetectConfig | None = cfg.account_detect
-    if acct_cfg is None or not acct_cfg.services or not cfg.button_url:
+    if acct_cfg is None or not acct_cfg.services:
         return AccountDetectRunResult(
             findings=[],
             new_state=None,

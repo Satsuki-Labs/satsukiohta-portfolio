@@ -21,6 +21,8 @@ HISTORY_KINDS = frozenset({
     "outage",
     "notice",
     "ack",
+    "closed_review",
+    "issue_deleted",
     "would_stop",
     "vm_stop",
     "gap_start",
@@ -31,14 +33,13 @@ HISTORY_NOTICE_KINDS = frozenset({
     "outage",
     "log_gap",
     "log_loss",
-    "button_flood",
     "account_gap",
     "guard_permission",
     "intrusion",
     "token_expiry",
 })
 HISTORY_OUTAGE_CAUSES = frozenset({"outage", "guard", "manual"})
-HISTORY_VM_STOP_BY = frozenset({"auto", "button"})
+HISTORY_VM_STOP_BY = frozenset({"auto"})
 HISTORY_GAP_SOURCES = frozenset({
     "gcp_admin",
     "gcp_prod",
@@ -89,7 +90,6 @@ STATIC_ISSUE_KINDS = (
     "outage",
     "guard_stop",
     "log_gap",
-    "button_flood",
     "log_loss",
     "account_gap",
     "guard_permission",
@@ -100,13 +100,42 @@ ISSUE_TITLES = {
     "outage": "サイトが停止しました",
     "guard_stop": "自動停止により VM が停止しました",
     "log_gap": "prod の VM から調査用のログが届かなくなりました",
-    "button_flood": "ops-button へのリクエスト数の急増",
     "log_loss": "検知に使うログの一部が欠けました",
     "account_gap": "アカウントの変更を検知できていません",
     "guard_permission": "止める仕組みの権限が外されました",
     "intrusion_vm": "prod の VM で見覚えのない変更・ログインを検知",
     "intrusion_account": "アカウントの権限・重要な設定の変更を検知",
 }
+
+
+class IssueDeletedError(Exception):
+    """GitHub の Issue が削除されている（HTTP 410）。"""
+
+
+def validate_issue_status(
+    data: Any,
+    *,
+    expected_number: int | None = None,
+) -> dict[str, Any]:
+    """GitHub Issue の number・state・state_reason を検証して返す。"""
+    if not isinstance(data, dict):
+        raise ValueError("issue")
+    number = data.get("number")
+    if type(number) is not int or number < 1:
+        raise ValueError("issue.number")
+    if expected_number is not None and number != expected_number:
+        raise ValueError("issue.number")
+    state = data.get("state")
+    if state not in ("open", "closed"):
+        raise ValueError("issue.state")
+    state_reason = data.get("state_reason")
+    if state_reason is not None and not isinstance(state_reason, str):
+        raise ValueError("issue.state_reason")
+    return {
+        "number": number,
+        "state": state,
+        "state_reason": state_reason,
+    }
 
 
 def is_valid_issue_kind(kind: Any) -> bool:
@@ -318,7 +347,7 @@ def validate_history_entry(item: Any) -> dict[str, Any]:
         else:
             if set(item.keys()) != {"k", "at", "n"}:
                 raise ValueError("history.notice.keys")
-    elif kind in ("ack", "would_stop"):
+    elif kind in ("ack", "closed_review", "issue_deleted", "would_stop"):
         if set(item.keys()) != {"k", "at", "cat"}:
             raise ValueError(f"history.{kind}.keys")
         if not _is_int_list(item["cat"]):
@@ -655,6 +684,110 @@ def needs_daily_update(
     return now - parse_timestamp(last_posted) >= DAILY_UPDATE_INTERVAL
 
 
+def _checked_issue_number(value: Any) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("issue.number")
+    return value
+
+
+def ensure_issue_created(
+    *,
+    kind: str,
+    rec: dict[str, Any],
+    simulate: bool,
+    api: Any,
+    token: str | None,
+    now: datetime,
+    save_state: Any,
+    past_deadline: Any,
+    on_error: Any,
+    record: bool = False,
+    timeout: int | float | None = None,
+    retry: bool = True,
+) -> tuple[bool, bool]:
+    """未作成の Issue を 1 件だけ作成する（二重作成を防ぐ）。
+
+    戻り値: (作成済みまたは作成できたか, 呼び出し側で後続処理を打ち切るべきか)
+    """
+    if rec.get("number") is not None:
+        return True, False
+    pending = rec.get("pending")
+    if not isinstance(pending, list) or not pending:
+        return False, False
+    if past_deadline():
+        on_error("github_deadline")
+        return False, True
+    if not token:
+        on_error("github_token_missing")
+        return False, True
+
+    marker = rec["marker"]
+    marker_tag = marker_comment(marker)
+    previously_attempted = bool(rec.get("createAttempted"))
+    if not previously_attempted:
+        rec["createAttempted"] = True
+        if not save_state():
+            # 作成前の状態保存に失敗したら、二重作成を防ぐため作成しない。
+            rec.pop("createAttempted", None)
+            return False, True
+
+    found_number = None
+    if previously_attempted:
+        if past_deadline():
+            on_error("github_deadline")
+            return False, True
+        try:
+            if timeout is None:
+                found_number = api.find_issue(token, marker_tag)
+            else:
+                found_number = api.find_issue(
+                    token, marker_tag, timeout=timeout, retry=retry
+                )
+            if found_number is not None:
+                found_number = _checked_issue_number(found_number)
+        except Exception as exc:
+            on_error("github_find_issue", exc)
+            return False, False
+
+    if found_number is not None:
+        rec["number"] = found_number
+        rec.pop("createAttempted", None)
+        if pending and marker_tag in pending[0]:
+            pending.pop(0)
+        rec["lastPostedAt"] = format_utc(now)
+        save_state()
+        return True, False
+
+    if past_deadline():
+        on_error("github_deadline")
+        return False, True
+    first_body = pending[0]
+    if marker_tag not in first_body:
+        first_body = f"{first_body}\n\n{marker_tag}"
+    title = issue_title(
+        kind,
+        simulate,
+        title_kind=rec.get("titleKind"),
+        is_test=bool(rec.get("isTest")),
+        record=record,
+    )
+    try:
+        if timeout is None:
+            created = api.create_issue(token, title, first_body)
+        else:
+            created = api.create_issue(token, title, first_body, timeout=timeout)
+        created_number = _checked_issue_number(created["number"])
+    except Exception as exc:
+        on_error("github_create_issue", exc)
+        return False, False
+    rec["number"] = created_number
+    rec.pop("createAttempted", None)
+    pending.pop(0)
+    rec["lastPostedAt"] = format_utc(now)
+    save_state()
+    return True, False
+
+
 def sync_issues(
     *,
     state: dict[str, Any],
@@ -692,63 +825,23 @@ def sync_issues(
             on_error("github_token_missing")
             return
 
-        marker = rec["marker"]
-        marker_tag = marker_comment(marker)
-
         if rec.get("number") is None and has_pending:
-            previously_attempted = bool(rec.get("createAttempted"))
-            if not previously_attempted:
-                rec["createAttempted"] = True
-                if not save_state():
-                    # 作成前の状態保存に失敗したら、二重作成を防ぐため作成しない。
-                    rec.pop("createAttempted", None)
+            ok, should_stop = ensure_issue_created(
+                kind=kind,
+                rec=rec,
+                simulate=simulate,
+                api=api,
+                token=token,
+                now=now,
+                save_state=save_state,
+                past_deadline=past_deadline,
+                on_error=on_error,
+                record=record,
+            )
+            if not ok:
+                if should_stop:
                     return
-
-            found_number = None
-            if previously_attempted:
-                if past_deadline():
-                    on_error("github_deadline")
-                    return
-                try:
-                    found_number = api.find_issue(token, marker_tag)
-                except Exception as exc:
-                    on_error("github_find_issue", exc)
-                    continue
-
-            if found_number is not None:
-                rec["number"] = int(found_number)
-                rec.pop("createAttempted", None)
-                if pending and marker_tag in pending[0]:
-                    pending.pop(0)
-                rec["lastPostedAt"] = format_utc(now)
-                save_state()
-            else:
-                if past_deadline():
-                    on_error("github_deadline")
-                    return
-                first_body = pending[0]
-                if marker_tag not in first_body:
-                    first_body = f"{first_body}\n\n{marker_tag}"
-                try:
-                    created = api.create_issue(
-                        token,
-                        issue_title(
-                            kind,
-                            simulate,
-                            title_kind=rec.get("titleKind"),
-                            is_test=bool(rec.get("isTest")),
-                            record=record,
-                        ),
-                        first_body,
-                    )
-                except Exception as exc:
-                    on_error("github_create_issue", exc)
-                    continue
-                rec["number"] = int(created["number"])
-                rec.pop("createAttempted", None)
-                pending.pop(0)
-                rec["lastPostedAt"] = format_utc(now)
-                save_state()
+                continue
 
         while isinstance(pending, list) and pending and rec.get("number") is not None:
             if past_deadline():

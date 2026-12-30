@@ -36,23 +36,20 @@ from decide import StateConflictError, handle_request, parse_env, parse_notify
 from issues import format_utc
 
 NOW = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
-BUTTON_URL = "https://ops-button.example.invalid"
 
 BILLING_SA = "billing-guard@example-admin.iam.gserviceaccount.com"
 EGRESS_SA = "egress-guard@example-admin.iam.gserviceaccount.com"
 WATCH_SA = "ops-watch@example-admin.iam.gserviceaccount.com"
-BUTTON_SA = "ops-button@example-admin.iam.gserviceaccount.com"
 OWNER_EMAIL = "owner@example.invalid"
 
 GUARD_ACCOUNTS = {
     "billing-guard": BILLING_SA,
     "egress-guard": EGRESS_SA,
     "ops-watch": WATCH_SA,
-    "ops-button": BUTTON_SA,
 }
 GUARD_ROLES = {
     "projects/example-prod/roles/egressStopVm": "egress-guard",
-    "projects/example-prod/roles/opsButtonStopVm": "ops-button",
+    "projects/example-prod/roles/opsWatchStopVm": "ops-watch",
     "projects/example-admin/roles/opsWatchReadAdminLogs": "ops-watch",
 }
 
@@ -74,7 +71,6 @@ KNOWN_PRINCIPALS_LIST = [
     BILLING_SA,
     EGRESS_SA,
     WATCH_SA,
-    BUTTON_SA,
 ]
 
 BASE_ENV = {
@@ -89,7 +85,6 @@ BASE_ENV = {
     "EGRESS_GUARD_EMAIL": EGRESS_SA,
     "CONFIG_BUCKET": "bucket-config",
     "STATE_BUCKET": "bucket-state",
-    "BUTTON_URL": BUTTON_URL,
     "AUTO_STOP": "false",
     "TEST_ALERT": "",
     "PROD_DETECT": "false",
@@ -297,9 +292,6 @@ class FakeAccountApi:
         self.write_conflict = False
         self.write_state_errors: list[Exception | None] = []
 
-        self.button_state: dict = {"acks": {}, "stops": [], "seen": {}}
-        self.button_request_count = 12
-
         self.config: dict = {
             "slack_webhook_url": "https://example.invalid/slack",
             "healthcheck_url": "https://example.invalid/hc",
@@ -363,15 +355,6 @@ class FakeAccountApi:
             "lastStartTimestamp": format_utc(self.started),
         }
 
-    def check_button_health(self, url: str) -> bool:
-        return True
-
-    def read_button_state(self) -> dict:
-        return deepcopy(self.button_state)
-
-    def read_button_request_count(self, start: datetime, end: datetime) -> int:
-        return self.button_request_count
-
     def read_state(self) -> tuple[dict, int]:
         return deepcopy(self.state), self.generation
 
@@ -401,10 +384,32 @@ class FakeAccountApi:
     def check_github_token(self, token: str) -> str | None:
         return None
 
-    def find_issue(self, token: str, marker_tag: str) -> int | None:
+    def get_issue(self, token: str, number: int) -> dict:
+        for issue in self.issues:
+            if issue["number"] == number:
+                return {
+                    "number": issue["number"],
+                    "state": "closed" if issue["closed"] else "open",
+                    "state_reason": issue.get("state_reason"),
+                }
+        raise make_http_error(404)
+
+    def list_closed_issues(self, token: str, since: datetime) -> tuple[list[dict], bool]:
+        closed = [
+            {
+                "number": i["number"],
+                "state": "closed",
+                "state_reason": i.get("state_reason"),
+            }
+            for i in self.issues
+            if i["closed"]
+        ]
+        return closed, False
+
+    def find_issue(self, token: str, marker_tag: str, *, timeout=None, retry: bool = True) -> int | None:
         return next((i["number"] for i in self.issues if marker_tag in i["body"]), None)
 
-    def create_issue(self, token: str, title: str, body: str) -> dict:
+    def create_issue(self, token: str, title: str, body: str, *, timeout=None) -> dict:
         num = len(self.issues) + 1
         self.issues.append({
             "number": num,
@@ -412,6 +417,7 @@ class FakeAccountApi:
             "body": body,
             "comments": [],
             "closed": False,
+            "state_reason": None,
         })
         return {"number": num}
 
@@ -562,7 +568,6 @@ def make_acct_cfg():
     cfg, known = parse_account_detect_env(
         json.dumps(ACCOUNT_DETECT_DICT),
         json.dumps(KNOWN_PRINCIPALS_LIST),
-        button_url=BUTTON_URL,
     )
     assert cfg is not None
     return cfg, known
@@ -1303,7 +1308,7 @@ class AccountDetectWorkflowTest(unittest.TestCase):
                 t_rem,
                 method="google.iam.admin.v1.DeleteRole",
                 service="iam.googleapis.com",
-                resource="projects/example-prod/roles/opsButtonStopVm",
+                resource="projects/example-prod/roles/opsWatchStopVm",
             ),
         ])
         self.assertEqual(api.run(), 200)
@@ -1316,7 +1321,7 @@ class AccountDetectWorkflowTest(unittest.TestCase):
         self.assertEqual(api.run(), 200)
         guard_msgs = [m for _, m, _ in api.slack_messages if "の権限が外されました" in m]
         self.assertEqual(len(guard_msgs), 1)
-        self.assertIn("billing-guard、ops-button の権限が外されました", guard_msgs[0])
+        self.assertIn("billing-guard、ops-watch の権限が外されました", guard_msgs[0])
         self.assertIn("roles/compute.viewer、カスタムロール", guard_msgs[0])
         g_issue = next(i for i in api.issues if "止める仕組みの権限が外されました" in i["title"])
         self.assertNotIn("メモリの使用量", g_issue["body"])
@@ -1349,7 +1354,7 @@ class AccountDetectWorkflowTest(unittest.TestCase):
                 api.now - timedelta(minutes=1),
                 method="google.iam.admin.v1.UndeleteRole",
                 service="iam.googleapis.com",
-                resource="projects/example-prod/roles/opsButtonStopVm",
+                resource="projects/example-prod/roles/opsWatchStopVm",
             )
         )
         self.assertEqual(api.run(), 200)
@@ -1445,10 +1450,6 @@ class AccountDetectWorkflowTest(unittest.TestCase):
         self.assertNotIn(ACCOUNT_DETECT_DICT["cloudflareAccountId"], cfg_repr)
         self.assertNotIn(ACCOUNT_DETECT_DICT["billingAccountId"], cfg_repr)
 
-        # BUTTON_URL が空なら ACCOUNT_DETECT.services は空でなければならない
-        with self.assertRaises(ValueError):
-            parse_env(BASE_ENV | {"BUTTON_URL": ""})
-
         # gcp_billing だけ有効（gcp なし）はエラー
         bad_billing = deepcopy(ACCOUNT_DETECT_DICT)
         bad_billing["services"] = ["gcp_billing"]
@@ -1526,13 +1527,13 @@ Issue: 未作成（この通知の後に作る）
         _, gcp_blocks = format_intrusion_first_slack(
             cfg,
             now=NOW,
-            alert_id="alert_token_0123456789abcdef",
             categories=[5],
             detected_at=NOW,
             details_text="・テスト",
             stop_eligible=False,
             will_auto_stop=False,
             service_links=[(5, "https://myaccount.google.com/device-activity")],
+            issue_url="https://github.com/example-org/example-ops/issues/1",
         )
         self.assertIn(
             "見覚えのないセッションをログアウトするか、端末を削除してください："

@@ -36,20 +36,14 @@ egress_simulate = true
 # ops-watch が Issue を作成・追記する GitHub リポジトリ（<owner>/<repo>）。
 # ops_issue_repo = "Satsuki-Labs/satsukiohta-portfolio-ops"
 
-# Slack のボタンで本番 VM を停止する関数（ops-button）の動作モード。off（リソースを作らない）、simulate（テスト返信のみ）、on（VM を停止）から選ぶ。
-# ops_button = "off"
-
-# ops-button の操作を許可する Slack ユーザー ID（U または W で始まる英大文字と数字）。手元の terraform.tfvars にだけ書く。
-# ops_button_user_id = "<slack_user_id>"
-
-# 見覚えのない変更・ログインの通知に返事がないときの自動停止。ops_watch と ops_button がどちらも on のときだけ true にできる。
+# 見覚えのない変更・ログインの通知に返事がないときの自動停止。ops_watch が on のときだけ true にできる。
 # ops_auto_stop = false
 
-# ops-watch のボタン付き通知・自動停止を試験するための任意の値（英数字とハイフンの 32 文字以内）。試験後は "" に戻す。
+# ops-watch の見覚えのない変更・ログインの通知と自動停止を試験するための任意の値（英数字とハイフンの 32 文字以内）。試験後は "" に戻す。
 # ops_test_alert = ""
 
 # 本番 VM への見覚えのないログイン・ファイル変更・承認されていないデプロイの検知。
-# true にできるのは ops_button != "off"、ops_log_heartbeat_filter、ops_known_logins、ops_deploy_approver_id がすべて設定済みのときだけ。
+# true にできるのは ops_watch != "off"、ops_log_heartbeat_filter、ops_known_logins、ops_deploy_approver_id がすべて設定済みのときだけ。
 # ops_prod_detect = false
 
 # 通常の SSH ログインとして登録する鍵のフィンガープリントと PC の Tailscale アドレス（IPv4・IPv6）。手元の terraform.tfvars にだけ書く。
@@ -67,7 +61,7 @@ egress_simulate = true
 # ops_release_repo = "Satsuki-Labs/satsukiohta-portfolio"
 
 # 各サービスのアカウントでの権限・重要な設定の変更の検知。
-# いずれかを true にできるのは ops_button != "off" のときだけ。gcp_billing は gcp も true のときだけ。
+# いずれかを true にできるのは ops_watch != "off" のときだけ。gcp_billing は gcp も true のときだけ。
 # ops_account_detect = {
 #   gcp         = false
 #   gcp_billing = false
@@ -90,7 +84,7 @@ egress_simulate = true
 # ops_tailscale_client_id = "<tailscale_client_id>"
 # ops_tailscale_audience  = "<tailscale_audience>"
 
-# 週 1 回のレポート（ops-watch）を有効にするかどうか。true にできるのは ops_button != "off" のときだけ。
+# 週 1 回のレポート（ops-watch）を有効にするかどうか。true にできるのは ops_watch != "off" のときだけ。
 # ops_weekly_report = false
 
 # 自動では読み取れない期限（トークン、URL など）の名前と日付（YYYY-MM-DD、日本時間のその日 0:00 に期限切れ）。秘密の値は書かない。

@@ -1,14 +1,13 @@
 # 管理用環境（admin）の Terraform 手順
 
-Google Cloud の管理用プロジェクトに、予算と 4 つの Cloud Run functions（第2世代）を構築します（`ops_watch`・`ops_button` が既定の `"off"` のときは 2 つ）。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
+Google Cloud の管理用プロジェクトに、予算と 3 つの Cloud Run functions（第2世代）を構築します（`ops_watch` が既定の `"off"` のときは 2 つ）。監視を続けるため、管理用プロジェクトは自動停止の対象にしません。
 
 - `billing-guard` は本番と管理用の月の費用の合計が ¥3,000（`billing_stop_amount_jpy`）に達すると、本番プロジェクトの請求先アカウントのリンクを解除します。予算 ¥1,000 の 80%・100%・150%・300% で予算通知を設定し、150% を超えて初めて通知が届いた場合も、停止しきい値未満なら未送信の 100% の通知を Slack に送ります。
 - `egress-guard` は Cloud Scheduler から 5 分ごとに呼び出され、Cloud Monitoring で本番 VM の送信量を集計します。直近 24 時間で 5GiB、または 1 か月（毎月 1 日 17:00 JST から）で 100GiB を超えると VM だけを停止します。1 か月の合計には、本番プロジェクトのすべての VM の送信を含めます。ディスクと請求先アカウントのリンクは残ります。計測と停止には時間がかかるため、実際の送信量は上限を超えることがあります。再開後、24 時間の合計は前回の停止より後の送信だけを数えます。1 か月の合計は数え直さず、その月の上限だけを引き上げます（最大 120GiB）。
 - `egress-guard` は、設定するとハニーポットの異常も確認し、異常があればハニーポットをインターネットから遮断します。動作は `honeypot_guard` で `off`（何もしない。既定）、`simulate`（遮断せず通知だけ）、`on` から選びます。設定用バケットの `honeypot-guard.json` と、状態用バケットの `honeypot-state.json` を使います。Oracle 側の設定と、遮断した後の再開の手順は、非公開の手順書にあります。
-- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、`ops_button` が有効なときは見覚えのない変更・ログインの通知と返事待ちを管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠落を検知します。`ops_account_detect` で有効にしたサービスについては、アカウントの権限や重要な設定の変更、検知の欠落、停止用サービスアカウント・カスタムロールの権限の削除も検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。`ops_weekly_report = true` のときは、毎週月曜の朝に前の 1 週間の件数と対応が必要な項目を Slack に送ります。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`record`（リセット・自動停止・Slack への通知をせず、履歴と Issue に記録する）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
-- `ops-button` は Slack のボタン操作（Interactivity）を受け取る HTTPS 関数です。Slack の署名・タイムスタンプ・許可されたユーザー ID を検証し、本番 VM の停止要求または「自分の操作」の記録を行います。動作は `ops_button` で `off`（リソースを作らない。既定）、`simulate`（検証・記録・テスト返信のみ）、`on`（本番 VM を停止）から選びます。設定用バケットの `ops-button.json` と、状態用バケットの `ops-button-state.json` を使います。
+- `ops-watch` は Cloud Scheduler から 5 分ごとに呼び出され、外からヘルスチェック URL を確認します。連続で失敗したときに本番 VM が `RUNNING` なら 1 回だけリセットし（24 時間に 1 回まで）、直らないときだけ Slack に通知します（1 つの障害につき 1 回）。`egress-guard` や `billing-guard` による停止やログの途絶も含めて、監視用リポジトリの GitHub Issue に記録します。また、見覚えのない変更・ログインの通知と、GitHub Issue のクローズによる返事の確認を管理し、`ops_prod_detect = true` のときは Cloud Logging と GitHub Actions の記録から本番 VM の見覚えのないログイン・ファイル変更・未承認デプロイとログの欠落を検知します。`ops_account_detect` で有効にしたサービスについては、アカウントの権限や重要な設定の変更、検知の欠落、停止用サービスアカウント・カスタムロールの権限の削除も検知します。`ops_auto_stop = true` かつ返事がない場合は本番 VM を自動停止します。`ops_weekly_report = true` のときは、毎週月曜の朝に前の 1 週間の件数と対応が必要な項目を Slack に送ります。動作は `ops_watch` で `off`（リソースを作らない。既定）、`simulate`（リセット・自動停止せずテスト通知とテスト Issue）、`record`（リセット・自動停止・Slack への通知をせず、履歴と Issue に記録する）、`on`（自動リセットと、`ops_auto_stop = true` 時の自動停止を行う）から選びます。設定用バケットの `ops-notify.json` と、状態用バケットの `ops-state.json` を使います。
 
-請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL・Signing Secret・ユーザー ID、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
+請求先アカウント ID、プロジェクト ID、プロジェクト番号、予算 ID、Slack の Webhook URL、Healthchecks.io の Ping URL、GitHub のトークンなどの秘密情報や固有 ID はこのリポジトリに書かず、手元の設定ファイルや Cloud Storage の設定用バケットから渡します。
 
 ## 前提
 
@@ -167,90 +166,30 @@ Slack の Webhook URL と Healthchecks.io の Ping URL は state に残さない
 - **費用**：Cloud Scheduler のジョブが 1 つ増えます。請求先アカウント全体でジョブが 3 つを超えている場合、超過分 1 つにつき月 $0.10（約 ¥16）かかります。
 - **戻し方**：`ops_watch = "off"` にして `plan` / `apply` します。急ぐときは、下の「本番の VM で作業する前と後」の手順で Cloud Scheduler のジョブ `ops-watch` を一時停止します。
 
-## `ops-button` をデプロイする手順
+## 見覚えのない変更・ログインの通知を試す手順
 
-`ops-button` は既定で `ops_button = "off"`（リソースを作らない）になっています。`ops-watch` のデプロイが終わった後に、次の順番で進めます。
+`ops-watch` のデプロイが終わった後に、見覚えのない変更・ログインの通知と Issue のクローズによる返事の受け取りを確かめます。
 
-普段の費用は無料枠内の見込みです。外部に公開する URL なので、リクエスト数が急増すると、`ops-watch` が検知して Slack に通知します。
+1. `terraform.tfvars` の `ops_test_alert` に、英数字とハイフンの 32 文字以内の値（例：`"test-1"`）を入れて `plan` / `apply` します（最初は `ops_auto_stop = false` のままにします）。
+2. 次の定期実行（最大約 5 分後）でテスト通知が届いたら、通知に付いているリンクから監視用リポジトリの Issue を開き、そのまま「Close issue」で閉じます。
+3. 次の定期実行の後、関数のログに `INFO: issue_closed reply=own_action` が出ていて、エラーがないことを確かめます（`reply=review_done` なら、閉じた理由が「自分の操作」として扱われていません）。さらに約 10 分待ち、2 通目の通知が届かないことも確かめます。
+4. 必要に応じて、`ops_test_alert` を別の値に変えて `plan` / `apply` し、Issue を閉じずに待って、約 5 分後に 2 通目が届くことと、約 10 分後に「自動停止が有効であれば、この時点で prod の VM を停止していました。」と Issue および関数のログ（`would_stop`）に記録されることも確認します。
+5. 確認が終わったら、`terraform.tfvars` の `ops_test_alert = ""` に戻して `plan` / `apply` します。
 
-1. Slack のアカウントで二要素認証（2FA）が有効になっていることを確認します（無効であれば先に有効にします）。
-2. 本番 VM の通知に使う Slack アプリの Basic Information 画面で Signing Secret を表示してパスワードマネージャーに保存し、Slack のプロフィールメニューから自分のユーザー ID をコピーします。
-3. `terraform.tfvars` に `ops_button = "simulate"` と `ops_button_user_id` を足し、`terraform plan` で `billing-guard` や `egress-guard` に意図しない変更がないことを確認してから `terraform apply` を実行します。`allUsers` への IAM 割り当てが組織のポリシーで拒否された場合は、先に進まずに原因を確認します。適用した後は、手順 4 のファイルを置くまで `ops-watch` のハートビートが止まります。30 分を過ぎると Healthchecks.io から通知が届くので、続けて手順 4 まで進めてください。
-4. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、設定用バケットに `ops-button.json` を配置します。同じコマンドの中で、状態用バケットに `ops-button-state.json` がなければ `{}` を作成します。値は履歴やローカルファイルに残しません。
+- **自動停止（`ops_auto_stop`）**：最初は `false` のままにします。検知処理を有効にして誤検知がないことを確認してから `true` に切り替え、`ops_test_alert` で実際に停止することを 1 回確認します。
 
-```powershell
-& {
-  $ErrorActionPreference = "Stop"
-  $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "設定用バケット名を取得できません" }
-  $stateBucket = (terraform output -raw state_bucket_name | Out-String).Trim()
-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($stateBucket)) { throw "状態用バケット名を取得できません" }
-  $secretInput = Read-Host "ops-button の signing_secret" -AsSecureString
-  $signingSecret = [Net.NetworkCredential]::new("", $secretInput).Password.Trim()
-  if ($signingSecret -notmatch '^[A-Za-z0-9]{32,}$') { throw "signing_secret は英数字 32 文字以上である必要があります" }
-  @{ signing_secret = $signingSecret } | ConvertTo-Json -Compress | gcloud storage cp - "gs://$configBucket/ops-button.json"
-  if ($LASTEXITCODE -ne 0) { throw "ops-button.json を配置できません" }
+## 停止のリンクをピン留めする手順
 
-  $stateFile = "gs://$stateBucket/ops-button-state.json"
-  # Windows PowerShell 5.1 では、2>&1 と Stop の組み合わせで、ファイルがないだけでも中断するため
-  $lsOutput = & { $ErrorActionPreference = "Continue"; gcloud storage ls $stateFile 2>&1 } | Out-String
-  if ($LASTEXITCODE -eq 0) {
-    "ops-button-state.json は既に存在するため変更しません"
-  } elseif ($lsOutput -match "matched no objects") {
-    "{}" | gcloud storage cp - $stateFile
-    if ($LASTEXITCODE -ne 0) { throw "ops-button-state.json を初期化できません" }
-    "ops-button-state.json を {} で作成しました"
-  } else {
-    throw "ops-button-state.json の存在確認に失敗しました: $lsOutput"
-  }
-}
+通知が届かないときや `egress-guard` が停止に失敗したときにすぐ本番 VM を停止できるよう、Google Cloud コンソールの本番 VM の画面へのリンクを Slack チャンネルに 1 回投稿してピン留めします。
+
+次の文面の `<prod_project_id>` を本番プロジェクトの ID に置き換えて Slack チャンネルに投稿し、その投稿をピン留めしてください。
+
+```text
+*[非常用] prod の VM を停止する*
+通知が届かないときや、`egress-guard` が停止に失敗したときなど、急いで止めたいときに使います。
+https://console.cloud.google.com/compute/instancesDetail/zones/us-west1-b/instances/portfolio-web?project=<prod_project_id> を開き、「停止」を押して、確認のダイアログで確定してください。サイトは表示されなくなりますが、ディスクのデータは残ります。
+侵入の疑いで止めたときは起動せず、Claude と残りの手順を進めてください。
 ```
-
-5. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、`ops-button` の Request URL を画面に表示せずクリップボードへコピーします。その後、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を有効にし、Request URL 欄に貼り付けて保存します。
-
-```powershell
-& {
-  $ErrorActionPreference = "Stop"
-  $url = (terraform output -raw ops_button_url | Out-String).Trim()
-  if ($LASTEXITCODE -ne 0 -or $url -notmatch '^https://') { throw "ops_button_url を取得できません" }
-  Set-Clipboard -Value $url
-  "Request URL をクリップボードにコピーしました"
-}
-```
-
-6. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、緊急停止ボタンのみのメッセージを Slack チャンネルへ投稿します（設定用バケットの `ops-notify.json` から Webhook URL を読み取り、値を画面に表示せず `../../ops-button/pinned-message.json` を UTF-8 で送信します）。投稿されたメッセージを Slack 上でピン留めし、ボタンを押して「テスト」と付いた返信が届くことを確認します。
-
-```powershell
-& {
-  $ErrorActionPreference = "Stop"
-  $configBucket = (terraform output -raw config_bucket_name | Out-String).Trim()
-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configBucket)) { throw "設定用バケット名を取得できません" }
-  $rawConfig = gcloud storage cat "gs://$configBucket/ops-notify.json" | Out-String
-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawConfig)) { throw "ops-notify.json を取得できません" }
-  $webhookUrl = ($rawConfig | ConvertFrom-Json).slack_webhook_url
-  if ($webhookUrl -notmatch '^https://[^/]+/') { throw "slack_webhook_url が不正です" }
-  $payloadPath = Resolve-Path "../../ops-button/pinned-message.json"
-  $bodyBytes = [System.IO.File]::ReadAllBytes($payloadPath)
-  $resp = Invoke-WebRequest -Method Post -Uri $webhookUrl -ContentType "application/json; charset=utf-8" -Body $bodyBytes -MaximumRedirection 0 -TimeoutSec 15 -UseBasicParsing
-  if ($resp.StatusCode -ne 200) { throw "投稿に失敗しました: HTTP $($resp.StatusCode)" }
-  "ピン留め用のメッセージを投稿しました"
-}
-```
-
-7. ボタンへの応答時間が 3 秒以内であることを確認します。Cloud Run のリクエストログで、手順 3 の適用後の最初のリクエスト（`ops-watch` の `GET`。コンテナの起動時間を含みます）の `httpRequest.latency` を調べ、ボタンを押したときの関数のログの `elapsed_ms` を足します。合計が、コールドスタートのときの応答時間の目安です。3 秒を超える場合は vCPU の増量を検討します。`ops-watch` のハートビートが継続していることも確認します。
-8. `terraform.tfvars` の `ops_test_alert` に、英数字とハイフンの 32 文字以内の値（例：`"test-1"`）を入れて `plan` / `apply` します。次の定期実行（最大約 5 分後）で 1 通目の通知が届いたら「自分の操作」を押し、その次の定期実行で対象の Issue が閉じることを確認します。続けて `ops_test_alert` を別の値に変えて `plan` / `apply` し、今度はボタンを押さずに、1 通目の約 5 分後に 2 通目が届くことと、約 10 分後に、自動停止が有効であれば停止していたことが Issue に記録されることを確認します。終わったら `ops_test_alert = ""` に戻して `plan` / `apply` します。
-9. `terraform.tfvars` を `ops_button = "on"` にして `plan` / `apply` します。サイトを止めてよい時間帯に、ピン留めしたボタンから本番 VM を実際に停止し、約 5 分以内に停止確認の投稿が届くことを確認します。その後 Google Cloud コンソールから VM を起動し、サイトが HTTP 200 を返すことを確認します。
-
-- **自動停止（`ops_auto_stop`）**：最初は `false` のままにします。検知処理の実装後に誤検知がないことを確認してから `true` に切り替え、`ops_test_alert` で実際に停止することを 1 回確認します。
-- **戻し方**：`ops_auto_stop = false` にしてから `ops_button = "off"` にして `plan` / `apply` します。`ops_button = "off"` にするとカスタムロールも削除され、削除から 7 日を過ぎると最大で約 44 日間は同じ ID で作り直せなくなるため注意してください。ボタンの操作だけを急いで止めるときは、Slack アプリの Interactivity & Shortcuts 画面で Interactivity を無効にします。公開 URL へのリクエストの急増は、これでは止まらないので、`ops_button = "off"` にします。
-
-## `ops-button` の Signing Secret を更新する手順
-
-Signing Secret を再生成して切り替えるときは、次の順番で行います。
-
-1. Slack アプリの Basic Information 画面で Signing Secret を再生成し、新しい値をコピーします。
-2. 上の「`ops-button` をデプロイする手順」の手順 4 の PowerShell コマンドを再実行し、`ops-button.json` を新しい Signing Secret で置き換えます（既存の `ops-button-state.json` は変更されません）。
-3. 関数は Signing Secret をメモリに 1 時間キャッシュするため、置き換えた後も最大 1 時間は、ボタンが失敗し、古い値の署名が受け付けられます。すぐに反映するには、`ops_button` を `"simulate"` にして `plan` / `apply` し、`"on"` に戻してもう一度 `plan` / `apply` します（環境変数が変わり、新しいリビジョンに切り替わります。`ops_auto_stop` が `true` なら、その間は `false` にします）。
 
 ## 本番 VM の見覚えのない操作の検知（`ops_prod_detect`）を有効にする手順
 
@@ -258,7 +197,7 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 ### 有効にする手順
 
-1. `ops-watch` と `ops-button` のデプロイ、および本番 VM からのログ送信（`portfolio-file-watch`・`portfolio-log-ship`）が完了しており、`ops_log_heartbeat_filter` が設定済みであることを確認します。`ops-watch` の最新のコードは、`ops_prod_detect = false` のまま先に `apply` して反映しておきます（未反映の変更があると、次の `plan` に環境変数以外の差分としてソースコードの zip オブジェクトも表示されます）。これから新しくデプロイするリリース（VM の再構築を含む）は、GitHub Actions に `release-sha256-` で始まる成果物が残っているものにします。成果物がないリリース（保存期間の 90 日を過ぎたものなど）は承認の記録と照合できず、未承認のデプロイとして通知されるため、先に新しいリリースを公開します。
+1. `ops-watch` のデプロイ、および本番 VM からのログ送信（`portfolio-file-watch`・`portfolio-log-ship`）が完了しており、`ops_log_heartbeat_filter` が設定済みであることを確認します。`ops-watch` の最新のコードは、`ops_prod_detect = false` のまま先に `apply` して反映しておきます（未反映の変更があると、次の `plan` に環境変数以外の差分としてソースコードの zip オブジェクトも表示されます）。これから新しくデプロイするリリース（VM の再構築を含む）は、GitHub Actions に `release-sha256-` で始まる成果物が残っているものにします。成果物がないリリース（保存期間の 90 日を過ぎたものなど）は承認の記録と照合できず、未承認のデプロイとして通知されるため、先に新しいリリースを公開します。
 2. 手元の公開鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）、PC の Tailscale アドレス（`tailscale ip` の IPv4・IPv6）、承認者の GitHub ユーザー ID（`gh api users/<ユーザー名> --jq .id`）を確認します。
 3. `terraform.tfvars.example` の書式を参考に、手元の `terraform.tfvars` に `ops_known_logins`、`ops_deploy_approver_id`、`ops_prod_detect = true` を設定します（`ops_auto_stop` は誤検知がないことを確認するまで `false` のままにします）。`ops_known_logins` は `sensitive` 変数なので `plan` の出力には表示されません。
 4. `terraform plan` で変更されるのが `ops-watch` の関数（環境変数）だけであることを確認してから `terraform apply` を実行します（`ops-watch` のコードを先に反映していない場合は、ソースコードの zip オブジェクトの差分も表示されます）。
@@ -269,21 +208,21 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 誤検知による通知や自動停止を防ぐため、次の順番で入れ替えます。
 
 1. 新しい鍵のフィンガープリント（`ssh-keygen -lf <公開鍵>`）と PC のアドレス（`tailscale ip`）を `terraform.tfvars` の `ops_known_logins` に追加して `plan` / `apply` します。
-2. 新しい公開鍵を本番 VM の `authorized_keys` に追加します（権限のファイルの変更なので通知が 1 通届きます。自分の操作であることを確認して「自分の操作」を押します）。
+2. 新しい公開鍵を本番 VM の `authorized_keys` に追加します（権限のファイルの変更なので通知が 1 通届きます。自分の操作であることを確認して、通知のリンクから Issue を開いて閉じます）。
 3. 新しい鍵と PC で SSH ログインし、10 分ほど待って通知が届かないことを確認します。
-4. 古い公開鍵を本番 VM の `authorized_keys` から削除し（このときも通知が 1 通届くので「自分の操作」を押します）、`ops_known_logins` からも削除して `plan` / `apply` します。
+4. 古い公開鍵を本番 VM の `authorized_keys` から削除し（このときも通知が 1 通届くので、通知のリンクから Issue を開いて閉じます）、`ops_known_logins` からも削除して `plan` / `apply` します。
 
-一覧を更新する前に新しい鍵や PC でログインしてしまった場合は、届いた Slack 通知の「自分の操作」を押せば自動停止されません。
+一覧を更新する前に新しい鍵や PC でログインしてしまった場合は、届いた Slack 通知のリンクから Issue を開いて閉じれば自動停止されません。
 
 ### 戻し方
 
-- `terraform.tfvars` で `ops_prod_detect = false` に戻して `plan` / `apply` します。`ops-watch` の外からの監視、ログの途絶の検知、`ops-button` などのほかの機能はそのまま動作を続けます。
+- `terraform.tfvars` で `ops_prod_detect = false` に戻して `plan` / `apply` します。`ops-watch` の外からの監視やログの途絶の検知などのほかの機能はそのまま動作を続けます。
 
 ## 各サービスのアカウントでの変更の検知（`ops_account_detect`）を有効にする手順
 
-`ops_account_detect` は既定ですべて `false` になっており、無効の間は各サービスの API を呼ばず、IAM 権限も追加されません。有効にできるのは `ops_button` が `"off"` 以外のときだけです。また、サービスごとに個別に有効・無効を切り替えられます（Oracle の設定は非公開リポジトリの Terraform で管理します）。
+`ops_account_detect` は既定ですべて `false` になっており、無効の間は各サービスの API を呼ばず、IAM 権限も追加されません。有効にできるのは `ops_watch` が `"off"` 以外のときだけです。また、サービスごとに個別に有効・無効を切り替えられます（Oracle の設定は非公開リポジトリの Terraform で管理します）。
 
-最初に `ops-watch` と `ops-button` のデプロイが完了していることを確認し、`ops_account_detect` は空（既定）のまま最新の `ops-watch` のコードを先に `plan` / `apply` で反映しておきます（管理用プロジェクトのカスタムロール `opsWatchReadAdminLogs` もこの時点で作成されます。コードを先に反映しておかないと、各サービスを有効にする `plan` にソースコードの zip オブジェクトの差分も表示されます）。
+最初に `ops-watch` のデプロイが完了していることを確認し、`ops_account_detect` は空（既定）のまま最新の `ops-watch` のコードを先に `plan` / `apply` で反映しておきます（管理用プロジェクトのカスタムロール `opsWatchReadAdminLogs` もこの時点で作成されます。コードを先に反映しておかないと、各サービスを有効にする `plan` にソースコードの zip オブジェクトの差分も表示されます）。
 
 ### `ops-notify.json` のトークンを追加・更新するコマンド
 
@@ -323,7 +262,7 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 ### Google Cloud（`gcp`）
 
-- **作るもの**：なし（既存の `ops-watch` のサービスアカウントを使います。管理用プロジェクトのカスタムロール `opsWatchReadAdminLogs` は `ops_button != "off"` の適用時に作成済みで、`gcp = true` でその割り当てだけが追加されます。本番プロジェクト側のログ読み取り権限は付与済みです）。
+- **作るもの**：なし（既存の `ops-watch` のサービスアカウントを使います。管理用プロジェクトのカスタムロール `opsWatchReadAdminLogs` は `ops_watch != "off"` の適用時に作成済みで、`gcp = true` でその割り当てだけが追加されます。本番プロジェクト側のログ読み取り権限は付与済みです）。
 - **渡す変数**：手元の `terraform.tfvars` に `ops_known_principals`（通常の実行者として登録する自身のメールアドレス一覧。サービスアカウントは Terraform が自動で追加するため、`gserviceaccount.com` で終わるアドレスは指定しません）と `ops_account_detect = { gcp = true }` を設定します。`ops_known_principals` は `sensitive` 変数なので `plan` の出力には表示されません。
 - **確かめ方**：
   1. `terraform plan` で追加されるのが管理用プロジェクトの IAM 割り当て（`google_project_iam_member.ops_watch_read_admin_logs`）1 件、変更されるのが `ops-watch` の関数だけであることを確認してから `terraform apply` を実行します。
@@ -508,15 +447,15 @@ Signing Secret を再生成して切り替えるときは、次の順番で行�
 
 ### まとめて無効に戻す方法
 
-- `terraform.tfvars` で `ops_account_detect = {}`（または該当サービスを `false`）にして `plan` / `apply` します。`ops-watch` の外からの監視、ログの途絶や本番 VM の操作の検知、`ops-button` などのほかの機能はそのまま動作を続けます。
+- `terraform.tfvars` で `ops_account_detect = {}`（または該当サービスを `false`）にして `plan` / `apply` します。`ops-watch` の外からの監視、ログの途絶や本番 VM の操作の検知などのほかの機能はそのまま動作を続けます。
 
 ## 週 1 回のレポート（`ops_weekly_report`）を有効にする手順
 
-`ops_weekly_report` は既定で `false` になっており、無効の間は `ops-weekly.json` の読み書きやレポートの送信を行いません。有効にできるのは `ops_button` が `"off"` 以外のときだけです。有効にすると、状態用バケットの `ops-weekly.json` への読み書き権限（`roles/storage.objectUser`）が追加されます（`ops_account_detect.gcp` が `false` の場合は、管理用プロジェクトのログ読み取りの割り当ても追加されます）。
+`ops_weekly_report` は既定で `false` になっており、無効の間は `ops-weekly.json` の読み書きやレポートの送信を行いません。有効にできるのは `ops_watch` が `"off"` 以外のときだけです。有効にすると、状態用バケットの `ops-weekly.json` への読み書き権限（`roles/storage.objectUser`）が追加されます（`ops_account_detect.gcp` が `false` の場合は、管理用プロジェクトのログ読み取りの割り当ても追加されます）。
 
 ### 有効にする手順
 
-1. `ops-watch`、`ops-button`、本番 VM からのログ送信、`ops_prod_detect` と、使用する `ops_account_detect` のデプロイと確認が完了していることを確認します（有効にしていない項目は、レポートに「無効な項目」として載ります）。`ops-watch` の最新のコードは、`ops_weekly_report = false` のまま先に `apply` して反映しておきます（未反映の変更があると、次の `plan` に環境変数と IAM 割り当て以外の差分としてソースコードの zip オブジェクトも表示されます）。
+1. `ops-watch`、本番 VM からのログ送信、`ops_prod_detect` と、使用する `ops_account_detect` のデプロイと確認が完了していることを確認します（有効にしていない項目は、レポートに「無効な項目」として載ります）。`ops-watch` の最新のコードは、`ops_weekly_report = false` のまま先に `apply` して反映しておきます（未反映の変更があると、次の `plan` に環境変数と IAM 割り当て以外の差分としてソースコードの zip オブジェクトも表示されます）。
 2. Healthchecks.io の、チェックがあるプロジェクトの設定画面で読み取り専用の API キーを作成し、パスワードマネージャーに保存します（作成できない場合は、手順 3 のキー登録を行わずに進みます）。
 3. `infra/terraform/admin/` で次の PowerShell コマンドを実行し、状態用バケットに `ops-weekly.json` がなければ `{}` で作成します（すでにある場合は変更しません）。`ops-watch` にはバケットの一覧権限がないため、`ops_weekly_report = true` を適用する前にファイルがないと読み取りが 403 になり、ハートビートが止まります。
 

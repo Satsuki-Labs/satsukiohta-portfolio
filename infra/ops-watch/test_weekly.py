@@ -24,11 +24,9 @@ import main
 import prod_detect
 import weekly
 
-BUTTON_URL = "https://ops-button.example.invalid"
 EGRESS_SA = "egress-guard@example-admin.iam.gserviceaccount.com"
 ADMIN_SA = "ops-watch@example-admin.iam.gserviceaccount.com"
 BILLING_SA = "billing-guard@example-admin.iam.gserviceaccount.com"
-BUTTON_SA = "ops-button@example-admin.iam.gserviceaccount.com"
 FP_KNOWN = "SHA256:" + "A" * 43
 IP_KNOWN = "10.0.0.10"
 
@@ -44,7 +42,6 @@ BASE_ENV = {
     "EGRESS_GUARD_EMAIL": EGRESS_SA,
     "CONFIG_BUCKET": "bucket-config",
     "STATE_BUCKET": "bucket-state",
-    "BUTTON_URL": BUTTON_URL,
     "AUTO_STOP": "false",
     "TEST_ALERT": "",
     "PROD_DETECT": "false",
@@ -62,7 +59,6 @@ ACCOUNT_DETECT_JSON = json.dumps({
         "billing-guard": BILLING_SA,
         "egress-guard": EGRESS_SA,
         "ops-watch": ADMIN_SA,
-        "ops-button": BUTTON_SA,
     },
     "guardRoles": {"projects/example-prod/roles/stopVm": "egress-guard"},
     "publicRepo": "example-org/example-site",
@@ -166,9 +162,6 @@ class FakeWeeklyApi:
         self.egress_state: dict | None = None
         self.month_state: dict | None = None
         self.month_state_error: Exception | None = None
-        self.button_state: dict | None = {"acks": {}, "stops": [], "seen": {}}
-        self.button_health_ok = True
-        self.button_request_count = 12
         self.heartbeat_log_present = True
 
         self.config: dict = {
@@ -286,15 +279,6 @@ class FakeWeeklyApi:
             raise self.month_state_error
         return deepcopy(self.month_state)
 
-    def read_button_state(self) -> dict:
-        return deepcopy(self.button_state)
-
-    def check_button_health(self, url: str) -> bool:
-        return self.button_health_ok
-
-    def read_button_request_count(self, start: datetime, end: datetime) -> int:
-        return self.button_request_count
-
     def has_heartbeat_log(self, filter_expr: str, start: datetime) -> bool:
         return self.heartbeat_log_present
 
@@ -384,15 +368,43 @@ class FakeWeeklyApi:
             if item["number"] == number:
                 item["state"] = "closed"
 
-    def find_issue(self, token: str, marker_tag: str) -> int | None:
+    def get_issue(self, token: str, number: int) -> dict:
+        for item in self.issues:
+            if item["number"] == number:
+                return {
+                    "number": item["number"],
+                    "state": item.get("state", "open"),
+                    "state_reason": item.get("state_reason"),
+                }
+        raise make_http_error(404)
+
+    def list_closed_issues(self, token: str, since: datetime) -> tuple[list[dict], bool]:
+        closed = [
+            {
+                "number": item["number"],
+                "state": "closed",
+                "state_reason": item.get("state_reason"),
+            }
+            for item in self.issues
+            if item.get("state") == "closed"
+        ]
+        return closed, False
+
+    def find_issue(self, token: str, marker_tag: str, *, timeout=None, retry: bool = True) -> int | None:
         for item in self.issues:
             if marker_tag in (item.get("body") or ""):
                 return item["number"]
         return None
 
-    def create_issue(self, token: str, title: str, body: str) -> dict:
+    def create_issue(self, token: str, title: str, body: str, *, timeout=None) -> dict:
         num = len(self.issues) + 1
-        self.issues.append({"number": num, "title": title, "body": body, "state": "open"})
+        self.issues.append({
+            "number": num,
+            "title": title,
+            "body": body,
+            "state": "open",
+            "state_reason": None,
+        })
         return {"number": num}
 
     def create_comment(self, token: str, number: int, body: str) -> None:
@@ -497,8 +509,6 @@ class WeeklyConfigTest(unittest.TestCase):
         self.assertEqual(cfg.manual_expiries, ())
 
         with self.assertRaises(ValueError):
-            parse_env(BASE_ENV | {"BUTTON_URL": "", "WEEKLY_REPORT": "true"})
-        with self.assertRaises(ValueError):
             parse_env(BASE_ENV | {"WEEKLY_REPORT": "yes"})
         with self.assertRaises(ValueError):
             parse_env(BASE_ENV | {"MANUAL_EXPIRIES": '[{"name": "bad", "date": "2027-02-30"}]'})
@@ -548,13 +558,21 @@ class WeeklyReportContentTest(unittest.TestCase):
             "disk_used_percent": 38,
         }
 
-        # 何もない週
+        # 何もない週（closed_review があっても短い形になる）
         ws_quiet = weekly.empty_weekly_state(jst_dt(2026, 12, 1))
         ws_quiet["days"] = _make_counted_week(prev_mon, daily_summary=daily_ok) | _make_counted_week(mon, daily_summary=daily_ok)
         line, blocks, cands, keep = weekly.build_weekly_report(
             cfg=cfg,
             weekly_state=ws_quiet,
-            ops_state={"history": []},
+            ops_state={
+                "history": [
+                    {
+                        "k": "closed_review",
+                        "at": format_utc(jst_dt(2026, 12, 24, 15, 30)),
+                        "cat": [7],
+                    }
+                ]
+            },
             monday=mon,
             enabled_sources=["prod_status", "guard_log", "pulls"],
             open_issues=[],
@@ -565,6 +583,7 @@ class WeeklyReportContentTest(unittest.TestCase):
         full_text = "\n".join(b["text"]["text"] for b in blocks)
         self.assertIn("対応は不要です", line)
         self.assertIn("今週の記録", full_text)
+        self.assertIn("調査を終えてクローズした通知: 1 件（12/24 15:30 アカウント）", full_text)
         self.assertIn("7 日分すべて届いています", full_text)
         self.assertEqual(cands, [])
         self.assertEqual(keep, [])
@@ -614,6 +633,16 @@ class WeeklyReportContentTest(unittest.TestCase):
                     "at": format_utc(jst_dt(2026, 12, 23, 21, 14)),
                     "cat": [2],
                 },
+                {
+                    "k": "closed_review",
+                    "at": format_utc(jst_dt(2026, 12, 24, 9, 5)),
+                    "cat": [1],
+                },
+                {
+                    "k": "issue_deleted",
+                    "at": format_utc(jst_dt(2026, 12, 25, 8, 0)),
+                    "cat": [1],
+                },
             ],
             "tokenExpiresAt": format_utc(now + timedelta(days=5)),
         }
@@ -635,12 +664,14 @@ class WeeklyReportContentTest(unittest.TestCase):
             now=now,
         )
         text3 = "\n".join(b["text"]["text"] for b in blocks3)
-        self.assertIn("対応が 4 件あります", line3)
+        self.assertIn("対応が 5 件あります", line3)
+        self.assertIn("返事の前に Issue が削除された通知: 1 件（12/25 08:00 本番環境）", text3)
         self.assertIn("#41", text3)
         self.assertNotIn("#42", text3)
         self.assertIn("記録だけ 1 件", text3)
         self.assertIn("そのほか 1 件", text3)
         self.assertIn("費用のしきい値超過: 0.8", text3)
+        self.assertIn("調査を終えてクローズした通知: 1 件（12/24 09:05 本番環境）", text3)
 
     def test_更新によるファイル変更は理由の表示名で件数を載せる(self):
         at = jst_dt(2026, 12, 23, 3)
@@ -1468,8 +1499,8 @@ class IssueClosingTest(unittest.TestCase):
                     "lastPostedAt": old,
                     "pending": [],
                 },
-                "button_flood": {
-                    "marker": "ops-watch:simulate:button_flood:2026-12-25T00:00:00Z",
+                "log_loss": {
+                    "marker": "ops-watch:simulate:log_loss:2026-12-25T00:00:00Z",
                     "number": 5,
                     "startedAt": old,
                     "recoveredAt": old,

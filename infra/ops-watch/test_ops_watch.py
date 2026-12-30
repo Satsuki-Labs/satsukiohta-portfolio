@@ -32,7 +32,6 @@ ENV = {
     "EGRESS_GUARD_EMAIL": EGRESS_SA,
     "CONFIG_BUCKET": "bucket-config",
     "STATE_BUCKET": "bucket-state",
-    "BUTTON_URL": "",
     "AUTO_STOP": "false",
     "TEST_ALERT": "",
     "PROD_DETECT": "false",
